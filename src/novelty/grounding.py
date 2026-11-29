@@ -59,10 +59,7 @@ class ResearchGrounder:
         try:
             async with aiosqlite.connect(self.db_path) as db:
                 for pid in target_pids:
-                    try:
-                        paper = await self._load_single_paper(pid, db=db)
-                    except TypeError:
-                        paper = await self._load_single_paper(pid)
+                    paper = await self._load_single_paper(pid, db=db)
                     if paper:
                         papers.append(paper)
         except Exception:

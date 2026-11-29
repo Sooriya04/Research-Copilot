@@ -23,6 +23,7 @@ from src.novelty.candidate_generator import CandidateGenerator
 from src.novelty.evaluator import ProposalEvaluator
 from src.novelty.gap_extractor import ResearchGapExtractor
 from src.novelty.grounding import ResearchGrounder
+from src.novelty.paper_analyzer import PaperAnalyzer
 from src.novelty.persistence import NoveltyPersistence
 from src.novelty.prior_art import PriorArtVerifier
 from src.novelty.proposal_synthesizer import ProposalSynthesizer
@@ -45,7 +46,7 @@ class NoveltyPipeline:
         self.orchestrator = ProviderOrchestrator(default_provider=provider)
         self.gap_engine = GapDetectionEngine(store=self.store)
         self.grounder = ResearchGrounder(store=self.store, db_path=db_path)
-        self.analyzer = __import__("src.novelty.paper_analyzer", fromlist=["PaperAnalyzer"]).PaperAnalyzer(self.orchestrator)
+        self.analyzer = PaperAnalyzer(self.orchestrator)
         self.gap_extractor = ResearchGapExtractor(self.orchestrator, self.gap_engine)
         self.candidate_generator = CandidateGenerator(self.orchestrator)
         self.prior_art_verifier = PriorArtVerifier()

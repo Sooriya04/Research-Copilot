@@ -90,9 +90,7 @@ def _try_parse_candidate(candidate: str) -> Optional[Any]:
         no_trailing = re.sub(r",\s*([\]}])", r"\1", sanitized)
         return json.loads(no_trailing, strict=False)
     except Exception:
-        pass
-
-    return None
+        return None
 
 
 def parse_llm_json(raw_text: str) -> Optional[Any]:

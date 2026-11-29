@@ -12,9 +12,8 @@ Classes & Functions:
   evidence excerpts, and evidence availability status.
 """
 import json
-from typing import List
+from typing import Any, List, Optional
 
-from src.graph.gap_engine import GapDetectionEngine
 from src.graph.schema import slugify_id
 from src.novelty.json_utils import parse_llm_json
 from src.novelty.provider_orchestrator import ProviderOrchestrator
@@ -31,7 +30,7 @@ from src.providers.base import BaseLLMProvider, ChatMessage
 class ResearchGapExtractor:
     """Stage 3: Extracts evidence-backed scientific gaps from analyzed papers."""
 
-    def __init__(self, orchestrator: ProviderOrchestrator, gap_engine: GapDetectionEngine):
+    def __init__(self, orchestrator: ProviderOrchestrator, gap_engine: Optional[Any] = None):
         self.orchestrator = orchestrator
         self.gap_engine = gap_engine
 
