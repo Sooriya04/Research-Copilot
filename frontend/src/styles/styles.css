@@ -6596,6 +6596,12 @@ body.dark-theme .novelty-grounding-chip {
   color: #ef4444;
 }
 
+.nov-badge.diagram {
+  background: rgba(99, 102, 241, 0.09);
+  border-color: rgba(99, 102, 241, 0.25);
+  color: #6366f1;
+}
+
 .nov-proposal-actions {
   display: flex;
   align-items: center;
@@ -6802,6 +6808,64 @@ body.dark-theme .novelty-grounding-chip {
   flex-direction: column;
   gap: 4px;
   font-size: 12.5px;
+}
+
+.nov-section-header-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.nov-section-header-inline h4 {
+  margin: 0;
+}
+
+.nov-diagram-mini-banner {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid rgba(99, 102, 241, 0.2);
+  color: #6366f1;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.nov-diagram-mini-banner:hover {
+  background: rgba(99, 102, 241, 0.14);
+}
+
+.nov-diagram-card {
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.nov-diagram-img {
+  width: 100%;
+  max-height: 400px;
+  object-fit: contain;
+  background: #ffffff;
+  padding: 12px;
+  display: block;
+}
+
+.nov-diagram-caption {
+  margin: 0;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--border-subtle);
+  line-height: 1.45;
+  background: var(--bg-card);
 }
 
 .nov-drawer-footer {

@@ -21,6 +21,7 @@ import {
   Check,
   Loader2,
   Trash2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   MECHANISM_LABELS,
@@ -57,6 +58,12 @@ export default function ProposalCard({
             <BookOpen size={11} />
             {evidenceStatus}
           </span>
+          {proposal.baseline_figure_data_url && (
+            <span className="nov-badge diagram" title="Baseline architecture diagram extracted via paper-drift">
+              <ImageIcon size={11} />
+              Diagram
+            </span>
+          )}
         </div>
 
         <div className="nov-proposal-actions" onClick={(e) => e.stopPropagation()}>

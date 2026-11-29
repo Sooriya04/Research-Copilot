@@ -28,6 +28,9 @@ import {
   BookOpen,
   Loader2,
   Trash2,
+  ExternalLink,
+  ChevronRight,
+  Image as ImageIcon,
 } from 'lucide-react';
 import MathRenderer from '../../components/common/MathRenderer';
 import {
@@ -190,6 +193,17 @@ export default function ProposalDetailDrawer({
                   {proposal.algorithmic_approach && (
                     <p style={{ marginTop: 6 }}>{proposal.algorithmic_approach}</p>
                   )}
+                  {proposal.baseline_figure_data_url && (
+                    <div
+                      className="nov-diagram-mini-banner"
+                      onClick={() => setActiveTab('evidence')}
+                      title="View extracted architecture diagram in Evidence tab"
+                    >
+                      <ImageIcon size={13} />
+                      <span>Extracted baseline architecture diagram available</span>
+                      <ChevronRight size={13} style={{ marginLeft: 'auto' }} />
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -284,6 +298,43 @@ export default function ProposalDetailDrawer({
                   </p>
                 )}
               </section>
+
+              {proposal.baseline_figure_data_url && (
+                <section className="nov-detail-section">
+                  <div className="nov-section-header-inline">
+                    <h4>Baseline Architecture Diagram</h4>
+                    <button
+                      type="button"
+                      className="nov-link-btn"
+                      onClick={() => {
+                        const win = window.open();
+                        if (win) {
+                          win.document.write(
+                            `<title>Baseline Architecture Diagram</title><body style="margin:0;background:#0f172a;display:flex;align-items:center;justify-content:center;height:100vh;"><img src="${proposal.baseline_figure_data_url}" style="max-width:96%;max-height:96%;object-fit:contain;border-radius:4px;box-shadow:0 10px 25px rgba(0,0,0,0.5);"/></body>`
+                          );
+                        }
+                      }}
+                      title="Open full diagram in new window"
+                    >
+                      <ExternalLink size={12} />
+                      Full Size
+                    </button>
+                  </div>
+                  <div className="nov-diagram-card">
+                    <img
+                      src={proposal.baseline_figure_data_url}
+                      alt={proposal.baseline_figure_caption || 'Baseline Architecture Diagram'}
+                      className="nov-diagram-img"
+                      loading="lazy"
+                    />
+                    {proposal.baseline_figure_caption && (
+                      <p className="nov-diagram-caption">
+                        <strong>Caption:</strong> {proposal.baseline_figure_caption}
+                      </p>
+                    )}
+                  </div>
+                </section>
+              )}
 
               <section className="nov-detail-section">
                 <h4>Extracted Claims & Provenance</h4>
