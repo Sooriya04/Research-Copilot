@@ -180,6 +180,22 @@ class SemanticGraphService:
 
         matrix_items: List[CompareMatrixItem] = []
 
+        # Pre-fetch relevant synthesis gaps once for all requested identifiers
+        synthesis_gaps_by_paper: Dict[str, List[Dict[str, Any]]] = {}
+        try:
+            cache_stmt = text("SELECT synthesis_json FROM graph_synthesis_cache ORDER BY updated_at DESC LIMIT 50")
+            cache_rows = (await db.execute(cache_stmt)).fetchall()
+            for (s_json,) in cache_rows:
+                try:
+                    s_data = json.loads(s_json) if isinstance(s_json, str) else s_json
+                    for g in s_data.get("research_gaps", []):
+                        for pid in g.get("paper_ids") or []:
+                            synthesis_gaps_by_paper.setdefault(pid, []).append(g)
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.debug("[Compare] Graph synthesis cache pre-fetch note: %s", e)
+
         for identifier in req.identifiers:
             p: Optional[Paper] = None
             canon = None
@@ -421,34 +437,27 @@ class SemanticGraphService:
             except Exception as e:
                 logger.debug("[Compare] Graph edges query note: %s", e)
 
-            # Check graph synthesis cache in SQLite
-            try:
-                cache_stmt = text("SELECT synthesis_json FROM graph_synthesis_cache")
-                cache_rows = (await db.execute(cache_stmt)).fetchall()
-                for (s_json,) in cache_rows:
-                    try:
-                        s_data = json.loads(s_json) if isinstance(s_json, str) else s_json
-                        for g in s_data.get("research_gaps", []):
-                            p_ids = g.get("paper_ids") or []
-                            if any(pid in [identifier, clean_arxiv, f"arxiv:{clean_arxiv}"] for pid in p_ids):
-                                g_desc = g.get("description") or g.get("title", "")
-                                if not any(x.description == g_desc for x in found_gaps):
-                                    g_synth_hash = hashlib.sha256(g_desc.encode("utf-8")).hexdigest()[:12]
-                                    found_gaps.append(
-                                        CompareResearchGap(
-                                            id=f"gap-synth-{g_synth_hash}",
-                                            category="graph_synthesis",
-                                            title=g.get("title", "Synthesized Research Gap"),
-                                            description=g_desc,
-                                            evidence_text=g.get("method"),
-                                            proposed_direction=f"Evaluate under {g.get('dataset_or_task', 'novel benchmarks')}.",
-                                            source_origin="graph_engine",
-                                        )
-                                    )
-                    except Exception:
-                        pass
-            except Exception as e:
-                logger.debug("[Compare] Graph synthesis cache query note: %s", e)
+            # Check pre-fetched graph synthesis cache
+            matched_synth_gaps: List[Dict[str, Any]] = []
+            for target_id in (identifier, clean_arxiv, f"arxiv:{clean_arxiv}"):
+                if target_id and target_id in synthesis_gaps_by_paper:
+                    matched_synth_gaps.extend(synthesis_gaps_by_paper[target_id])
+
+            for g in matched_synth_gaps:
+                g_desc = g.get("description") or g.get("title", "")
+                if g_desc and not any(x.description == g_desc for x in found_gaps):
+                    g_synth_hash = hashlib.sha256(g_desc.encode("utf-8")).hexdigest()[:12]
+                    found_gaps.append(
+                        CompareResearchGap(
+                            id=f"gap-synth-{g_synth_hash}",
+                            category="graph_synthesis",
+                            title=g.get("title", "Synthesized Research Gap"),
+                            description=g_desc,
+                            evidence_text=g.get("method"),
+                            proposed_direction=f"Evaluate under {g.get('dataset_or_task', 'novel benchmarks')}.",
+                            source_origin="graph_engine",
+                        )
+                    )
 
             # Step 5: Fallback extraction if no gaps exist in DB
             if not found_gaps:
