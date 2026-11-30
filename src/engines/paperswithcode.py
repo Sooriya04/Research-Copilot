@@ -15,12 +15,24 @@ class PapersWithCodeClient:
     BASE_URL = "https://paperswithcode.com/api/v1"
     COMMUNITY_URL = "https://paperswithcode.co/api/v1"
 
-    def __init__(self, timeout: float = 12.0):
+    def __init__(self, timeout: float = 12.0, raise_on_error: bool = False):
         self.timeout = timeout
+        self.raise_on_error = raise_on_error
+        self.http_timeout = httpx.Timeout(
+            timeout,
+            connect=min(timeout, 1.5),
+            read=timeout,
+            write=timeout,
+            pool=min(timeout, 1.5),
+        )
         self.headers = {
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 ResearchCopilot/0.1.0",
             "Accept": "application/json,text/plain,*/*",
         }
+
+    @staticmethod
+    def _is_transient_http_error(resp: httpx.Response) -> bool:
+        return resp.status_code == 429 or resp.status_code >= 500
 
     async def get_paper_benchmarks(self, arxiv_id: Optional[str] = None, title: Optional[str] = None) -> List[BenchmarkEvidence]:
         """Fetch benchmark evaluation tables, rankings, and architectural methods for a paper."""
@@ -38,13 +50,18 @@ class PapersWithCodeClient:
             return benchmarks
 
         methods_extracted: List[str] = []
+        had_clean_response = False
+        last_error: Optional[Exception] = None
 
         # 1. Primary: Direct Papers With Code API for arXiv ID
         if clean_arxiv:
             try:
                 pwc_url = f"{self.COMMUNITY_URL}/papers/arxiv/{clean_arxiv}"
-                async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=self.http_timeout, headers=self.headers, follow_redirects=True) as client:
                     resp = await client.get(pwc_url)
+                    if self._is_transient_http_error(resp):
+                        resp.raise_for_status()
+                    had_clean_response = True
                     if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("application/json"):
                         pwc_data = resp.json()
                         paper_t = pwc_data.get("title") or title or clean_arxiv
@@ -137,14 +154,18 @@ class PapersWithCodeClient:
                                     methods=methods_extracted,
                                 ))
             except Exception as e:
+                last_error = e
                 logger.debug("[PapersWithCode] Direct arxiv lookup notice: %s", e)
 
         # 2. Resilient fallback: Hugging Face linked datasets (real datasets only, no fake download metrics)
         if len(benchmarks) == 0 and clean_arxiv:
             try:
                 hf_paper_url = f"https://huggingface.co/api/papers/{clean_arxiv}"
-                async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=self.http_timeout, headers=self.headers, follow_redirects=True) as client:
                     resp = await client.get(hf_paper_url)
+                    if self._is_transient_http_error(resp):
+                        resp.raise_for_status()
+                    had_clean_response = True
                     if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("application/json"):
                         data = resp.json()
                         paper_t = data.get("title") or title or clean_arxiv
@@ -165,7 +186,11 @@ class PapersWithCodeClient:
                                 methods=methods_extracted,
                             ))
             except Exception as e:
+                last_error = e
                 logger.debug("[HuggingFace] Dataset lookup notice: %s", e)
+
+        if self.raise_on_error and last_error is not None and not had_clean_response:
+            raise last_error
 
         return benchmarks
 
@@ -173,6 +198,8 @@ class PapersWithCodeClient:
         """Fetch linked public code repositories for a paper from CatalyzeX, Hugging Face, and Papers With Code."""
         repos: List[CodeRepository] = []
         seen_urls = set()
+        had_clean_response = False
+        last_error: Optional[Exception] = None
         clean_arxiv = re.sub(r"v\d+$", "", arxiv_id) if arxiv_id else None
         if not clean_arxiv and title:
             m = re.search(r"(\d{4}\.\d{4,5})", title)
@@ -187,8 +214,11 @@ class PapersWithCodeClient:
         if clean_arxiv:
             try:
                 pwc_url = f"{self.COMMUNITY_URL}/papers/arxiv/{clean_arxiv}"
-                async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=self.http_timeout, headers=self.headers, follow_redirects=True) as client:
                     resp = await client.get(pwc_url)
+                    if self._is_transient_http_error(resp):
+                        resp.raise_for_status()
+                    had_clean_response = True
                     if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("application/json"):
                         pwc_data = resp.json()
                         abstract = pwc_data.get("abstract") or ""
@@ -204,14 +234,18 @@ class PapersWithCodeClient:
                                     stars=pwc_data.get("citation_count", 0),
                                 ))
             except Exception as e:
+                last_error = e
                 logger.debug("[PapersWithCode] Direct arxiv code lookup notice: %s", e)
 
         # 2. CatalyzeX code index (official arXiv labs partner)
         if clean_arxiv:
             try:
                 cx_url = f"https://www.catalyzex.com/api/code?src=arxiv&paper_arxiv_id={clean_arxiv}"
-                async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=self.http_timeout, headers=self.headers, follow_redirects=True) as client:
                     cx_resp = await client.get(cx_url)
+                    if self._is_transient_http_error(cx_resp):
+                        cx_resp.raise_for_status()
+                    had_clean_response = True
                     if cx_resp.status_code == 200 and cx_resp.headers.get("content-type", "").startswith("application/json"):
                         cx_data = cx_resp.json()
                         main_code_url = cx_data.get("code_url")
@@ -225,14 +259,18 @@ class PapersWithCodeClient:
                                 stars=count,
                             ))
             except Exception as e:
+                last_error = e
                 logger.debug("[CatalyzeX] Code lookup notice: %s", e)
 
         # 2. Hugging Face linked spaces & code
         if clean_arxiv:
             try:
                 hf_url = f"https://huggingface.co/api/arxiv/{clean_arxiv}/repos"
-                async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=self.http_timeout, headers=self.headers, follow_redirects=True) as client:
                     hf_resp = await client.get(hf_url)
+                    if self._is_transient_http_error(hf_resp):
+                        hf_resp.raise_for_status()
+                    had_clean_response = True
                     if hf_resp.status_code == 200 and hf_resp.headers.get("content-type", "").startswith("application/json"):
                         for s in hf_resp.json().get("spaces", [])[:3]:
                             s_url = f"https://huggingface.co/spaces/{s.get('id')}"
@@ -245,6 +283,7 @@ class PapersWithCodeClient:
                                     stars=s.get("likes", 0),
                                 ))
             except Exception as e:
+                last_error = e
                 logger.debug("[HuggingFace] Spaces lookup notice: %s", e)
 
         # 3. Community Papers With Code repository index
@@ -252,8 +291,11 @@ class PapersWithCodeClient:
             try:
                 url = f"{base}/papers/"
                 params = {"arxiv_id": clean_arxiv} if clean_arxiv else {"q": title}
-                async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=self.http_timeout, headers=self.headers, follow_redirects=True) as client:
                     resp = await client.get(url, params=params)
+                    if self._is_transient_http_error(resp):
+                        resp.raise_for_status()
+                    had_clean_response = True
                     if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("application/json"):
                         data = resp.json()
                         results = data.get("results", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
@@ -277,7 +319,11 @@ class PapersWithCodeClient:
                                 if repos:
                                     break
             except Exception as e:
+                last_error = e
                 logger.debug("[PapersWithCode] Repos lookup notice for %s: %s", base, e)
+
+        if self.raise_on_error and last_error is not None and not had_clean_response:
+            raise last_error
 
         return repos
 
