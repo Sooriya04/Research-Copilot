@@ -87,3 +87,33 @@ async def test_paper_ingestion_fallback_to_pymupdf():
         assert "Fallback Paper" in doc.title
         assert doc.page_count == 1
         mock_drift.chunk_pdf.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_ensure_paper_indexed_from_cache():
+    """Verify ensure_paper_indexed handles cached papers with authors without keyword argument crash."""
+    from src.core.models import PaperCacheModel
+    service = PaperIngestionService(embedding_provider=MockEmbeddingProvider())
+    paper_id = "cached-paper-verify-003"
+
+    async with AsyncSessionLocal() as db:
+        cached_entry = PaperCacheModel(
+            id=paper_id,
+            title="Cached Transformer Study",
+            abstract="Abstract of cached study",
+            authors_json=["Alice Researcher", "Bob Scientist"],
+            full_text="Section 1\nSome full text content here for indexing.",
+        )
+        db.add(cached_entry)
+        await db.commit()
+
+        indexed = await service.ensure_paper_indexed(paper_id=paper_id, db=db)
+        assert indexed is True
+
+        # Verify chunks were successfully generated and persisted
+        from sqlalchemy import select
+        from src.core.models import PaperChunkModel
+        chunk_res = await db.execute(select(PaperChunkModel).where(PaperChunkModel.paper_id == paper_id))
+        chunks = chunk_res.scalars().all()
+        assert len(chunks) >= 1
+        assert chunks[0].paper_id == paper_id

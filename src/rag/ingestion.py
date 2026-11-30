@@ -361,7 +361,7 @@ class PaperIngestionService:
                 title=cached.title,
                 pages=pages,
                 abstract=cached.abstract,
-                authors_json=cached.authors_json,
+                authors=cached.authors_json,
                 doi=cached.doi,
                 arxiv_id=cached.arxiv_id,
                 db=db,
