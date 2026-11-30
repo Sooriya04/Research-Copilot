@@ -487,19 +487,46 @@ class SemanticGraphService:
                         if canon
                         else (clean_arxiv and f"arxiv:{clean_arxiv}") or identifier
                     ).strip()
-                    for g in found_gaps:
-                        db.add(
-                            ResearchGapModel(
-                                paper_id=target_pid,
-                                category=g.category,
-                                description=g.description,
-                                evidence_text=g.evidence_text,
-                                proposed_direction=g.proposed_direction,
-                            )
+
+                    # Ensure canonical record exists before persisting gaps
+                    canon_rec = (await db.execute(
+                        select(NormalizedPaperModel).where(NormalizedPaperModel.canonical_id == target_pid)
+                    )).scalars().first()
+                    if not canon_rec:
+                        canon_rec = NormalizedPaperModel(
+                            canonical_id=target_pid,
+                            title=p.title or target_pid,
+                            abstract=p.abstract or "",
+                            arxiv_id=clean_arxiv,
+                            doi=p.doi,
+                            citation_count=p.citation_count or 0,
+                            year=p.year,
                         )
+                        db.add(canon_rec)
+                        await db.flush()
+
+                    # Deduplicate: only add gaps not already saved for this paper
+                    existing_gap_descs = set(
+                        (await db.execute(
+                            select(ResearchGapModel.description).where(ResearchGapModel.paper_id == target_pid)
+                        )).scalars().all()
+                    )
+                    for g in found_gaps:
+                        if g.description not in existing_gap_descs:
+                            db.add(
+                                ResearchGapModel(
+                                    paper_id=target_pid,
+                                    category=g.category,
+                                    description=g.description,
+                                    evidence_text=g.evidence_text,
+                                    proposed_direction=g.proposed_direction,
+                                )
+                            )
+                            existing_gap_descs.add(g.description)
                     await db.commit()
                     has_db_record = True
                 except Exception as e:
+                    await db.rollback()
                     logger.debug("[Compare] Could not persist extracted gaps to SQLite: %s", e)
 
             # Determine overall gap source badge
@@ -605,6 +632,7 @@ class SemanticGraphService:
         """Extract or force-refresh research gaps for a specific paper and persist them to SQLite."""
         identifier = req.identifier.strip()
         clean_arxiv = identifier.lower().replace("arxiv:", "").strip()
+        canon = None
 
         # Check DB if not force refresh
         if not req.force_refresh:
@@ -661,21 +689,50 @@ class SemanticGraphService:
 
         saved = False
         try:
-            for g in gaps_result:
-                db.add(
-                    ResearchGapModel(
-                        paper_id=identifier,
-                        category=g.category,
-                        description=g.description,
-                        evidence_text=g.evidence_text,
-                        proposed_direction=g.proposed_direction,
-                    )
+            target_pid = (
+                (canon.canonical_id if canon else None)
+                or (clean_arxiv and f"arxiv:{clean_arxiv}")
+                or identifier
+            ).strip()
+
+            # Ensure canonical record exists before persisting gaps
+            canon_rec = (await db.execute(
+                select(NormalizedPaperModel).where(NormalizedPaperModel.canonical_id == target_pid)
+            )).scalars().first()
+            if not canon_rec:
+                canon_rec = NormalizedPaperModel(
+                    canonical_id=target_pid,
+                    title=title,
+                    abstract=abstract,
+                    arxiv_id=clean_arxiv if clean_arxiv != identifier.lower() else None,
                 )
+                db.add(canon_rec)
+                await db.flush()
+
+            # Deduplicate: only add gaps not already saved for this paper
+            existing_gap_descs = set(
+                (await db.execute(
+                    select(ResearchGapModel.description).where(ResearchGapModel.paper_id == target_pid)
+                )).scalars().all()
+            )
+            for g in gaps_result:
+                if g.description not in existing_gap_descs:
+                    db.add(
+                        ResearchGapModel(
+                            paper_id=target_pid,
+                            category=g.category,
+                            description=g.description,
+                            evidence_text=g.evidence_text,
+                            proposed_direction=g.proposed_direction,
+                        )
+                    )
+                    existing_gap_descs.add(g.description)
             await db.commit()
             saved = True
             # Invalidate cached comparisons involving this paper
             self.invalidate_cache_for_paper(identifier, clean_arxiv)
         except Exception as e:
+            await db.rollback()
             logger.debug("[ExtractGaps] SQLite commit note: %s", e)
 
         return ExtractGapsResponse(

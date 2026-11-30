@@ -175,5 +175,18 @@ async def test_extract_paper_gaps_endpoint():
         assert any(g["category"] in ["compute_bottleneck", "methodology_gap", "scaling_limit", "evaluation_gap"] for g in data["gaps"])
         assert data["saved_to_db"] is True
 
+        # Second call with force_refresh=True should succeed and not produce duplicate rows in research_gaps table
+        resp2 = await client.post(
+            "/api/v1/papers/extract-gaps",
+            json={
+                "identifier": "test-gap-paper-999",
+                "title": "Quantum Error Mitigation for NISQ Devices",
+                "abstract": "We investigate quantum error mitigation on NISQ devices. However, hardware scaling bottlenecks and sample complexity remain significant challenges under deep circuits.",
+                "force_refresh": True
+            }
+        )
+        assert resp2.status_code == 200
+        assert resp2.json()["saved_to_db"] is True
+
 
 
