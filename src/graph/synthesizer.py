@@ -20,7 +20,7 @@ from src.graph.schema import (
     TopicNode,
     slugify_id,
 )
-from src.graph.store import ResearchGraphStore
+from src.graph.store import ResearchGraphStore, get_research_graph_store
 from src.providers.base import BaseLLMProvider, ChatMessage
 from src.providers.llm import LocalOllamaProvider
 from src.core.json_utils import _extract_synthesis_json
@@ -47,7 +47,7 @@ class GraphSynthesizer:
         provider: Optional[BaseLLMProvider] = None,
         db_path: str = "./data/research_copilot.db",
     ):
-        self.store = store or ResearchGraphStore(db_path=db_path)
+        self.store = store or get_research_graph_store(db_path=db_path)
         self.enricher = enricher or PaperEnricher()
         self._provider = provider
         self.builder = GraphBuilder(store=self.store)

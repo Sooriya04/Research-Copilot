@@ -17,6 +17,16 @@ from src.graph.schema import (
 
 logger = logging.getLogger(__name__)
 
+_GLOBAL_STORES: Dict[str, "ResearchGraphStore"] = {}
+
+
+def get_research_graph_store(db_path: str = "./data/research_copilot.db") -> "ResearchGraphStore":
+    """Return a process-wide shared singleton ResearchGraphStore for the specified db_path."""
+    norm_path = os.path.abspath(db_path)
+    if norm_path not in _GLOBAL_STORES:
+        _GLOBAL_STORES[norm_path] = ResearchGraphStore(db_path=db_path)
+    return _GLOBAL_STORES[norm_path]
+
 
 class ResearchGraphStore:
     """In-memory NetworkX DiGraph store with persistent async SQLite storage."""

@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from src.core.logger import logger
 from src.graph.gap_engine import GapDetectionEngine
 from src.graph.schema import slugify_id
-from src.graph.store import ResearchGraphStore
+from src.graph.store import ResearchGraphStore, get_research_graph_store
 from src.novelty.candidate_generator import CandidateGenerator
 from src.novelty.evaluator import ProposalEvaluator
 from src.novelty.gap_extractor import ResearchGapExtractor
@@ -41,7 +41,7 @@ class NoveltyPipeline:
         provider: Optional[BaseLLMProvider] = None,
         db_path: str = "./data/research_copilot.db",
     ):
-        self.store = store or ResearchGraphStore(db_path=db_path)
+        self.store = store or get_research_graph_store(db_path=db_path)
         self.db_path = db_path
         self.orchestrator = ProviderOrchestrator(default_provider=provider)
         self.gap_engine = GapDetectionEngine(store=self.store)

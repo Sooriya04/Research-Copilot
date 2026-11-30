@@ -19,7 +19,7 @@ from src.graph.gap_engine import GapDetectionEngine
 from src.graph.pipeline import build_default_research_pipeline
 from src.graph.schema import NodeType, Relation, ResearchEdge, ResearchGapNode, TopicNode, slugify_id
 from src.graph.state import create_initial_state
-from src.graph.store import ResearchGraphStore
+from src.graph.store import ResearchGraphStore, get_research_graph_store
 from src.graph.synthesizer import GraphSynthesizer
 from src.graph.novelty_engine import GraphNoveltyEngine
 
@@ -27,7 +27,7 @@ router = APIRouter(prefix="/api/v1/graph", tags=["Research Loop & Graph Engine"]
 logger = logging.getLogger(__name__)
 
 # Shared graph store & gap engine
-graph_store = ResearchGraphStore()
+graph_store = get_research_graph_store()
 gap_detection_engine = GapDetectionEngine(store=graph_store)
 intel_engine = PaperIntelligenceEngine()
 paper_enricher = PaperEnricher()

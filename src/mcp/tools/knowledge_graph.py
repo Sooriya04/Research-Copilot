@@ -12,10 +12,10 @@ from typing import Any, Dict, List, Optional, Set
 import networkx as nx
 
 from src.core.logger import logger
-from src.graph.store import ResearchGraphStore
+from src.graph.store import ResearchGraphStore, get_research_graph_store
 from src.engines.citation_graph import CitationGraphEngine
 
-_graph_store = ResearchGraphStore()
+_graph_store = get_research_graph_store()
 _citation_engine = CitationGraphEngine()
 
 QUERY_KNOWLEDGE_GRAPH_METADATA = {
