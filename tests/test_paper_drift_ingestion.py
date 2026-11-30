@@ -92,9 +92,10 @@ async def test_paper_ingestion_fallback_to_pymupdf():
 @pytest.mark.asyncio
 async def test_ensure_paper_indexed_from_cache():
     """Verify ensure_paper_indexed handles cached papers with authors without keyword argument crash."""
+    import uuid
     from src.core.models import PaperCacheModel
     service = PaperIngestionService(embedding_provider=MockEmbeddingProvider())
-    paper_id = "cached-paper-verify-003"
+    paper_id = f"cached-paper-verify-{uuid.uuid4().hex[:8]}"
 
     async with AsyncSessionLocal() as db:
         cached_entry = PaperCacheModel(

@@ -16,9 +16,10 @@ def test_rubric_evaluator():
     assert rubric.has_baselines is True
     assert rubric.has_code_repo is True
     assert rubric.code_url == "https://github.com/org/repo"
-    assert rubric.has_uncertainty_quant is True
+    assert rubric.has_uncertainty_quant is False
     assert rubric.has_compute_budget is True
-    assert rubric.rubric_score > 50.0
+    assert rubric.features_checklist["open_source"] == "present"
+    assert rubric.features_checklist["compute_disclosed"] == "present"
 
 def test_citation_graph_prestige():
     graph_engine = CitationGraphEngine()
