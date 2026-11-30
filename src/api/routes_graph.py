@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -7,7 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from src.core.canonical_models import PaperSummarizeRequest
 from src.core.database import get_db
 from src.core.paper_repository import PaperRepository
 from src.core.models import GraphRunModel, SessionModel
@@ -33,6 +33,9 @@ intel_engine = PaperIntelligenceEngine()
 paper_enricher = PaperEnricher()
 graph_synthesizer = GraphSynthesizer(store=graph_store, enricher=paper_enricher)
 novelty_engine = GraphNoveltyEngine(store=graph_store)
+
+# In-memory graph concurrency lock to protect NetworkX state updates
+graph_lock = asyncio.Lock()
 
 
 class GraphNodeVisual(BaseModel):
@@ -117,7 +120,8 @@ class AddNoveltyNodeRequest(BaseModel):
 @router.post("/clear")
 async def clear_graph_endpoint():
     """Clear all stored nodes and edges from the research knowledge graph."""
-    await graph_store.clear()
+    async with graph_lock:
+        await graph_store.clear()
     return {"status": "cleared", "nodes_count": 0, "edges_count": 0}
 
 
@@ -125,10 +129,11 @@ async def clear_graph_endpoint():
 async def remove_paper_endpoint(req: RemovePaperRequest):
     """Remove a paper and its associated edges from the knowledge graph."""
     pid = req.paper_id
-    await graph_store.remove_node(pid)
-    slug = slugify_id(pid)
-    if slug != pid:
-        await graph_store.remove_node(slug)
+    async with graph_lock:
+        await graph_store.remove_node(pid)
+        slug = slugify_id(pid)
+        if slug != pid:
+            await graph_store.remove_node(slug)
     return {"status": "removed", "paper_id": pid}
 
 
@@ -233,63 +238,67 @@ async def ingest_paper_into_graph(req: IngestPaperRequest, db: AsyncSession = De
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Must provide either 'identifier' or 'paper_data'.")
 
-    paper_node_id = await builder.build_from_paper_intelligence(paper_intel)
+    async with graph_lock:
+        paper_node_id = await builder.build_from_paper_intelligence(paper_intel)
 
-    # If topic is specified, link topic -> paper
-    if req.topic and req.topic.strip():
-        topic_clean = req.topic.strip()
-        topic_id = f"topic-{slugify_id(topic_clean)}"
-        existing_topic = await graph_store.get_node(topic_id)
-        if not existing_topic:
-            topic_node = TopicNode(id=topic_id, name=topic_clean, query=topic_clean)
-            await graph_store.add_node(topic_node)
-        edge = ResearchEdge(
-            source_id=topic_id,
-            target_id=paper_node_id or paper_id,
-            relation=Relation.COVERS,
-            weight=2.0,
-        )
-        await graph_store.add_edge(edge)
+        # If topic is specified, link topic -> paper
+        if req.topic and req.topic.strip():
+            topic_clean = req.topic.strip()
+            topic_id = f"topic-{slugify_id(topic_clean)}"
+            existing_topic = await graph_store.get_node(topic_id)
+            if not existing_topic:
+                topic_node = TopicNode(id=topic_id, name=topic_clean, query=topic_clean)
+                await graph_store.add_node(topic_node)
+            edge = ResearchEdge(
+                source_id=topic_id,
+                target_id=paper_node_id or paper_id,
+                relation=Relation.COVERS,
+                weight=2.0,
+            )
+            await graph_store.add_edge(edge)
 
-    # If workspace_id is specified, link workspace -> paper
-    if req.workspace_id and req.workspace_id.strip():
-        ws_clean = req.workspace_id.strip()
-        ws_id = ws_clean if ws_clean.startswith("ws-") else f"ws-{ws_clean}"
-        display_name = req.topic.strip() if req.topic and req.topic.strip() and not req.topic.strip().startswith("ws-") else None
-        if not display_name:
-            try:
-                import aiosqlite
-                async with aiosqlite.connect(graph_store.db_path) as db:
-                    async with db.execute("SELECT title FROM workspaces WHERE id = ?", (ws_clean,)) as cur:
-                        row = await cur.fetchone()
-                        if row and row[0]:
-                            display_name = row[0]
-            except Exception:
-                pass
-        if not display_name:
-            display_name = "Research Workspace"
+        # If workspace_id is specified, link workspace -> paper
+        if req.workspace_id and req.workspace_id.strip():
+            ws_clean = req.workspace_id.strip()
+            ws_id = ws_clean if ws_clean.startswith("ws-") else f"ws-{ws_clean}"
+            display_name = req.topic.strip() if req.topic and req.topic.strip() and not req.topic.strip().startswith("ws-") else None
+            if not display_name:
+                try:
+                    import aiosqlite
+                    async with aiosqlite.connect(graph_store.db_path) as db:
+                        async with db.execute("SELECT title FROM workspaces WHERE id = ?", (ws_clean,)) as cur:
+                            row = await cur.fetchone()
+                            if row and row[0]:
+                                display_name = row[0]
+                except Exception:
+                    pass
+            if not display_name:
+                display_name = "Research Workspace"
 
-        ws_node = await graph_store.get_node(ws_id)
-        if not ws_node:
-            ws_topic_node = TopicNode(id=ws_id, name=display_name, query=display_name)
-            await graph_store.add_node(ws_topic_node)
-        elif getattr(ws_node, "name", "").startswith("Workspace ws-"):
-            ws_node.name = display_name
-            await graph_store.add_node(ws_node)
-        ws_edge = ResearchEdge(
-            source_id=ws_id,
-            target_id=paper_node_id or paper_id,
-            relation=Relation.COVERS,
-            weight=2.0,
-        )
-        await graph_store.add_edge(ws_edge)
+            ws_node = await graph_store.get_node(ws_id)
+            if not ws_node:
+                ws_topic_node = TopicNode(id=ws_id, name=display_name, query=display_name)
+                await graph_store.add_node(ws_topic_node)
+            elif getattr(ws_node, "name", "").startswith("Workspace ws-"):
+                ws_node.name = display_name
+                await graph_store.add_node(ws_node)
+            ws_edge = ResearchEdge(
+                source_id=ws_id,
+                target_id=paper_node_id or paper_id,
+                relation=Relation.COVERS,
+                weight=2.0,
+            )
+            await graph_store.add_edge(ws_edge)
+
+        nodes_count = graph_store.graph.number_of_nodes()
+        edges_count = graph_store.graph.number_of_edges()
 
     return IngestPaperResponse(
         status="ingested",
         paper_id=paper_node_id or paper_id,
         title=title,
-        nodes_count=graph_store.graph.number_of_nodes(),
-        edges_count=graph_store.graph.number_of_edges(),
+        nodes_count=nodes_count,
+        edges_count=edges_count,
     )
 
 
@@ -350,15 +359,16 @@ async def build_workspace_graph_endpoint(req: BuildWorkspaceGraphRequest):
                 upgraded.append(p)
         papers_to_use = upgraded
 
-    res = await graph_synthesizer.synthesize_workspace_graph(
-        workspace_id=req.workspace_id,
-        topic=req.topic,
-        papers=papers_to_use,
-        force_refresh=req.force_refresh,
-        cached_only=req.cached_only,
-        provider_name=req.provider,
-        model=req.model,
-    )
+    async with graph_lock:
+        res = await graph_synthesizer.synthesize_workspace_graph(
+            workspace_id=req.workspace_id,
+            topic=req.topic,
+            papers=papers_to_use,
+            force_refresh=req.force_refresh,
+            cached_only=req.cached_only,
+            provider_name=req.provider,
+            model=req.model,
+        )
     return BuildWorkspaceGraphResponse(**res)
 
 
@@ -418,10 +428,11 @@ async def get_novelty_cache_status(
 @router.post("/add-novelty-to-graph")
 async def add_novelty_to_graph_endpoint(req: AddNoveltyNodeRequest):
     """Inject a synthesized novelty proposal directly into the graph canvas as a candidate node."""
-    res = await novelty_engine.add_novelty_candidate_node(
-        workspace_id=req.workspace_id or "global",
-        novelty=req.novelty,
-    )
+    async with graph_lock:
+        res = await novelty_engine.add_novelty_candidate_node(
+            workspace_id=req.workspace_id or "global",
+            novelty=req.novelty,
+        )
     return res
 
 
@@ -486,7 +497,10 @@ async def get_graph_elements(
         existing_topic = await graph_store.get_node(target_topic_id)
         if not existing_topic:
             topic_node = TopicNode(id=target_topic_id, name=topic_clean, query=topic_clean)
-            await graph_store.add_node(topic_node)
+            async with graph_lock:
+                existing_topic = await graph_store.get_node(target_topic_id)
+                if not existing_topic:
+                    await graph_store.add_node(topic_node)
 
     target_ws_id = None
     if workspace_id and workspace_id.strip():
@@ -727,16 +741,17 @@ async def seed_sample_graph():
         ),
     ]
 
-    await builder.build_topic_subgraph(topic="Large Language Models & Efficient Attention", papers=sample_papers)
+    async with graph_lock:
+        await builder.build_topic_subgraph(topic="Large Language Models & Efficient Attention", papers=sample_papers)
+        total_nodes = graph_store.graph.number_of_nodes()
+        total_edges = graph_store.graph.number_of_edges()
 
     return {
         "status": "seeded",
-        "total_nodes": graph_store.graph.number_of_nodes(),
-        "total_edges": graph_store.graph.number_of_edges(),
+        "total_nodes": total_nodes,
+        "total_edges": total_edges,
     }
 
-
-import asyncio
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Papers With Code — Benchmarks & SOTA Leaderboards
