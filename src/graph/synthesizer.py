@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import hashlib
 import json
 import logging
@@ -26,6 +27,9 @@ from src.providers.llm import LocalOllamaProvider
 from src.core.json_utils import _extract_synthesis_json
 
 
+DEFAULT_SYNTHESIS_CACHE_TTL_SECONDS: float = 86400.0 * 7  # 7 days
+
+
 class GraphSynthesizer:
     """Orchestrates AI-powered batch knowledge graph synthesis for research workspaces.
     
@@ -46,12 +50,14 @@ class GraphSynthesizer:
         enricher: Optional[PaperEnricher] = None,
         provider: Optional[BaseLLMProvider] = None,
         db_path: str = "./data/research_copilot.db",
+        cache_ttl_seconds: Optional[float] = DEFAULT_SYNTHESIS_CACHE_TTL_SECONDS,
     ):
         self.store = store or ResearchGraphStore(db_path=db_path)
         self.enricher = enricher or PaperEnricher()
         self._provider = provider
         self.builder = GraphBuilder(store=self.store)
         self.db_path = db_path
+        self.cache_ttl_seconds = cache_ttl_seconds
         self._table_initialized = False
 
     async def _resolve_llm_provider(
@@ -141,10 +147,27 @@ class GraphSynthesizer:
         raw_key = "|".join(sorted_ids)
         return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def _is_cache_entry_expired(updated_at_raw: Optional[str], ttl_seconds: Optional[float]) -> bool:
+        """Return True if updated_at_raw is older than ttl_seconds."""
+        if ttl_seconds is None or not updated_at_raw:
+            return False
+        try:
+            ts_str = str(updated_at_raw).strip()
+            if ts_str.endswith("Z"):
+                ts_str = ts_str[:-1] + "+00:00"
+            dt = datetime.fromisoformat(ts_str)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_seconds = (datetime.now(timezone.utc) - dt).total_seconds()
+            return age_seconds > ttl_seconds
+        except Exception:
+            return False
+
     async def get_cached_synthesis(
         self, workspace_id: str, paper_ids: Optional[List[str]] = None
     ) -> Optional[Dict[str, Any]]:
-        """Retrieve cached synthesis from SQLite if available."""
+        """Retrieve cached synthesis from SQLite if available and within TTL."""
         if not workspace_id:
             return None
         await self._ensure_cache_table()
@@ -153,18 +176,30 @@ class GraphSynthesizer:
                 if paper_ids and len(paper_ids) > 0:
                     paper_hash = self.compute_paper_hash(paper_ids)
                     async with db.execute(
-                        "SELECT synthesis_json, nodes_count, edges_count, paper_ids_json, paper_ids_hash FROM graph_synthesis_cache WHERE workspace_id = ? AND paper_ids_hash = ?",
+                        "SELECT synthesis_json, nodes_count, edges_count, paper_ids_json, paper_ids_hash, updated_at FROM graph_synthesis_cache WHERE workspace_id = ? AND paper_ids_hash = ?",
                         (workspace_id, paper_hash),
                     ) as cursor:
                         row = await cursor.fetchone()
                 else:
                     async with db.execute(
-                        "SELECT synthesis_json, nodes_count, edges_count, paper_ids_json, paper_ids_hash FROM graph_synthesis_cache WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 1",
+                        "SELECT synthesis_json, nodes_count, edges_count, paper_ids_json, paper_ids_hash, updated_at FROM graph_synthesis_cache WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 1",
                         (workspace_id,),
                     ) as cursor:
                         row = await cursor.fetchone()
 
                 if row:
+                    if self._is_cache_entry_expired(row[5], self.cache_ttl_seconds):
+                        logger.info(
+                            "[GraphSynthesizer] Synthesis cache expired (ttl=%.1fs) for workspace '%s'; invalidating.",
+                            self.cache_ttl_seconds,
+                            workspace_id,
+                        )
+                        await db.execute(
+                            "DELETE FROM graph_synthesis_cache WHERE workspace_id = ? AND paper_ids_hash = ?",
+                            (workspace_id, row[4]),
+                        )
+                        await db.commit()
+                        return None
                     synthesis_data = json.loads(row[0])
                     # If cached synthesis has 0 relations, 0 methods, 0 gaps, AND 0 nodes, it was a failed run - do not use
                     nodes_cached = row[1] or 0
