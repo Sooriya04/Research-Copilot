@@ -1,14 +1,18 @@
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import get_db
-from src.core.logger import logger
 from src.core.models import PaperChunkModel, PaperDocumentModel
 from src.rag.active_cache import get_active_paper_cache
-from src.rag.ingestion import PaperIngestionService
-from src.rag.service import CitationItem, PaperRAGResponse, PaperRAGService
+from src.rag.ingestion import (
+    CHUNK_STREAM_SIZE,
+    MAX_IN_MEMORY_PDF_SIZE,
+    PaperIngestionService,
+    stream_upload_to_spooled_buffer,
+)
+from src.rag.service import PaperRAGResponse, PaperRAGService
 from src.rag.graph_store import PaperGraphStore
 
 router = APIRouter(tags=["Paper RAG Pipeline"])
@@ -107,26 +111,34 @@ async def paper_rag_ingest_endpoint(
         file = form.get("file")
         title = form.get("title")
         if file and hasattr(file, "read"):
-            content_bytes = await file.read()
-            if len(content_bytes) < 100:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Uploaded PDF file is empty or corrupted.",
-                )
-            filename = getattr(file, "filename", "document.pdf") or "document.pdf"
-            paper_doc = await ingestion_service.ingest_pdf_bytes(
-                paper_id=paper_id,
-                pdf_bytes=content_bytes,
-                title=str(title) if title else filename.replace(".pdf", ""),
-                db=db,
+            spooled = await stream_upload_to_spooled_buffer(
+                file=file,
+                threshold=MAX_IN_MEMORY_PDF_SIZE,
+                chunk_size=CHUNK_STREAM_SIZE,
             )
-            return {
-                "status": "success",
-                "paper_id": paper_doc.id,
-                "title": paper_doc.title,
-                "page_count": paper_doc.page_count,
-                "message": "PDF successfully ingested, chunked, and embedded.",
-            }
+            with spooled:
+                spooled.seek(0, 2)
+                file_size = spooled.tell()
+                spooled.seek(0)
+                if file_size < 100:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Uploaded PDF file is empty or corrupted.",
+                    )
+                filename = getattr(file, "filename", "document.pdf") or "document.pdf"
+                paper_doc = await ingestion_service.ingest_pdf_bytes(
+                    paper_id=paper_id,
+                    pdf_bytes=spooled,
+                    title=str(title) if title else filename.replace(".pdf", ""),
+                    db=db,
+                )
+                return {
+                    "status": "success",
+                    "paper_id": paper_doc.id,
+                    "title": paper_doc.title,
+                    "page_count": paper_doc.page_count,
+                    "message": "PDF successfully ingested, chunked, and embedded.",
+                }
     else:
         try:
             body = await request.json()

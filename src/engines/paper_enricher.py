@@ -1,5 +1,7 @@
+import asyncio
 import re
-from typing import Any, Dict, List, Optional, Union
+import time
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 import httpx
 from src.core.config import settings
 from src.core.logger import logger
@@ -10,6 +12,103 @@ from src.graph.normalizer import normalize_entity, extract_heuristic_entities
 
 OPENALEX_BASE = "https://api.openalex.org"
 HEADERS = {"User-Agent": "ResearchCopilot/2.0 (mailto:team@researchcopilot.ai)"}
+
+DEFAULT_PROVIDER_TIMEOUT = 3.0
+DEFAULT_CONNECT_TIMEOUT = 1.5
+DEFAULT_FAILURE_THRESHOLD = 2
+DEFAULT_COOLDOWN_SECONDS = 60.0
+
+
+class ProviderCircuitBreaker:
+    """Tracks consecutive failures per external metadata provider and fails fast during cooldown."""
+
+    def __init__(
+        self,
+        name: str,
+        failure_threshold: int = DEFAULT_FAILURE_THRESHOLD,
+        cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
+        clock: Optional[Callable[[], float]] = None,
+    ):
+        if failure_threshold < 1:
+            raise ValueError("failure_threshold must be >= 1")
+        if cooldown_seconds < 0:
+            raise ValueError("cooldown_seconds must be >= 0")
+
+        self.name = name
+        self.failure_threshold = failure_threshold
+        self.cooldown_seconds = cooldown_seconds
+        self._clock = clock or time.monotonic
+
+        self.consecutive_failures: int = 0
+        self.opened_at: Optional[float] = None
+        self.state: str = "closed"
+        self._half_open_probe_in_flight: bool = False
+
+    def allow_request(self) -> bool:
+        """Return True if a request is permitted, moving open -> half_open after cooldown."""
+        if self.state == "closed":
+            return True
+
+        if self.state == "open":
+            if self.opened_at is not None and (self._clock() - self.opened_at) >= self.cooldown_seconds:
+                self.state = "half_open"
+                self._half_open_probe_in_flight = True
+                logger.info(
+                    "[PaperEnricher] Circuit breaker HALF-OPEN for '%s' after %.1fs cooldown; allowing probe.",
+                    self.name,
+                    self.cooldown_seconds,
+                )
+                return True
+            return False
+
+        if not self._half_open_probe_in_flight:
+            self._half_open_probe_in_flight = True
+            return True
+        return False
+
+    def record_success(self) -> None:
+        """Reset consecutive failure count and close the circuit."""
+        if self.state != "closed":
+            logger.info("[PaperEnricher] Circuit breaker CLOSED (recovered) for '%s'.", self.name)
+        self.consecutive_failures = 0
+        self.opened_at = None
+        self.state = "closed"
+        self._half_open_probe_in_flight = False
+
+    def record_failure(self, reason: str = "") -> None:
+        """Increment failures and open circuit once consecutive threshold is reached or probe fails."""
+        self.consecutive_failures += 1
+        self._half_open_probe_in_flight = False
+        if self.state == "half_open" or self.consecutive_failures >= self.failure_threshold:
+            self.state = "open"
+            self.opened_at = self._clock()
+            detail = f" ({reason})" if reason else ""
+            logger.warning(
+                "[PaperEnricher] Circuit breaker OPEN for '%s' after %d consecutive failure(s); cooldown=%.1fs%s",
+                self.name,
+                self.consecutive_failures,
+                self.cooldown_seconds,
+                detail,
+            )
+
+    def release_probe(self) -> None:
+        """Release an interrupted half-open probe slot on task cancellation."""
+        if self.state == "half_open":
+            self._half_open_probe_in_flight = False
+
+    def reset(self) -> None:
+        """Reset circuit breaker state back to closed."""
+        self.consecutive_failures = 0
+        self.opened_at = None
+        self.state = "closed"
+        self._half_open_probe_in_flight = False
+
+    @property
+    def is_open(self) -> bool:
+        """Return True if the circuit is currently open inside its cooldown window."""
+        if self.state != "open" or self.opened_at is None:
+            return False
+        return (self._clock() - self.opened_at) < self.cooldown_seconds
 
 
 class PaperEnricher:
@@ -29,12 +128,83 @@ class PaperEnricher:
         pwc_client: Optional[PapersWithCodeClient] = None,
         abstract_extractor: Optional[AbstractEntityExtractor] = None,
         resolver: Optional[CanonicalPaperResolver] = None,
-        timeout: float = 10.0,
+        timeout: float = DEFAULT_PROVIDER_TIMEOUT,
+        connect_timeout: Optional[float] = None,
+        failure_threshold: int = DEFAULT_FAILURE_THRESHOLD,
+        cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
+        clock: Optional[Callable[[], float]] = None,
     ):
-        self.pwc_client = pwc_client or PapersWithCodeClient(timeout=timeout)
+        self.timeout = timeout
+        self.connect_timeout = connect_timeout if connect_timeout is not None else min(timeout, DEFAULT_CONNECT_TIMEOUT)
+        self.http_timeout = httpx.Timeout(
+            self.timeout,
+            connect=self.connect_timeout,
+            read=self.timeout,
+            write=self.timeout,
+            pool=self.connect_timeout,
+        )
+        self.pwc_client = pwc_client or PapersWithCodeClient(timeout=self.timeout, raise_on_error=True)
         self.abstract_extractor = abstract_extractor or AbstractEntityExtractor()
         self.resolver = resolver or CanonicalPaperResolver()
-        self.timeout = timeout
+        self._clock = clock or time.monotonic
+        self.failure_threshold = failure_threshold
+        self.cooldown_seconds = cooldown_seconds
+        self.breakers: Dict[str, ProviderCircuitBreaker] = {
+            name: ProviderCircuitBreaker(
+                name=name,
+                failure_threshold=failure_threshold,
+                cooldown_seconds=cooldown_seconds,
+                clock=self._clock,
+            )
+            for name in ("openalex", "paperswithcode", "resolver")
+        }
+
+    def get_circuit_status(self) -> Dict[str, Dict[str, Any]]:
+        """Return current circuit breaker states for external metadata providers."""
+        return {
+            name: {
+                "state": breaker.state,
+                "is_open": breaker.is_open,
+                "consecutive_failures": breaker.consecutive_failures,
+                "failure_threshold": breaker.failure_threshold,
+                "cooldown_seconds": breaker.cooldown_seconds,
+            }
+            for name, breaker in self.breakers.items()
+        }
+
+    def reset_circuit_breakers(self) -> None:
+        """Reset all external metadata provider circuit breakers to closed."""
+        for breaker in self.breakers.values():
+            breaker.reset()
+
+    async def _execute_with_breaker(
+        self,
+        provider_name: str,
+        operation: Callable[[], Awaitable[Any]],
+        timeout: Optional[float] = None,
+    ) -> Tuple[bool, Any]:
+        """Run an external provider lookup under tight timeout and circuit breaker protection."""
+        breaker = self.breakers[provider_name]
+        if not breaker.allow_request():
+            logger.debug(
+                "[PaperEnricher] Circuit breaker OPEN for '%s'; failing fast to fallback.",
+                provider_name,
+            )
+            return False, None
+
+        effective_timeout = self.timeout if timeout is None else timeout
+        try:
+            result = await asyncio.wait_for(operation(), timeout=effective_timeout)
+            breaker.record_success()
+            return True, result
+        except asyncio.CancelledError:
+            breaker.release_probe()
+            raise
+        except Exception as e:
+            detail = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+            breaker.record_failure(detail)
+            logger.debug("[PaperEnricher] %s lookup failed/timed out: %s", provider_name, detail)
+            return False, None
 
     @staticmethod
     def _clean_arxiv_id(raw_id: Optional[str]) -> Optional[str]:
@@ -60,7 +230,10 @@ class PaperEnricher:
 
     async def enrich_by_identifier(self, identifier: str) -> Dict[str, Any]:
         """Resolve metadata by identifier (arXiv, DOI, OpenAlex, title) and enrich with entities."""
-        paper = await self.resolver.resolve(identifier)
+        _, paper = await self._execute_with_breaker(
+            "resolver",
+            lambda: self.resolver.resolve(identifier),
+        )
         if not paper:
             # Fallback basic dict from query
             return await self.enrich({
@@ -150,52 +323,55 @@ class PaperEnricher:
 
         # ── 1. Deterministic OpenAlex Metadata ─────────────────────────────────
         # Fill missing topics, referenced works, or publication year
-        if not referenced_works or not topics or not year:
-            try:
-                openalex_work = await self._fetch_openalex_metadata(
+        has_oa_lookup_key = bool(openalex_id or doi or (title and len(title.strip()) >= 5))
+        if (not referenced_works or not topics or not year) and has_oa_lookup_key:
+            ok, openalex_work = await self._execute_with_breaker(
+                "openalex",
+                lambda: self._fetch_openalex_metadata(
                     openalex_id=openalex_id, doi=doi, title=title
-                )
-                if openalex_work:
-                    if not referenced_works:
-                        raw_refs = openalex_work.get("referenced_works") or []
-                        referenced_works = [str(r).split("/")[-1] for r in raw_refs if r]
-                    if not topics:
-                        for c in openalex_work.get("concepts", [])[:6]:
-                            c_name = c.get("display_name")
-                            if c_name and c_name not in topics:
-                                topics.append(c_name)
-                    if not year:
-                        year = openalex_work.get("publication_year")
-                    if not abstract and openalex_work.get("abstract_inverted_index"):
-                        abstract = self._reconstruct_inverted_abstract(openalex_work["abstract_inverted_index"])
-                    if not doi and openalex_work.get("doi"):
-                        doi = self._clean_doi(openalex_work.get("doi"))
-                    if not openalex_id and openalex_work.get("id"):
-                        openalex_id = str(openalex_work["id"]).split("/")[-1]
-            except Exception as e:
-                logger.debug("[PaperEnricher] OpenAlex enrichment notice: %s", e)
+                ),
+            )
+            if ok and openalex_work:
+                if not referenced_works:
+                    raw_refs = openalex_work.get("referenced_works") or []
+                    referenced_works = [str(r).split("/")[-1] for r in raw_refs if r]
+                if not topics:
+                    for c in openalex_work.get("concepts", [])[:6]:
+                        c_name = c.get("display_name")
+                        if c_name and c_name not in topics:
+                            topics.append(c_name)
+                if not year:
+                    year = openalex_work.get("publication_year")
+                if not abstract and openalex_work.get("abstract_inverted_index"):
+                    abstract = self._reconstruct_inverted_abstract(openalex_work["abstract_inverted_index"])
+                if not doi and openalex_work.get("doi"):
+                    doi = self._clean_doi(openalex_work.get("doi"))
+                if not openalex_id and openalex_work.get("id"):
+                    openalex_id = str(openalex_work["id"]).split("/")[-1]
 
         # ── 2. Deterministic Papers With Code Metadata ─────────────────────────
         # Fetch benchmarks, official datasets, tasks, repositories
-        try:
-            pwc_benchmarks = await self.pwc_client.get_paper_benchmarks(arxiv_id=arxiv_id, title=title)
-            for b in pwc_benchmarks:
-                benchmarks.append(b.model_dump() if hasattr(b, "model_dump") else b.__dict__)
-                if b.dataset and b.dataset not in datasets:
-                    datasets.append(b.dataset)
-                if b.task and b.task not in tasks:
-                    tasks.append(b.task)
-                if b.model and b.model != title and b.model not in methods:
-                    methods.append(b.model)
-                if b.metric and b.value:
-                    metrics.append({"name": b.metric, "value": str(b.value)})
+        if arxiv_id or (title and len(title.strip()) >= 3):
+            ok, pwc_res = await self._execute_with_breaker(
+                "paperswithcode",
+                lambda: self._fetch_pwc_metadata(arxiv_id=arxiv_id, title=title),
+            )
+            if ok and pwc_res:
+                pwc_benchmarks, pwc_repos = pwc_res
+                for b in pwc_benchmarks:
+                    benchmarks.append(b.model_dump() if hasattr(b, "model_dump") else b.__dict__)
+                    if b.dataset and b.dataset not in datasets:
+                        datasets.append(b.dataset)
+                    if b.task and b.task not in tasks:
+                        tasks.append(b.task)
+                    if b.model and b.model != title and b.model not in methods:
+                        methods.append(b.model)
+                    if b.metric and b.value:
+                        metrics.append({"name": b.metric, "value": str(b.value)})
 
-            pwc_repos = await self.pwc_client.get_code_repositories(arxiv_id=arxiv_id, title=title)
-            for r in pwc_repos:
-                if r.url and r.url not in repositories:
-                    repositories.append(r.url)
-        except Exception as e:
-            logger.debug("[PaperEnricher] PapersWithCode lookup notice: %s", e)
+                for r in pwc_repos:
+                    if r.url and r.url not in repositories:
+                        repositories.append(r.url)
 
         # ── 3. Abstract Entity Extraction (Title + Abstract ONLY) ───────────────
         # Only invoke if abstract or title is present
@@ -263,6 +439,37 @@ class PaperEnricher:
             "cited_papers": list(dict.fromkeys(referenced_works)),
         }
 
+    async def _fetch_pwc_metadata(
+        self,
+        arxiv_id: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> Tuple[List[Any], List[Any]]:
+        """Fetch benchmarks and code repositories concurrently from Papers With Code."""
+        bench_res, repo_res = await asyncio.gather(
+            self.pwc_client.get_paper_benchmarks(arxiv_id=arxiv_id, title=title),
+            self.pwc_client.get_code_repositories(arxiv_id=arxiv_id, title=title),
+            return_exceptions=True,
+        )
+        if isinstance(bench_res, BaseException):
+            raise bench_res
+        if isinstance(repo_res, BaseException):
+            raise repo_res
+        return bench_res, repo_res
+
+    @staticmethod
+    async def _get_openalex_json(
+        client: httpx.AsyncClient,
+        url: str,
+        params: Dict[str, Any],
+    ) -> Optional[Dict[str, Any]]:
+        """Execute a single OpenAlex GET request, raising on transient provider errors (429/5xx)."""
+        resp = await client.get(url, params=params)
+        if resp.status_code == 200:
+            return resp.json()
+        if resp.status_code == 429 or resp.status_code >= 500:
+            resp.raise_for_status()
+        return None
+
     async def _fetch_openalex_metadata(
         self,
         openalex_id: Optional[str] = None,
@@ -280,27 +487,24 @@ class PaperEnricher:
         if settings.openalex_email:
             oa_params["mailto"] = settings.openalex_email
 
-        async with httpx.AsyncClient(headers=req_headers, timeout=self.timeout) as client:
+        async with httpx.AsyncClient(headers=req_headers, timeout=self.http_timeout) as client:
             if openalex_id:
                 clean_id = openalex_id.split("/")[-1].upper()
-                resp = await client.get(f"{OPENALEX_BASE}/works/{clean_id}", params=oa_params)
-                if resp.status_code == 200:
-                    return resp.json()
+                work = await self._get_openalex_json(client, f"{OPENALEX_BASE}/works/{clean_id}", oa_params)
+                if work:
+                    return work
 
             if doi:
-                resp = await client.get(f"{OPENALEX_BASE}/works/https://doi.org/{doi}", params=oa_params)
-                if resp.status_code == 200:
-                    return resp.json()
+                work = await self._get_openalex_json(client, f"{OPENALEX_BASE}/works/https://doi.org/{doi}", oa_params)
+                if work:
+                    return work
 
             if title and len(title.strip()) >= 5:
                 clean_title = re.sub(r"[^\w\s-]", " ", title).strip()
                 search_params = {**oa_params, "search": clean_title, "per_page": 1}
-                resp = await client.get(
-                    f"{OPENALEX_BASE}/works",
-                    params=search_params,
-                )
-                if resp.status_code == 200:
-                    results = resp.json().get("results", [])
+                data = await self._get_openalex_json(client, f"{OPENALEX_BASE}/works", search_params)
+                if data:
+                    results = data.get("results", [])
                     if results:
                         return results[0]
 

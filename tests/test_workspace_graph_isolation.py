@@ -1,8 +1,10 @@
+import asyncio
 import aiosqlite
 import pytest
 from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient
 from src.api.app import app
-from src.api.routes_graph import graph_store
+from src.api.routes_graph import graph_lock, graph_store
 
 
 @pytest.mark.asyncio
@@ -72,3 +74,64 @@ async def test_workspace_graph_isolation():
                 test_ids + test_ids,
             )
             await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_graph_route_lock():
+    """Verify that graph_lock protects in-memory NetworkX state under concurrent ingest requests."""
+    assert isinstance(graph_lock, asyncio.Lock)
+
+    transport = ASGITransport(app=app)
+    cleanup_ids = []
+
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        try:
+            async def _ingest(idx: int):
+                pid = f"arxiv:2409.{90000 + idx}"
+                cleanup_ids.append(pid)
+                cleanup_ids.append(f"method-{idx}")
+                payload = {
+                    "topic": f"Concurrent Topic {idx}",
+                    "workspace_id": f"ws-concurrent-{idx}",
+                    "paper_data": {
+                        "id": pid,
+                        "title": f"Concurrent Graph Paper {idx}",
+                        "year": 2024,
+                        "authors": [f"Author {idx}"],
+                        "methods": [f"method-{idx}"],
+                        "datasets": [f"dataset-{idx}"],
+                        "metrics": {"Accuracy": "95.0"},
+                        "claims": [{"claim": f"Concurrent claim {idx}", "verified": True}],
+                        "limitations": [f"Limitation {idx}"],
+                    },
+                }
+                cleanup_ids.extend([f"dataset-{idx}", f"ws-concurrent-{idx}", f"topic-concurrent-topic-{idx}"])
+                resp = await client.post("/api/v1/graph/ingest-paper", json=payload)
+                assert resp.status_code == 200
+                return resp.json()
+
+            # Execute 5 concurrent mutations
+            results = await asyncio.gather(*[_ingest(i) for i in range(5)])
+            assert len(results) == 5
+            for r in results:
+                assert r["status"] == "ingested"
+
+            # Verify all 5 papers were safely added to in-memory graph
+            for r in results:
+                paper_id = r["paper_id"]
+                assert paper_id in graph_store.graph
+                cleanup_ids.append(paper_id)
+
+        finally:
+            for cid in cleanup_ids:
+                if cid in graph_store.graph:
+                    graph_store.graph.remove_node(cid)
+            async with aiosqlite.connect(graph_store.db_path) as db:
+                if cleanup_ids:
+                    placeholders = ",".join("?" for _ in cleanup_ids)
+                    await db.execute(f"DELETE FROM graph_nodes WHERE id IN ({placeholders})", cleanup_ids)
+                    await db.execute(
+                        f"DELETE FROM graph_edges WHERE source_id IN ({placeholders}) OR target_id IN ({placeholders})",
+                        cleanup_ids + cleanup_ids,
+                    )
+                    await db.commit()

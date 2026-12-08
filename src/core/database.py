@@ -10,6 +10,7 @@ engine = create_async_engine(
     settings.database_url,
     echo=settings.debug,
     future=True,
+    connect_args={"timeout": 30.0} if "sqlite" in settings.database_url else {},
 )
 
 if "sqlite" in settings.database_url:
@@ -17,7 +18,8 @@ if "sqlite" in settings.database_url:
     def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL;")
-        cursor.execute("PRAGMA busy_timeout=5000;")
+        cursor.execute("PRAGMA synchronous=NORMAL;")
+        cursor.execute("PRAGMA busy_timeout=30000;")
         cursor.close()
 
 AsyncSessionLocal = async_sessionmaker(
