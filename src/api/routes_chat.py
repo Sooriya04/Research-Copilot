@@ -87,7 +87,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
     # 2. Standard Workspace / Augmented Prompt Synthesis
     from src.core.provider_settings import resolve_provider_credentials
     resolved_creds = await resolve_provider_credentials(
-        provider_id=req.provider or ("gemini" if "gemini" in (req.model or "") else ""),
+        provider_id=req.provider or ("agy" if "hydrogen" in (req.model or "").lower() else ("gemini" if "gemini" in (req.model or "").lower() else "")),
         explicit_model=req.model,
     )
     provider = get_llm_provider(
@@ -168,7 +168,7 @@ async def chat_stream_endpoint(
 
     from src.core.provider_settings import resolve_provider_credentials
     resolved_creds = await resolve_provider_credentials(
-        provider_id=provider_name or ("gemini" if "gemini" in (model_name or "") else ""),
+        provider_id=provider_name or ("agy" if "hydrogen" in (model_name or "").lower() else ("gemini" if "gemini" in (model_name or "").lower() else "")),
         explicit_model=model_name,
     )
     provider = get_llm_provider(

@@ -25,7 +25,9 @@ def get_llm_provider(
     name = (provider_name or settings.default_llm_provider or "gemini").lower()
     if not provider_name and model:
         m_lower = model.lower()
-        if "gemini" in m_lower:
+        if "hydrogen" in m_lower or name in ("agy", "antigravity"):
+            name = "agy"
+        elif "gemini" in m_lower:
             name = "gemini"
         elif "deepseek" in m_lower and "/" not in m_lower:
             name = "deepseek"

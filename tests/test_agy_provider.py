@@ -119,3 +119,92 @@ async def test_settings_test_connection_agy_route():
             data = resp.json()
             assert data["success"] is True
             assert data["provider_id"] == "agy"
+
+
+def test_factory_hydrogen_model_does_not_hijack_to_gemini(monkeypatch):
+    from src.core.config import settings
+
+    monkeypatch.setattr(settings, "default_llm_provider", "agy")
+    prov = get_llm_provider(model="gemini-4-hydrogen-medium")
+    assert isinstance(prov, AgyProvider)
+    assert prov.default_model == "gemini-4-hydrogen-medium"
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_routes_to_agy():
+    with patch(
+        "src.providers.agy.AgyProvider.complete",
+        new=AsyncMock(return_value="agy-chat-ok"),
+    ) as mock_complete:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(
+                "/api/v1/chat/message",
+                json={
+                    "messages": [{"role": "user", "content": "Summarize attention"}],
+                    "provider": "agy",
+                    "model": "gemini-4-hydrogen-medium",
+                },
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["response"] == "agy-chat-ok"
+            assert mock_complete.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_rag_service_routes_to_agy(monkeypatch):
+    from unittest.mock import MagicMock
+    from src.core.config import settings
+    from src.rag.service import PaperRAGService
+
+    monkeypatch.setattr(settings, "default_llm_provider", "agy")
+
+    mock_retriever = AsyncMock()
+    mock_retriever.retrieve.return_value = [
+        {
+            "chunk_id": "c1",
+            "page_number": 2,
+            "section": "Method",
+            "content": "Sparse attention reduces complexity.",
+            "score": 0.9,
+            "retrieval_source": "sqlite",
+            "fetch_latency_ms": 1.0,
+        }
+    ]
+    mock_ingestion = AsyncMock()
+    mock_ingestion.ensure_paper_indexed.return_value = True
+    mock_router = MagicMock()
+    mock_router.route_query.return_value = "hybrid"
+
+    svc = PaperRAGService(
+        retriever=mock_retriever,
+        ingestion_service=mock_ingestion,
+        query_router=mock_router,
+        searqon_client=AsyncMock(),
+    )
+
+    with patch(
+        "src.providers.agy.AgyProvider.complete",
+        new=AsyncMock(return_value="RAG grounded via agy [p.2]."),
+    ) as mock_complete:
+        res = await svc.answer_question(
+            paper_id="1706.03762",
+            question="How does sparse attention help?",
+            mode="local_only",
+            db=AsyncMock(),
+            llm_model="gemini-4-hydrogen-medium",
+        )
+        assert res.status == "success"
+        assert "RAG grounded via agy" in res.answer
+        assert mock_complete.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_novelty_orchestrator_resolves_agy():
+    from src.novelty.provider_orchestrator import ProviderOrchestrator
+
+    orch = ProviderOrchestrator()
+    prov, name, model = await orch.resolve(provider_name="agy", model="gemini-4-hydrogen-medium")
+    assert isinstance(prov, AgyProvider)
+    assert name == "agy"
+    assert model == "gemini-4-hydrogen-medium"

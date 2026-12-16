@@ -70,6 +70,10 @@ class ProviderOrchestrator:
             m = eff_model or "deepseek-chat"
             u = eff_url or "https://api.deepseek.com"
             return DeepSeekProvider(api_key=eff_key, model=m, base_url=u), "deepseek", m
+        if p_name in ("agy", "antigravity"):
+            from src.providers.agy import AgyProvider, DEFAULT_AGY_MODEL
+            m = eff_model or DEFAULT_AGY_MODEL
+            return AgyProvider(model=m), "agy", m
 
         # Default: Gemini (or injected mock provider when no explicit credentials requested)
         m = eff_model or "gemini-2.0-flash"
