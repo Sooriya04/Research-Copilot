@@ -83,6 +83,8 @@ DEFAULT_PROVIDER_MODELS = {
     "openai": "gpt-4o",
     "nvidia": "meta/llama-3.3-70b-instruct",
     "deepseek": "deepseek-chat",
+    "agy": "gemini-4-hydrogen-medium",
+    "antigravity": "gemini-4-hydrogen-medium",
 }
 
 
@@ -128,7 +130,7 @@ async def save_provider_config(
             return {
                 "success": True,
                 "provider_id": p_id,
-                "has_key": bool(row.api_key or (p_id == "ollama" and row.base_url)),
+                "has_key": bool(row.api_key or (p_id == "ollama" and row.base_url) or p_id in ("agy", "antigravity")),
                 "api_key_masked": mask_api_key(row.api_key),
                 "base_url": row.base_url,
                 "model": row.model,
@@ -223,7 +225,7 @@ async def resolve_provider_credentials(
         "provider_id": p_id,
         "api_key": resolved_key,
         "key_source": key_source if resolved_key else "none",
-        "has_key": bool(resolved_key or (p_id == "ollama" and resolved_base_url)),
+        "has_key": bool(resolved_key or (p_id == "ollama" and resolved_base_url) or p_id in ("agy", "antigravity")),
         "api_key_masked": mask_api_key(resolved_key),
         "base_url": resolved_base_url,
         "model": resolved_model,
@@ -299,7 +301,7 @@ def resolve_provider_credentials_sync(
         "provider_id": p_id,
         "api_key": resolved_key,
         "key_source": key_source if resolved_key else "none",
-        "has_key": bool(resolved_key or (p_id == "ollama" and resolved_base_url)),
+        "has_key": bool(resolved_key or (p_id == "ollama" and resolved_base_url) or p_id in ("agy", "antigravity")),
         "api_key_masked": mask_api_key(resolved_key),
         "base_url": resolved_base_url,
         "model": resolved_model,

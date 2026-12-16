@@ -55,4 +55,7 @@ def get_llm_provider(
     elif name == "openai":
         from src.providers.openrouter import OpenRouterProvider
         return OpenRouterProvider(api_key=resolved_key or None, model=resolved_model or None, base_url=resolved_base_url or "https://api.openai.com/v1")
+    elif name in ("agy", "antigravity"):
+        from src.providers.agy import AgyProvider
+        return AgyProvider(model=resolved_model or None)
     return LocalOllamaProvider(model=resolved_model or getattr(settings, "ollama_model", None), base_url=resolved_base_url or None)

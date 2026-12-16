@@ -19,3 +19,4 @@ python-slugify>=9.0.0
 itsdangerous>=2.2.0
 redis>=5.0.0
 fakeredis>=2.23.0
+antigravity-sdk>=0.1.2

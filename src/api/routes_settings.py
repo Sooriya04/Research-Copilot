@@ -32,7 +32,7 @@ from src.core.system_settings import (
 
 router = APIRouter(prefix="/api/v1/settings", tags=["Settings"])
 
-KNOWN_PROVIDERS = ["openai", "gemini", "nvidia", "deepseek", "groq", "ollama", "vllm", "lmstudio", "openrouter"]
+KNOWN_PROVIDERS = ["openai", "gemini", "nvidia", "deepseek", "groq", "ollama", "vllm", "lmstudio", "openrouter", "agy"]
 
 
 class ProviderConfig(BaseModel):
@@ -68,7 +68,7 @@ async def get_providers(db: AsyncSession = Depends(get_db)):
         effective_model = (row.model if row and row.model else None) or creds.get("model") or default_model
         effective_base_url = (row.base_url if row and row.base_url else None) or creds.get("base_url")
         is_stored = bool(row and (row.api_key or row.base_url or row.model))
-        has_key = bool((row and row.api_key) or creds.get("has_key") or (p_id == "ollama" and effective_base_url))
+        has_key = bool((row and row.api_key) or creds.get("has_key") or (p_id == "ollama" and effective_base_url) or p_id in ("agy", "antigravity"))
 
         out.append({
             "provider_id": p_id,
@@ -286,6 +286,10 @@ async def test_provider_connection_endpoint(req: TestConnectionRequest):
         res = await _test_nvidia(api_key=api_key, base_url=base_url, model=model)
     elif p_id == "deepseek":
         prov = DeepSeekProvider(api_key=api_key, model=model, base_url=base_url)
+        res = await prov.test_connection(model=model)
+    elif p_id in ("agy", "antigravity"):
+        from src.providers.agy import AgyProvider
+        prov = AgyProvider(model=model or None)
         res = await prov.test_connection(model=model)
     else:
         res = {
