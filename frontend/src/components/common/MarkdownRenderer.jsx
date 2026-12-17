@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { marked } from 'marked';
+import DOMPurify from 'dompurify';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 
@@ -28,7 +29,7 @@ const customRenderer = {
     return `<div class="chat-code-block">
       <div class="chat-code-header">
         <span class="chat-code-lang">${lang || 'code'}</span>
-        <button type="button" class="chat-code-copy-btn" onclick="navigator.clipboard.writeText(this.closest('.chat-code-block').querySelector('code').textContent); this.textContent='Copied!'; setTimeout(()=>this.textContent='Copy', 1500)">Copy</button>
+        <button type="button" class="chat-code-copy-btn">Copy</button>
       </div>
       <pre><code class="language-${lang}">${escaped}</code></pre>
     </div>`;
@@ -206,11 +207,21 @@ export default function MarkdownRenderer({ content, className = '', onImageClick
     html = html.replace(/@@@MATH_DISPLAY_(\d+)@@@/g, (_, idx) => mathStash[Number(idx)] || '');
     html = html.replace(/@@@MATH_INLINE_(\d+)@@@/g, (_, idx) => mathStash[Number(idx)] || '');
 
-    return html;
+    return DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'rel'] });
   }, [content]);
 
-  // Click handler to catch figure image clicks for modal lightbox
+  // Click handler for code copy buttons and figure image lightbox
   const handleClick = (e) => {
+    const copyBtn = e.target.closest('button.chat-code-copy-btn');
+    if (copyBtn) {
+      const codeText = copyBtn.closest('.chat-code-block')?.querySelector('code')?.textContent || '';
+      navigator.clipboard?.writeText(codeText);
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => {
+        copyBtn.textContent = 'Copy';
+      }, 1500);
+      return;
+    }
     if (!onImageClick) return;
     const img = e.target.closest('img.markdown-rendered-image');
     if (img) {
