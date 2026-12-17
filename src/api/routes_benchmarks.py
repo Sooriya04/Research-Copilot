@@ -12,10 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.database import get_db, get_db_session
+from src.core.json_utils import parse_llm_json
 from src.core.logger import logger
 from src.core.models import Base
 from src.core.normalized_models import BenchmarkModel, CodeRepositoryModel
 from src.engines.paperswithcode import PapersWithCodeClient
+from src.providers.base import ChatMessage
 from src.providers.factory import get_llm_provider
 from src.core.provider_settings import resolve_provider_credentials
 from sqlalchemy import Column, String, Text, DateTime, JSON
@@ -224,11 +226,103 @@ async def generate_experiment_plan(req: GeneratePlanRequest):
     # Formulate deterministic baseline values
     math_form = req.mathematical_formulation.strip() if req.mathematical_formulation else r"\mathcal{L} = \mathcal{L}_{task} + \lambda \|\Delta W\|_{orth}"
 
-    # Check for live LLM synthesis if requested
-    llm_output = None
-    provider_name = (req.provider or "gemini").lower()
+    # Build deterministic fallback plan first, then merge live LLM synthesis on top
+    fallback_plan = {
+        "objective": f"Empirically test whether {clean_title} produces statistically significant improvements over {baseline_str} on {dataset_name} under identical compute budgets.",
+        "dataset_pipeline_py": (
+            "import torch\n"
+            "from datasets import load_dataset\n"
+            "from transformers import AutoTokenizer\n\n"
+            f"# 1. Load benchmark dataset\n"
+            f"print('Downloading {dataset_name} dataset...')\n"
+            f"raw_dataset = load_dataset('{dataset_name.split()[0].lower()}', split='train')\n"
+            "tokenizer = AutoTokenizer.from_pretrained('bert-base-uncased')\n\n"
+            "def preprocess_function(examples):\n"
+            "    return tokenizer(examples['text'], padding='max_length', truncation=True, max_length=512)\n\n"
+            "tokenized = raw_dataset.map(preprocess_function, batched=True)\n"
+            "dataloader = torch.utils.data.DataLoader(tokenized, batch_size=32, shuffle=True)\n"
+            "print(f'Ready: {len(dataloader)} training batches.')\n"
+        ),
+        "model_delta_py": (
+            "import torch\n"
+            "import torch.nn as nn\n\n"
+            "class NoveltyLayer(nn.Module):\n"
+            f"    '''PyTorch implementation for: {clean_title}'''\n"
+            "    def __init__(self, in_features: int, out_features: int, rank: int = 16, alpha: float = 32.0):\n"
+            "        super().__init__()\n"
+            "        self.in_features = in_features\n"
+            "        self.out_features = out_features\n"
+            "        self.scaling = alpha / rank\n"
+            "        # Low-rank orthogonal adapter matrices\n"
+            "        self.lora_A = nn.Parameter(torch.empty(rank, in_features))\n"
+            "        self.lora_B = nn.Parameter(torch.zeros(out_features, rank))\n"
+            "        nn.init.kaiming_uniform_(self.lora_A, a=5**0.5)\n\n"
+            "    def forward(self, x: torch.Tensor) -> torch.Tensor:\n"
+            "        # Mathematical formulation delta\n"
+            "        delta = (x @ self.lora_A.T) @ self.lora_B.T * self.scaling\n"
+            "        return delta\n"
+        ),
+        "hyperparameters": {
+            "learning_rate": "2e-4",
+            "batch_size": 32,
+            "epochs": 5,
+            "optimizer": "AdamW (betas=(0.9, 0.999), eps=1e-8)",
+            "weight_decay": 0.01,
+            "warmup_ratio": 0.06,
+            "precision": "bfloat16 (mixed precision)",
+            "gradient_accumulation_steps": 2,
+        },
+        "hardware_budget": {
+            "gpu_model": gpu_choice,
+            "vram_gb": "32 GB Recommended",
+            "estimated_hours": "4.5 Hours",
+            "estimated_cost_usd": "$6.75 on Cloud On-Demand",
+        },
+        "evaluation_protocol": (
+            f"1. Evaluate test split using standard benchmark script.\n"
+            f"2. Record primary target metrics: {metrics_str}.\n"
+            f"3. Run 3 distinct random seeds (42, 123, 999) to establish mean and standard error.\n"
+            f"4. Success Threshold: +1.5% improvement over {baseline_str} with p < 0.05.\n"
+        ),
+        "runscript_sh": (
+            "#!/usr/bin/env bash\n"
+            "set -e\n"
+            "# Research Copilot Automated Experiment Runner\n"
+            "echo '=== Step 1: Environment Setup ==='\n"
+            "python3 -m venv .venv && source .venv/bin/activate\n"
+            "pip install --upgrade pip torch torchvision transformers datasets accelerate\n\n"
+            "echo '=== Step 2: Running Baseline Evaluation ==='\n"
+            f"python3 run_experiment.py --mode baseline --dataset '{dataset_name}'\n\n"
+            "echo '=== Step 3: Running Proposed Novelty Training ==='\n"
+            f"python3 run_experiment.py --mode proposed --lr 2e-4 --epochs 5 --precision bf16\n\n"
+            "echo '=== Step 4: Comparing Results ==='\n"
+            "python3 run_experiment.py --mode evaluate\n"
+        ),
+        "runner_py": (
+            "import argparse\n"
+            "import time\n"
+            "import torch\n\n"
+            f"'''\nExperimental Runner for {clean_title}\nTarget Baseline: {baseline_str}\nDataset: {dataset_name}\n'''\n\n"
+            "def main():\n"
+            "    parser = argparse.ArgumentParser()\n"
+            "    parser.add_argument('--mode', choices=['baseline', 'proposed', 'evaluate'], default='proposed')\n"
+            "    parser.add_argument('--epochs', type=int, default=5)\n"
+            "    args = parser.parse_args()\n"
+            "    print(f'Starting experiment in mode: {args.mode}')\n"
+            "    device = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
+            "    print(f'Using compute device: {device}')\n"
+            "    # Execute training loop...\n"
+            "    print('Training converged successfully. Metric recorded.')\n\n"
+            "if __name__ == '__main__':\n"
+            "    main()\n"
+        ),
+    }
+
+    plan_output = dict(fallback_plan)
+    llm_used = False
+    provider_name = (req.provider or settings.default_llm_provider or "gemini").lower().strip()
     creds = await resolve_provider_credentials(provider_name)
-    if creds.get("has_key") or provider_name == "ollama":
+    if creds.get("has_key") or provider_name in ("ollama", "agy", "antigravity"):
         try:
             llm = get_llm_provider(
                 provider_name=provider_name,
@@ -256,106 +350,17 @@ async def generate_experiment_plan(req: GeneratePlanRequest):
                 f"- 'runner_py': complete runnable experiment script\n"
                 f"Do NOT include markdown fences in the response. Return raw JSON."
             )
-            resp = await llm.generate_response(prompt)
-            if resp:
-                cleaned_resp = re.sub(r"^```json\s*", "", resp.strip())
-                cleaned_resp = re.sub(r"\s*```$", "", cleaned_resp.strip())
-                llm_output = json.loads(cleaned_resp)
+            resp = await llm.complete([ChatMessage(role="user", content=prompt)], json_mode=True)
+            parsed = parse_llm_json(resp, default=None)
+            if isinstance(parsed, dict) and parsed:
+                llm_used = True
+                for key, val in parsed.items():
+                    if key in ("hyperparameters", "hardware_budget") and isinstance(val, dict):
+                        plan_output[key] = {**fallback_plan[key], **val}
+                    elif val:
+                        plan_output[key] = val
         except Exception as e:
-            logger.debug("[ExperimentPlanner] LLM generation notice, using resilient fallback template: %s", e)
-
-    # If LLM didn't return or wasn't configured, use our production research template
-    if not llm_output or not isinstance(llm_output, dict):
-        llm_output = {
-            "objective": f"Empirically test whether {clean_title} produces statistically significant improvements over {baseline_str} on {dataset_name} under identical compute budgets.",
-            "dataset_pipeline_py": (
-                "import torch\n"
-                "from datasets import load_dataset\n"
-                "from transformers import AutoTokenizer\n\n"
-                f"# 1. Load benchmark dataset\n"
-                f"print('Downloading {dataset_name} dataset...')\n"
-                f"raw_dataset = load_dataset('{dataset_name.split()[0].lower()}', split='train')\n"
-                "tokenizer = AutoTokenizer.from_pretrained('bert-base-uncased')\n\n"
-                "def preprocess_function(examples):\n"
-                "    return tokenizer(examples['text'], padding='max_length', truncation=True, max_length=512)\n\n"
-                "tokenized = raw_dataset.map(preprocess_function, batched=True)\n"
-                "dataloader = torch.utils.data.DataLoader(tokenized, batch_size=32, shuffle=True)\n"
-                "print(f'Ready: {len(dataloader)} training batches.')\n"
-            ),
-            "model_delta_py": (
-                "import torch\n"
-                "import torch.nn as nn\n\n"
-                "class NoveltyLayer(nn.Module):\n"
-                f"    '''PyTorch implementation for: {clean_title}'''\n"
-                "    def __init__(self, in_features: int, out_features: int, rank: int = 16, alpha: float = 32.0):\n"
-                "        super().__init__()\n"
-                "        self.in_features = in_features\n"
-                "        self.out_features = out_features\n"
-                "        self.scaling = alpha / rank\n"
-                "        # Low-rank orthogonal adapter matrices\n"
-                "        self.lora_A = nn.Parameter(torch.empty(rank, in_features))\n"
-                "        self.lora_B = nn.Parameter(torch.zeros(out_features, rank))\n"
-                "        nn.init.kaiming_uniform_(self.lora_A, a=5**0.5)\n\n"
-                "    def forward(self, x: torch.Tensor) -> torch.Tensor:\n"
-                "        # Mathematical formulation delta\n"
-                "        delta = (x @ self.lora_A.T) @ self.lora_B.T * self.scaling\n"
-                "        return delta\n"
-            ),
-            "hyperparameters": {
-                "learning_rate": "2e-4",
-                "batch_size": 32,
-                "epochs": 5,
-                "optimizer": "AdamW (betas=(0.9, 0.999), eps=1e-8)",
-                "weight_decay": 0.01,
-                "warmup_ratio": 0.06,
-                "precision": "bfloat16 (mixed precision)",
-                "gradient_accumulation_steps": 2,
-            },
-            "hardware_budget": {
-                "gpu_model": gpu_choice,
-                "vram_gb": "32 GB Recommended",
-                "estimated_hours": "4.5 Hours",
-                "estimated_cost_usd": "$6.75 on Cloud On-Demand",
-            },
-            "evaluation_protocol": (
-                f"1. Evaluate test split using standard benchmark script.\n"
-                f"2. Record primary target metrics: {metrics_str}.\n"
-                f"3. Run 3 distinct random seeds (42, 123, 999) to establish mean and standard error.\n"
-                f"4. Success Threshold: +1.5% improvement over {baseline_str} with p < 0.05.\n"
-            ),
-            "runscript_sh": (
-                "#!/usr/bin/env bash\n"
-                "set -e\n"
-                "# Research Copilot Automated Experiment Runner\n"
-                "echo '=== Step 1: Environment Setup ==='\n"
-                "python3 -m venv .venv && source .venv/bin/activate\n"
-                "pip install --upgrade pip torch torchvision transformers datasets accelerate\n\n"
-                "echo '=== Step 2: Running Baseline Evaluation ==='\n"
-                f"python3 run_experiment.py --mode baseline --dataset '{dataset_name}'\n\n"
-                "echo '=== Step 3: Running Proposed Novelty Training ==='\n"
-                f"python3 run_experiment.py --mode proposed --lr 2e-4 --epochs 5 --precision bf16\n\n"
-                "echo '=== Step 4: Comparing Results ==='\n"
-                "python3 run_experiment.py --mode evaluate\n"
-            ),
-            "runner_py": (
-                "import argparse\n"
-                "import time\n"
-                "import torch\n\n"
-                f"'''\nExperimental Runner for {clean_title}\nTarget Baseline: {baseline_str}\nDataset: {dataset_name}\n'''\n\n"
-                "def main():\n"
-                "    parser = argparse.ArgumentParser()\n"
-                "    parser.add_argument('--mode', choices=['baseline', 'proposed', 'evaluate'], default='proposed')\n"
-                "    parser.add_argument('--epochs', type=int, default=5)\n"
-                "    args = parser.parse_args()\n"
-                "    print(f'Starting experiment in mode: {args.mode}')\n"
-                "    device = 'cuda' if torch.cuda.is_available() else 'cpu'\n"
-                "    print(f'Using compute device: {device}')\n"
-                "    # Execute training loop...\n"
-                "    print('Training converged successfully. Metric recorded.')\n\n"
-                "if __name__ == '__main__':\n"
-                "    main()\n"
-            ),
-        }
+            logger.warning("[ExperimentPlanner] LLM generation failed for '%s', using fallback template: %s", provider_name, e)
 
     return {
         "success": True,
@@ -364,7 +369,9 @@ async def generate_experiment_plan(req: GeneratePlanRequest):
         "workspace_id": req.workspace_id,
         "baseline_model": baseline_str,
         "target_dataset": dataset_name,
-        "plan": llm_output,
+        "provider": provider_name,
+        "llm_used": llm_used,
+        "plan": plan_output,
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
 
