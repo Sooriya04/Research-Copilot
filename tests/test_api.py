@@ -150,9 +150,50 @@ async def test_resolve_paper_guarantees_pdf_url():
         data = resp.json()
         assert data["paper"] is not None
         assert data["paper"]["title"] is not None
-        assert data["paper"]["pdf_url"] is not None
-        assert "/api/v1/pdf/preprint" in data["paper"]["pdf_url"]
+        pdf_url = data["paper"]["pdf_url"]
+        assert pdf_url is not None
+        assert pdf_url.startswith("http") or "/api/v1/pdf/preprint" in pdf_url
         assert len(data["candidates"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_resolve_paper_falls_back_to_preprint_when_no_oa_pdf(monkeypatch):
+    from src.engines.access_resolver import AccessResolver
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        is_closed = False
+
+        async def get(self, url: str, **kwargs):
+            if "openalex.org/works/" in url:
+                return _FakeResp(
+                    200,
+                    {
+                        "id": "https://openalex.org/W9999",
+                        "title": "Paywalled Paper Without Direct OA PDF",
+                        "doi": "https://doi.org/10.9999/paywalled",
+                        "publication_year": 2024,
+                        "open_access": {"is_oa": False, "oa_url": None},
+                        "authorships": [],
+                    },
+                )
+            return _FakeResp(404)
+
+    ar = AccessResolver()
+    monkeypatch.setattr(AccessResolver, "client", property(lambda self: _FakeClient()))
+
+    res = await ar.resolve_identifier("10.9999/paywalled")
+    assert res.paper is not None
+    assert res.paper.pdf_url is not None
+    assert "/api/v1/pdf/preprint" in res.paper.pdf_url
+    assert any(c.source == "preprint_buffer" for c in res.candidates)
 
 
 @pytest.mark.asyncio
