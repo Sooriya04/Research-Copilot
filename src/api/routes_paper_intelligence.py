@@ -14,6 +14,8 @@ router = APIRouter(prefix="/api/v1/paper", tags=["Paper Intelligence Engine"])
 engine = PaperIntelligenceEngine()
 pdf_extractor = PDFExtractor()
 resolver = CanonicalPaperResolver()
+MAX_UPLOAD_PDF_BYTES = 50 * 1024 * 1024
+UPLOAD_READ_CHUNK_BYTES = 1024 * 1024
 
 
 class ImportPaperUrlRequest(BaseModel):
@@ -42,15 +44,29 @@ async def upload_pdf_endpoint(
     topic: Optional[str] = Form(None),
 ):
     """Upload a research PDF file for native browser viewing and research analysis."""
-    if not file.filename.lower().endswith(".pdf"):
+    filename = file.filename or ""
+    if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are supported.")
 
     try:
-        content_bytes = await file.read()
+        chunks: List[bytes] = []
+        total_bytes = 0
+        while True:
+            chunk = await file.read(UPLOAD_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_UPLOAD_PDF_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded PDF exceeds maximum allowed size of {MAX_UPLOAD_PDF_BYTES // (1024 * 1024)} MB.",
+                )
+            chunks.append(chunk)
+        content_bytes = b"".join(chunks)
         if len(content_bytes) < 100:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty or corrupted.")
 
-        title = file.filename.replace(".pdf", "").replace("_", " ").title()
+        title = filename.replace(".pdf", "").replace("_", " ").title()
         total_pages = 1
         abstract = ""
         full_text = []
@@ -72,7 +88,7 @@ async def upload_pdf_endpoint(
         except Exception as doc_err:
             logger.warning("[PaperUpload] Fast metadata extraction note: %s", doc_err)
 
-        clean_slug = re.sub(r"[^a-z0-9]+", "-", file.filename.lower())[:25]
+        clean_slug = re.sub(r"[^a-z0-9]+", "-", filename.lower())[:25]
         paper_id = f"upload-{clean_slug}"
         markdown_content = "\n\n".join(full_text)
 
@@ -91,6 +107,8 @@ async def upload_pdf_endpoint(
                 "markdown": markdown_content,
             }
         }
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("[PaperUpload] Upload failed: %s", e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"PDF upload error: {e}")
