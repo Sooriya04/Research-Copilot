@@ -393,50 +393,62 @@ export function AppProvider({ children }) {
     fetchWorkspaces();
   }, [fetchWorkspaces]);
 
-  // Helper to persist scoped state for active workspace safely without quota errors
+  // Persist scoped workspace state independently so unrelated edits don't re-serialize everything
   useEffect(() => {
-    try {
-      if (activeWsId) {
-        safeStorageSet(getWsKey(activeWsId, 'search_query'), searchQuery || '');
-        const compactResults = (searchResults || []).slice(0, 30).map(compactPaperForStorage);
-        safeStorageSet(getWsKey(activeWsId, 'search_results'), JSON.stringify(compactResults));
-        safeStorageSet(getWsKey(activeWsId, 'source_counts'), JSON.stringify(sourceCounts || {}));
-        safeStorageSet(getWsKey(activeWsId, 'added_graph_papers'), JSON.stringify(addedToGraphPaperIds || []));
-        safeStorageSet(getWsKey(activeWsId, 'comparison_papers'), JSON.stringify(comparisonPapers || []));
-        
-        if (activeReaderPaper) {
-          safeStorageSet(getWsKey(activeWsId, 'reader_paper'), JSON.stringify(compactPaperForStorage(activeReaderPaper)));
-        } else {
-          safeStorageRemove(getWsKey(activeWsId, 'reader_paper'));
-        }
-        
-        if (litGraphData) {
-          safeStorageSet(getWsKey(activeWsId, 'litgraph_data'), JSON.stringify(compactLitGraphForStorage(litGraphData)));
-        } else {
-          safeStorageRemove(getWsKey(activeWsId, 'litgraph_data'));
-        }
-        
-        if (litGraphTarget) {
-          safeStorageSet(getWsKey(activeWsId, 'litgraph_target'), litGraphTarget);
-        } else {
-          safeStorageRemove(getWsKey(activeWsId, 'litgraph_target'));
-        }
-      } else {
-        if (litGraphData) {
-          safeStorageSet(getWsKey(null, 'litgraph_data'), JSON.stringify(compactLitGraphForStorage(litGraphData)));
-        } else {
-          safeStorageRemove(getWsKey(null, 'litgraph_data'));
-        }
-        if (litGraphTarget) {
-          safeStorageSet(getWsKey(null, 'litgraph_target'), litGraphTarget);
-        } else {
-          safeStorageRemove(getWsKey(null, 'litgraph_target'));
-        }
-      }
-    } catch (e) {
-      console.warn('[Storage] Error persisting workspace state:', e);
+    if (!activeWsId) return;
+    const timer = setTimeout(() => {
+      safeStorageSet(getWsKey(activeWsId, 'search_query'), searchQuery || '');
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [activeWsId, searchQuery]);
+
+  useEffect(() => {
+    if (!activeWsId) return;
+    const compactResults = (searchResults || []).slice(0, 30).map(compactPaperForStorage);
+    safeStorageSet(getWsKey(activeWsId, 'search_results'), JSON.stringify(compactResults));
+  }, [activeWsId, searchResults]);
+
+  useEffect(() => {
+    if (!activeWsId) return;
+    safeStorageSet(getWsKey(activeWsId, 'source_counts'), JSON.stringify(sourceCounts || {}));
+  }, [activeWsId, sourceCounts]);
+
+  useEffect(() => {
+    if (!activeWsId) return;
+    safeStorageSet(getWsKey(activeWsId, 'added_graph_papers'), JSON.stringify(addedToGraphPaperIds || []));
+  }, [activeWsId, addedToGraphPaperIds]);
+
+  useEffect(() => {
+    if (!activeWsId) return;
+    safeStorageSet(getWsKey(activeWsId, 'comparison_papers'), JSON.stringify(comparisonPapers || []));
+  }, [activeWsId, comparisonPapers]);
+
+  useEffect(() => {
+    if (!activeWsId) return;
+    if (activeReaderPaper) {
+      safeStorageSet(getWsKey(activeWsId, 'reader_paper'), JSON.stringify(compactPaperForStorage(activeReaderPaper)));
+    } else {
+      safeStorageRemove(getWsKey(activeWsId, 'reader_paper'));
     }
-  }, [activeWsId, searchQuery, searchResults, sourceCounts, addedToGraphPaperIds, comparisonPapers, activeReaderPaper, litGraphData, litGraphTarget]);
+  }, [activeWsId, activeReaderPaper]);
+
+  useEffect(() => {
+    const key = getWsKey(activeWsId, 'litgraph_data');
+    if (litGraphData) {
+      safeStorageSet(key, JSON.stringify(compactLitGraphForStorage(litGraphData)));
+    } else {
+      safeStorageRemove(key);
+    }
+  }, [activeWsId, litGraphData]);
+
+  useEffect(() => {
+    const key = getWsKey(activeWsId, 'litgraph_target');
+    if (litGraphTarget) {
+      safeStorageSet(key, litGraphTarget);
+    } else {
+      safeStorageRemove(key);
+    }
+  }, [activeWsId, litGraphTarget]);
 
   const openCmdPalette = useCallback(() => setIsCmdPaletteOpen(true), []);
   const closeCmdPalette = useCallback(() => setIsCmdPaletteOpen(false), []);
@@ -570,17 +582,30 @@ export function AppProvider({ children }) {
     try {
       await fetch(`/api/v1/workbench/workspaces/${wsId}`, { method: 'DELETE' });
       setWorkspaces((prev) => prev.filter((w) => w.id !== wsId));
+      [
+        'search_query',
+        'search_results',
+        'source_counts',
+        'added_graph_papers',
+        'comparison_papers',
+        'reader_paper',
+        'litgraph_data',
+        'litgraph_target',
+      ].forEach((suffix) => safeStorageRemove(getWsKey(wsId, suffix)));
+
       if (activeWorkspaceIdRef.current === wsId) {
         setActiveWorkspace(null);
-        localStorage.removeItem('rc_active_workspace');
-        localStorage.removeItem('rc_active_workspace_id');
-        localStorage.setItem('rc_workspace_deactivated', 'true');
+        safeStorageRemove('rc_active_workspace');
+        safeStorageRemove('rc_active_workspace_id');
+        safeStorageSet('rc_workspace_deactivated', 'true');
         setSearchQuery('');
         setSearchResults([]);
         setSourceCounts({});
         setAddedToGraphPaperIds([]);
         setActiveReaderPaperState(null);
         setComparisonPapers([]);
+        setLitGraphData(null);
+        setLitGraphTarget('');
       }
     } catch (err) {
       console.error('Failed to delete workspace:', err);
