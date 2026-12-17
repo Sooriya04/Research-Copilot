@@ -1621,13 +1621,37 @@ export default function PaperReaderSidebar({
     }
   });
   const isDragging = useRef(false);
+  const panelWidthRef = useRef(panelWidth);
+  const dragCleanupRef = useRef(null);
+
+  useEffect(() => {
+    panelWidthRef.current = panelWidth;
+  }, [panelWidth]);
+
+  useEffect(() => {
+    return () => {
+      if (dragCleanupRef.current) {
+        dragCleanupRef.current();
+      }
+    };
+  }, []);
 
   const togglePanelExpand = () => {
-    setPanelWidth((prev) => (prev > 450 ? 390 : 560));
+    setPanelWidth((prev) => {
+      const next = prev > 450 ? 390 : 560;
+      panelWidthRef.current = next;
+      try {
+        localStorage.setItem('rc_reader_sidebar_width', String(next));
+      } catch {}
+      return next;
+    });
   };
 
   const handleMouseDown = (e) => {
     e.preventDefault();
+    if (dragCleanupRef.current) {
+      dragCleanupRef.current();
+    }
     isDragging.current = true;
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
@@ -1636,20 +1660,27 @@ export default function PaperReaderSidebar({
       if (!isDragging.current) return;
       const calculated = window.innerWidth - moveEvent.clientX;
       const clamped = Math.max(340, Math.min(800, calculated));
+      panelWidthRef.current = clamped;
       setPanelWidth(clamped);
     };
 
-    const handleMouseUp = () => {
+    const cleanupDrag = () => {
       isDragging.current = false;
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      dragCleanupRef.current = null;
+    };
+
+    const handleMouseUp = () => {
+      cleanupDrag();
       try {
-        localStorage.setItem('rc_reader_sidebar_width', String(panelWidth));
+        localStorage.setItem('rc_reader_sidebar_width', String(panelWidthRef.current));
       } catch {}
     };
 
+    dragCleanupRef.current = cleanupDrag;
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
   };
