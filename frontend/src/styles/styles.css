@@ -18,9 +18,15 @@
   --bg-input: #ffffff;
   --bg-subtle: #f4f4f5;
   --bg-accent-subtle: #eff6ff;
+  --bg-primary: var(--bg-card);
+  --bg-secondary: var(--bg-subtle);
+  --bg-tertiary: var(--bg-card-hover);
+  --bg-hover: var(--bg-card-hover);
+  --accent-blue-subtle: var(--bg-accent-subtle);
 
   --border-subtle: #e4e4e7;
   --border-hover: #d4d4d8;
+  --border-medium: var(--border-hover);
   --border-focus: #2563eb;
 
   --text-primary: #09090b;
@@ -34,6 +40,9 @@
   --accent-amber: #d97706;
   --accent-rose: #e11d48;
   --accent-violet: #7c3aed;
+  --accent-red: var(--accent-rose);
+  --accent-purple: var(--accent-violet);
+  --success: var(--accent-emerald);
 
   --font-main: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-code: 'JetBrains Mono', monospace;
@@ -59,9 +68,15 @@ body.dark-theme {
   --bg-input: #18181b;
   --bg-subtle: #27272a;
   --bg-accent-subtle: rgba(37, 99, 235, 0.15);
+  --bg-primary: var(--bg-card);
+  --bg-secondary: var(--bg-subtle);
+  --bg-tertiary: var(--bg-card-hover);
+  --bg-hover: var(--bg-card-hover);
+  --accent-blue-subtle: var(--bg-accent-subtle);
 
   --border-subtle: #27272a;
   --border-hover: #3f3f46;
+  --border-medium: var(--border-hover);
   --border-focus: #3b82f6;
 
   --text-primary: #fafafa;
@@ -75,6 +90,9 @@ body.dark-theme {
   --accent-amber: #f59e0b;
   --accent-rose: #f43f5e;
   --accent-violet: #8b5cf6;
+  --accent-red: var(--accent-rose);
+  --accent-purple: var(--accent-violet);
+  --success: var(--accent-emerald);
 
   --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
   --shadow-sm: 0 2px 4px 0 rgba(0, 0, 0, 0.5);
