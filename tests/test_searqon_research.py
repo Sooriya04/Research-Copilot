@@ -238,7 +238,7 @@ async def test_paper_rag_service_with_searqon_research_mode():
         retriever=mock_retriever,
         ingestion_service=mock_ingestion,
         searqon_client=mock_searqon,
-        active_cache=None,
+        active_cache=MagicMock(is_cached=AsyncMock(return_value=True), get_paper=AsyncMock(return_value=None)),
     )
 
     mock_db = AsyncMock()
@@ -290,7 +290,7 @@ async def test_paper_rag_service_offline_searqon_resilience():
         retriever=mock_retriever,
         ingestion_service=mock_ingestion,
         searqon_client=mock_searqon,
-        active_cache=None,
+        active_cache=MagicMock(is_cached=AsyncMock(return_value=True), get_paper=AsyncMock(return_value=None)),
     )
 
     mock_db = AsyncMock()

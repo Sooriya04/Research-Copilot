@@ -180,6 +180,7 @@ async def test_rag_service_routes_to_agy(monkeypatch):
         retriever=mock_retriever,
         ingestion_service=mock_ingestion,
         query_router=mock_router,
+        active_cache=MagicMock(is_cached=AsyncMock(return_value=True), get_paper=AsyncMock(return_value=None)),
         searqon_client=AsyncMock(),
     )
 
