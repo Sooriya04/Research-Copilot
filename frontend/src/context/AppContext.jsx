@@ -1,8 +1,28 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 
 const AppContext = createContext(null);
 
 const getWsKey = (wsId, key) => (wsId ? `rc_ws_${wsId}_${key}` : `rc_${key}`);
+
+const readStoredJson = (key, fallback = null) => {
+  try {
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : fallback;
+  } catch {
+    return fallback;
+  }
+};
+
+const readStoredActiveWorkspace = () => {
+  try {
+    if (localStorage.getItem('rc_workspace_deactivated') === 'true') {
+      return null;
+    }
+    return readStoredJson('rc_active_workspace', null);
+  } catch {
+    return null;
+  }
+};
 
 // Safe storage utilities to prevent "DOMException: The quota has been exceeded" crashes
 export const safeStorageSet = (key, value) => {
@@ -85,6 +105,13 @@ const compactLitGraphForStorage = (data) => {
 };
 
 export function AppProvider({ children }) {
+  // Read active workspace once on initial mount instead of re-parsing JSON per state hook
+  const initialWsRef = useRef(undefined);
+  if (initialWsRef.current === undefined) {
+    initialWsRef.current = readStoredActiveWorkspace();
+  }
+  const initialWsId = initialWsRef.current?.id || null;
+
   const [theme, setTheme] = useState(() => localStorage.getItem('rc_theme') || 'light');
   const [sessionId, setSessionId] = useState(() => localStorage.getItem('rc_session_id') || `sess-${Math.random().toString(36).substring(2, 9)}`);
   const [isCmdPaletteOpen, setIsCmdPaletteOpen] = useState(false);
@@ -104,7 +131,7 @@ export function AppProvider({ children }) {
   });
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  const toggleSidebar = () => {
+  const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
       try {
@@ -112,21 +139,11 @@ export function AppProvider({ children }) {
       } catch {}
       return next;
     });
-  };
+  }, []);
 
   // Workspace Management State
   const [workspaces, setWorkspaces] = useState([]);
-  const [activeWorkspace, setActiveWorkspace] = useState(() => {
-    try {
-      if (localStorage.getItem('rc_workspace_deactivated') === 'true') {
-        return null;
-      }
-      const saved = localStorage.getItem('rc_active_workspace');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [activeWorkspace, setActiveWorkspace] = useState(() => initialWsRef.current);
   const [isWorkspaceModalOpen, setIsWorkspaceModalOpen] = useState(false);
   const [workspaceModalInitialTitle, setWorkspaceModalInitialTitle] = useState('');
 
@@ -136,34 +153,17 @@ export function AppProvider({ children }) {
   // Workspace-Scoped States
   const [searchQuery, setSearchQuery] = useState(() => {
     try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      return localStorage.getItem(getWsKey(ws?.id, 'search_query')) || (ws?.title || '');
+      return localStorage.getItem(getWsKey(initialWsId, 'search_query')) || (initialWsRef.current?.title || '');
     } catch {
       return '';
     }
   });
 
-  const [searchResults, setSearchResults] = useState(() => {
-    try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      const saved = localStorage.getItem(getWsKey(ws?.id, 'search_results'));
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [searchResults, setSearchResults] = useState(() => readStoredJson(getWsKey(initialWsId, 'search_results'), []));
 
-  const [sourceCounts, setSourceCounts] = useState(() => {
-    try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      const saved = localStorage.getItem(getWsKey(ws?.id, 'source_counts'));
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [sourceCounts, setSourceCounts] = useState(() => readStoredJson(getWsKey(initialWsId, 'source_counts'), {}));
 
-  const DEFAULT_SOURCES = ['arxiv', 'openalex', 'semanticscholar'];
+  const DEFAULT_SOURCES = useMemo(() => ['arxiv', 'openalex', 'semanticscholar'], []);
 
   const [selectedSources, setSelectedSources] = useState(() => {
     try {
@@ -175,60 +175,27 @@ export function AppProvider({ children }) {
         const hasNoisy = parsed.some(s => noisySources.includes(s));
         if (hasNoisy) {
           localStorage.removeItem('rc_sources');
-          return DEFAULT_SOURCES;
+          return ['arxiv', 'openalex', 'semanticscholar'];
         }
         return parsed;
       }
-      return DEFAULT_SOURCES;
+      return ['arxiv', 'openalex', 'semanticscholar'];
     } catch {
-      return DEFAULT_SOURCES;
+      return ['arxiv', 'openalex', 'semanticscholar'];
     }
   });
 
-  const [comparisonPapers, setComparisonPapers] = useState(() => {
-    try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      const saved = localStorage.getItem(getWsKey(ws?.id, 'comparison_papers'));
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [comparisonPapers, setComparisonPapers] = useState(() => readStoredJson(getWsKey(initialWsId, 'comparison_papers'), []));
 
-  const [activeReaderPaper, setActiveReaderPaperState] = useState(() => {
-    try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      const saved = localStorage.getItem(getWsKey(ws?.id, 'reader_paper'));
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [activeReaderPaper, setActiveReaderPaperState] = useState(() => readStoredJson(getWsKey(initialWsId, 'reader_paper'), null));
 
-  const [addedToGraphPaperIds, setAddedToGraphPaperIds] = useState(() => {
-    try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      const saved = localStorage.getItem(getWsKey(ws?.id, 'added_graph_papers'));
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [addedToGraphPaperIds, setAddedToGraphPaperIds] = useState(() => readStoredJson(getWsKey(initialWsId, 'added_graph_papers'), []));
 
-  const [litGraphData, setLitGraphData] = useState(() => {
-    try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      const saved = localStorage.getItem(getWsKey(ws?.id, 'litgraph_data'));
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [litGraphData, setLitGraphData] = useState(() => readStoredJson(getWsKey(initialWsId, 'litgraph_data'), null));
 
   const [litGraphTarget, setLitGraphTarget] = useState(() => {
     try {
-      const ws = JSON.parse(localStorage.getItem('rc_active_workspace') || 'null');
-      return localStorage.getItem(getWsKey(ws?.id, 'litgraph_target')) || '';
+      return localStorage.getItem(getWsKey(initialWsId, 'litgraph_target')) || '';
     } catch {
       return '';
     }
@@ -271,7 +238,7 @@ export function AppProvider({ children }) {
     activeWorkspaceIdRef.current = activeWorkspace?.id || null;
   }, [activeWorkspace]);
 
-  const prefetchLitGraph = (queryText, wsId) => {
+  const prefetchLitGraph = useCallback((queryText, wsId) => {
     if (!queryText) return;
     if (litGraphControllerRef.current) {
       litGraphControllerRef.current.abort();
@@ -303,9 +270,9 @@ export function AppProvider({ children }) {
           console.debug('Parallel LitGraph fetch error:', err);
         }
       });
-  };
+  }, []);
 
-  const fetchWorkspaceMemories = async (wsId) => {
+  const fetchWorkspaceMemories = useCallback(async (wsId) => {
     if (memoriesControllerRef.current) {
       memoriesControllerRef.current.abort();
     }
@@ -333,9 +300,9 @@ export function AppProvider({ children }) {
       }
     }
     return [];
-  };
+  }, []);
 
-  const addWorkspaceMemory = async (wsId, memoryData) => {
+  const addWorkspaceMemory = useCallback(async (wsId, memoryData) => {
     if (!wsId) return null;
     try {
       const res = await fetch(`/api/v1/workbench/workspaces/${wsId}/memories`, {
@@ -352,9 +319,9 @@ export function AppProvider({ children }) {
       console.error('[AppContext] Failed to add workspace memory:', e);
     }
     return null;
-  };
+  }, []);
 
-  const deleteWorkspaceMemory = async (wsId, memId) => {
+  const deleteWorkspaceMemory = useCallback(async (wsId, memId) => {
     if (!wsId || !memId) return;
     try {
       await fetch(`/api/v1/workbench/workspaces/${wsId}/memories/${memId}`, { method: 'DELETE' });
@@ -362,7 +329,7 @@ export function AppProvider({ children }) {
     } catch (e) {
       console.error('[AppContext] Failed to delete workspace memory:', e);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (activeWsId) {
@@ -370,10 +337,27 @@ export function AppProvider({ children }) {
     } else {
       setWorkspaceMemories([]);
     }
-  }, [activeWsId]);
+  }, [activeWsId, fetchWorkspaceMemories]);
+
+  // Helper to load scoped state for a workspace
+  const loadWorkspaceState = useCallback((wsId, defaultTitle = '') => {
+    try {
+      const q = localStorage.getItem(getWsKey(wsId, 'search_query')) ?? (defaultTitle || '');
+      setSearchQuery(q);
+      setSearchResults(readStoredJson(getWsKey(wsId, 'search_results'), []));
+      setSourceCounts(readStoredJson(getWsKey(wsId, 'source_counts'), {}));
+      setAddedToGraphPaperIds(readStoredJson(getWsKey(wsId, 'added_graph_papers'), []));
+      setActiveReaderPaperState(readStoredJson(getWsKey(wsId, 'reader_paper'), null));
+      setComparisonPapers(readStoredJson(getWsKey(wsId, 'comparison_papers'), []));
+      setLitGraphData(readStoredJson(getWsKey(wsId, 'litgraph_data'), null));
+      setLitGraphTarget(localStorage.getItem(getWsKey(wsId, 'litgraph_target')) || '');
+    } catch (e) {
+      console.error('Error loading workspace state:', e);
+    }
+  }, []);
 
   // Fetch workspaces on initial mount
-  const fetchWorkspaces = async () => {
+  const fetchWorkspaces = useCallback(async () => {
     try {
       const res = await fetch('/api/v1/workbench/workspaces');
       if (res.ok) {
@@ -403,36 +387,11 @@ export function AppProvider({ children }) {
     } catch (err) {
       console.error('Failed to fetch workspaces:', err);
     }
-  };
+  }, [loadWorkspaceState]);
 
   useEffect(() => {
     fetchWorkspaces();
-  }, []);
-
-  // Helper to load scoped state for a workspace
-  const loadWorkspaceState = (wsId, defaultTitle = '') => {
-    try {
-      const q = localStorage.getItem(getWsKey(wsId, 'search_query')) ?? (defaultTitle || '');
-      const savedResults = localStorage.getItem(getWsKey(wsId, 'search_results'));
-      const savedCounts = localStorage.getItem(getWsKey(wsId, 'source_counts'));
-      const savedGraphs = localStorage.getItem(getWsKey(wsId, 'added_graph_papers'));
-      const savedReader = localStorage.getItem(getWsKey(wsId, 'reader_paper'));
-      const savedComparisons = localStorage.getItem(getWsKey(wsId, 'comparison_papers'));
-      const savedLitData = localStorage.getItem(getWsKey(wsId, 'litgraph_data'));
-      const savedLitTarget = localStorage.getItem(getWsKey(wsId, 'litgraph_target'));
-
-      setSearchQuery(q);
-      setSearchResults(savedResults ? JSON.parse(savedResults) : []);
-      setSourceCounts(savedCounts ? JSON.parse(savedCounts) : {});
-      setAddedToGraphPaperIds(savedGraphs ? JSON.parse(savedGraphs) : []);
-      setActiveReaderPaperState(savedReader ? JSON.parse(savedReader) : null);
-      setComparisonPapers(savedComparisons ? JSON.parse(savedComparisons) : []);
-      setLitGraphData(savedLitData ? JSON.parse(savedLitData) : null);
-      setLitGraphTarget(savedLitTarget || '');
-    } catch (e) {
-      console.error('Error loading workspace state:', e);
-    }
-  };
+  }, [fetchWorkspaces]);
 
   // Helper to persist scoped state for active workspace safely without quota errors
   useEffect(() => {
@@ -479,17 +438,64 @@ export function AppProvider({ children }) {
     }
   }, [activeWsId, searchQuery, searchResults, sourceCounts, addedToGraphPaperIds, comparisonPapers, activeReaderPaper, litGraphData, litGraphTarget]);
 
-  const openWorkspaceModal = (initialTitle = '') => {
+  const openCmdPalette = useCallback(() => setIsCmdPaletteOpen(true), []);
+  const closeCmdPalette = useCallback(() => setIsCmdPaletteOpen(false), []);
+  const openPaperModal = useCallback((paper) => setSelectedPaper(paper), []);
+  const closePaperModal = useCallback(() => setSelectedPaper(null), []);
+  const setActiveReaderPaper = useCallback((paper) => setActiveReaderPaperState(paper), []);
+  const toggleTheme = useCallback(() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light')), []);
+  const openWorkspaceModal = useCallback((initialTitle = '') => {
     setWorkspaceModalInitialTitle(typeof initialTitle === 'string' ? initialTitle : '');
     setIsWorkspaceModalOpen(true);
-  };
-
-  const closeWorkspaceModal = () => {
+  }, []);
+  const closeWorkspaceModal = useCallback(() => {
     setIsWorkspaceModalOpen(false);
     setWorkspaceModalInitialTitle('');
-  };
+  }, []);
+  const addComparisonPaper = useCallback((paper) => {
+    const pId = paper.id || paper.canonical_id;
+    setComparisonPapers((prev) => {
+      if (prev.length >= 5) {
+        alert('Maximum 5 papers can be compared simultaneously.');
+        return prev;
+      }
+      if (prev.some((p) => (p.id || p.canonical_id) === pId)) {
+        return prev;
+      }
+      return [...prev, paper];
+    });
+  }, []);
+  const removeComparisonPaper = useCallback((paperId) => {
+    setComparisonPapers((prev) => prev.filter((p) => (p.id || p.canonical_id) !== paperId));
+  }, []);
+  const clearComparisonPapers = useCallback(() => setComparisonPapers([]), []);
+  const createNewSession = useCallback((newQuery = '') => {
+    const newId = `sess-${Math.random().toString(36).substring(2, 9)}`;
+    setSessionId(newId);
+    setSearchQuery(newQuery);
+    setSearchResults([]);
+    setSourceCounts({});
+  }, []);
 
-  const createWorkspace = async (title, description = '') => {
+  const searchQueryRef = useRef(searchQuery);
+  const selectedSourcesRef = useRef(selectedSources);
+  const workspacesRef = useRef(workspaces);
+  useEffect(() => {
+    searchQueryRef.current = searchQuery;
+  }, [searchQuery]);
+  useEffect(() => {
+    selectedSourcesRef.current = selectedSources;
+  }, [selectedSources]);
+  useEffect(() => {
+    workspacesRef.current = workspaces;
+  }, [workspaces]);
+
+  const loadWorkspaceStateRef = useRef(loadWorkspaceState);
+  useEffect(() => {
+    loadWorkspaceStateRef.current = loadWorkspaceState;
+  }, [loadWorkspaceState]);
+
+  const createWorkspace = useCallback(async (title, description = '') => {
     try {
       const res = await fetch('/api/v1/workbench/workspaces', {
         method: 'POST',
@@ -532,10 +538,10 @@ export function AppProvider({ children }) {
       console.error('Failed to create workspace:', err);
     }
     return null;
-  };
+  }, [closeWorkspaceModal]);
 
-  const switchWorkspace = (wsId) => {
-    const found = workspaces.find((w) => w.id === wsId);
+  const switchWorkspace = useCallback((wsId) => {
+    const found = workspacesRef.current.find((w) => w.id === wsId);
     if (found) {
       setActiveWorkspace(found);
       safeStorageSet('rc_active_workspace', JSON.stringify(found));
@@ -543,9 +549,9 @@ export function AppProvider({ children }) {
       safeStorageRemove('rc_workspace_deactivated');
       loadWorkspaceState(found.id, found.title);
     }
-  };
+  }, [loadWorkspaceState]);
 
-  const deactivateWorkspace = () => {
+  const deactivateWorkspace = useCallback(() => {
     setActiveWorkspace(null);
     safeStorageRemove('rc_active_workspace');
     safeStorageRemove('rc_active_workspace_id');
@@ -558,14 +564,13 @@ export function AppProvider({ children }) {
     setComparisonPapers([]);
     setLitGraphData(null);
     setLitGraphTarget('');
-  };
+  }, []);
 
-  const deleteWorkspace = async (wsId) => {
+  const deleteWorkspace = useCallback(async (wsId) => {
     try {
       await fetch(`/api/v1/workbench/workspaces/${wsId}`, { method: 'DELETE' });
-      const filtered = workspaces.filter((w) => w.id !== wsId);
-      setWorkspaces(filtered);
-      if (activeWorkspace && activeWorkspace.id === wsId) {
+      setWorkspaces((prev) => prev.filter((w) => w.id !== wsId));
+      if (activeWorkspaceIdRef.current === wsId) {
         setActiveWorkspace(null);
         localStorage.removeItem('rc_active_workspace');
         localStorage.removeItem('rc_active_workspace_id');
@@ -580,17 +585,12 @@ export function AppProvider({ children }) {
     } catch (err) {
       console.error('Failed to delete workspace:', err);
     }
-  };
+  }, []);
 
   // Save selected sources
   useEffect(() => {
     localStorage.setItem('rc_sources', JSON.stringify(selectedSources));
   }, [selectedSources]);
-
-  // Save active reader paper helper
-  const setActiveReaderPaper = (paper) => {
-    setActiveReaderPaperState(paper);
-  };
 
   // Apply theme to document.body
   useEffect(() => {
@@ -603,11 +603,6 @@ export function AppProvider({ children }) {
     }
     localStorage.setItem('rc_theme', theme);
   }, [theme]);
-
-  // Toggle theme
-  const toggleTheme = () => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  };
 
   // Check system health
   useEffect(() => {
@@ -644,30 +639,11 @@ export function AppProvider({ children }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const addComparisonPaper = (paper) => {
-    if (comparisonPapers.length >= 5) {
-      alert('Maximum 5 papers can be compared simultaneously.');
-      return;
-    }
-    const pId = paper.id || paper.canonical_id;
-    if (!comparisonPapers.some((p) => (p.id || p.canonical_id) === pId)) {
-      setComparisonPapers((prev) => [...prev, paper]);
-    }
-  };
-
-  const removeComparisonPaper = (paperId) => {
-    setComparisonPapers((prev) => prev.filter((p) => (p.id || p.canonical_id) !== paperId));
-  };
-
-  const clearComparisonPapers = () => {
-    setComparisonPapers([]);
-  };
-
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
 
-  const performSearch = async (queryText, limitNum = 10, sourcesToUse = null) => {
-    const q = (queryText || searchQuery).trim();
+  const performSearch = useCallback(async (queryText, limitNum = 10, sourcesToUse = null) => {
+    const q = (queryText || searchQueryRef.current).trim();
     if (!q) return [];
 
     if (searchControllerRef.current) {
@@ -683,7 +659,7 @@ export function AppProvider({ children }) {
     setSearchResults([]);
     setSourceCounts({});
 
-    const currentWsId = activeWorkspace?.id || null;
+    const currentWsId = activeWorkspaceIdRef.current || null;
 
     // Parallel search in LitGraph to pre-fetch and store information
     prefetchLitGraph(q, currentWsId);
@@ -695,7 +671,7 @@ export function AppProvider({ children }) {
         signal: controller.signal,
         body: JSON.stringify({
           query: q,
-          sources: sourcesToUse || selectedSources,
+          sources: sourcesToUse || selectedSourcesRef.current,
           limit_per_source: Number(limitNum),
           workspace_id: currentWsId,
         }),
@@ -728,78 +704,119 @@ export function AppProvider({ children }) {
         setSearchLoading(false);
       }
     }
-  };
+  }, []);
 
-  const createNewSession = (newQuery = '') => {
-    const newId = `sess-${Math.random().toString(36).substring(2, 9)}`;
-    setSessionId(newId);
-    setSearchQuery(newQuery);
-    setSearchResults([]);
-    setSourceCounts({});
-  };
+  const contextValue = useMemo(
+    () => ({
+      theme,
+      toggleTheme,
+      sessionId,
+      setSessionId,
+      createNewSession,
+      workspaces,
+      activeWorkspace,
+      isWorkspaceModalOpen,
+      workspaceModalInitialTitle,
+      openWorkspaceModal,
+      closeWorkspaceModal,
+      createWorkspace,
+      switchWorkspace,
+      deactivateWorkspace,
+      deleteWorkspace,
+      fetchWorkspaces,
+      searchQuery,
+      setSearchQuery,
+      searchResults,
+      setSearchResults,
+      sourceCounts,
+      setSourceCounts,
+      selectedSources,
+      setSelectedSources,
+      addedToGraphPaperIds,
+      setAddedToGraphPaperIds,
+      isCmdPaletteOpen,
+      openCmdPalette,
+      closeCmdPalette,
+      selectedPaper,
+      openPaperModal,
+      closePaperModal,
+      systemConnected,
+      comparisonPapers,
+      addComparisonPaper,
+      removeComparisonPaper,
+      clearComparisonPapers,
+      activeReaderPaper,
+      setActiveReaderPaper,
+      searchLoading,
+      setSearchLoading,
+      searchError,
+      setSearchError,
+      performSearch,
+      litGraphData,
+      setLitGraphData,
+      litGraphTarget,
+      setLitGraphTarget,
+      workspaceMemories,
+      fetchWorkspaceMemories,
+      addWorkspaceMemory,
+      deleteWorkspaceMemory,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      toggleSidebar,
+      mobileSidebarOpen,
+      setMobileSidebarOpen,
+    }),
+    [
+      theme,
+      toggleTheme,
+      sessionId,
+      createNewSession,
+      workspaces,
+      activeWorkspace,
+      isWorkspaceModalOpen,
+      workspaceModalInitialTitle,
+      openWorkspaceModal,
+      closeWorkspaceModal,
+      createWorkspace,
+      switchWorkspace,
+      deactivateWorkspace,
+      deleteWorkspace,
+      fetchWorkspaces,
+      searchQuery,
+      searchResults,
+      sourceCounts,
+      selectedSources,
+      addedToGraphPaperIds,
+      isCmdPaletteOpen,
+      openCmdPalette,
+      closeCmdPalette,
+      selectedPaper,
+      openPaperModal,
+      closePaperModal,
+      systemConnected,
+      comparisonPapers,
+      addComparisonPaper,
+      removeComparisonPaper,
+      clearComparisonPapers,
+      activeReaderPaper,
+      setActiveReaderPaper,
+      searchLoading,
+      searchError,
+      performSearch,
+      litGraphData,
+      litGraphTarget,
+      workspaceMemories,
+      fetchWorkspaceMemories,
+      addWorkspaceMemory,
+      deleteWorkspaceMemory,
+      sidebarCollapsed,
+      toggleSidebar,
+      mobileSidebarOpen,
+    ]
+  );
 
   return (
-    <AppContext.Provider
-      value={{
-        theme,
-        toggleTheme,
-        sessionId,
-        setSessionId,
-        createNewSession,
-        workspaces,
-        activeWorkspace,
-        isWorkspaceModalOpen,
-        workspaceModalInitialTitle,
-        openWorkspaceModal,
-        closeWorkspaceModal,
-        createWorkspace,
-        switchWorkspace,
-        deactivateWorkspace,
-        deleteWorkspace,
-        fetchWorkspaces,
-        searchQuery,
-        setSearchQuery,
-        searchResults,
-        setSearchResults,
-        sourceCounts,
-        setSourceCounts,
-        selectedSources,
-        setSelectedSources,
-        addedToGraphPaperIds,
-        setAddedToGraphPaperIds,
-        isCmdPaletteOpen,
-        openCmdPalette: () => setIsCmdPaletteOpen(true),
-        closeCmdPalette: () => setIsCmdPaletteOpen(false),
-        selectedPaper,
-        openPaperModal: (paper) => setSelectedPaper(paper),
-        closePaperModal: () => setSelectedPaper(null),
-        systemConnected,
-        comparisonPapers,
-        addComparisonPaper,
-        removeComparisonPaper,
-        clearComparisonPapers,
-        activeReaderPaper,
-        setActiveReaderPaper,
-        searchLoading,
-        setSearchLoading,
-        searchError,
-        setSearchError,
-        performSearch,
-        litGraphData,
-        setLitGraphData,
-        litGraphTarget,
-        setLitGraphTarget,
-        workspaceMemories,
-        fetchWorkspaceMemories,
-        addWorkspaceMemory,
-        deleteWorkspaceMemory,
-        sidebarCollapsed,
-        setSidebarCollapsed,
-        toggleSidebar,
-        mobileSidebarOpen,
-        setMobileSidebarOpen,
-      }}
-    >
+    <AppContext.Provider value={contextValue}>
       {children}
     </AppContext.Provider>
   );
