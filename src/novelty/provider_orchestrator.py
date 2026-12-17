@@ -40,6 +40,9 @@ class ProviderOrchestrator:
         base_url: Optional[str] = None,
     ) -> Tuple[BaseLLMProvider, str, str]:
         """Resolve an instantiated LLM provider, normalized engine name, and target model."""
+        from src.core.provider_settings import DEFAULT_PROVIDER_MODELS
+        from src.providers.factory import instantiate_llm_provider
+
         p_name = (provider_name or "gemini").lower().strip()
         creds = await resolve_provider_credentials(
             provider_id=p_name,
@@ -48,38 +51,16 @@ class ProviderOrchestrator:
             explicit_base_url=base_url,
         )
         eff_key = creds.get("api_key") or ""
-        eff_model = model or creds.get("model") or ""
+        eff_model = model or creds.get("model") or DEFAULT_PROVIDER_MODELS.get(p_name) or "gemini-2.0-flash"
         eff_url = creds.get("base_url") or ""
 
-        if p_name == "groq":
-            m = eff_model or "qwen/qwen3.8-27b"
-            return GroqProvider(api_key=eff_key, model=m), "groq", m
-        if p_name == "ollama":
-            m = eff_model or "phi4-mini"
-            u = eff_url or settings.ollama_base_url
-            return LocalOllamaProvider(base_url=u, model=m), "ollama", m
-        if p_name == "openrouter":
-            m = eff_model or "anthropic/claude-3.5-sonnet"
-            u = eff_url or "https://openrouter.ai/api/v1"
-            return OpenRouterProvider(api_key=eff_key, model=m, base_url=u), "openrouter", m
-        if p_name == "nvidia":
-            m = eff_model or "meta/llama-3.3-70b-instruct"
-            u = eff_url or "https://integrate.api.nvidia.com/v1"
-            return NvidiaProvider(api_key=eff_key, model=m, base_url=u), "nvidia", m
-        if p_name == "deepseek":
-            m = eff_model or "deepseek-chat"
-            u = eff_url or "https://api.deepseek.com"
-            return DeepSeekProvider(api_key=eff_key, model=m, base_url=u), "deepseek", m
-        if p_name in ("agy", "antigravity"):
-            from src.providers.agy import AgyProvider, DEFAULT_AGY_MODEL
-            m = eff_model or DEFAULT_AGY_MODEL
-            return AgyProvider(model=m), "agy", m
-
-        # Default: Gemini (or injected mock provider when no explicit credentials requested)
-        m = eff_model or "gemini-2.0-flash"
         if self.default_provider and not api_key and not model and p_name == "gemini":
-            return self.default_provider, "gemini", getattr(self.default_provider, "model", "") or m
-        return GeminiFlashLiteProvider(api_key=eff_key, model=m), "gemini", m
+            return self.default_provider, "gemini", getattr(self.default_provider, "model", "") or eff_model
+
+        norm_name = "agy" if p_name == "antigravity" else (
+            p_name if p_name in ("groq", "ollama", "openrouter", "nvidia", "deepseek", "agy") else "gemini"
+        )
+        return instantiate_llm_provider(norm_name, api_key=eff_key, model=eff_model, base_url=eff_url), norm_name, eff_model
 
     async def complete(
         self,

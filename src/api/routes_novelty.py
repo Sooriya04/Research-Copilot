@@ -235,42 +235,16 @@ async def save_provider_key_endpoint(req: SaveProviderKeyRequest):
     latency_ms = None
     online = False
     try:
-        if p_name == "groq":
-            prov = GroqProvider(api_key=req.api_key, model=req.model)
-            t_res = await prov.test_connection()
-            online = t_res.get("success", False)
-            latency_ms = t_res.get("latency_ms")
-        elif p_name == "gemini":
-            prov = GeminiFlashLiteProvider(api_key=req.api_key, model=req.model)
-            t_res = await prov.test_connection(model=req.model)
-            online = t_res.get("success", False)
-            latency_ms = t_res.get("latency_ms")
-        elif p_name == "ollama":
-            prov = LocalOllamaProvider(base_url=req.base_url, model=req.model)
-            t_res = await prov.test_connection()
-            online = t_res.get("success", False)
-            latency_ms = t_res.get("latency_ms")
-        elif p_name == "openrouter":
-            prov = OpenRouterProvider(api_key=req.api_key, model=req.model, base_url=req.base_url)
-            t_res = await prov.test_connection(model=req.model)
-            online = t_res.get("success", False)
-            latency_ms = t_res.get("latency_ms")
-        elif p_name == "nvidia":
-            prov = NvidiaProvider(api_key=req.api_key, model=req.model, base_url=req.base_url)
-            t_res = await prov.test_connection(model=req.model)
-            online = t_res.get("success", False)
-            latency_ms = t_res.get("latency_ms")
-        elif p_name == "deepseek":
-            prov = DeepSeekProvider(api_key=req.api_key, model=req.model, base_url=req.base_url)
-            t_res = await prov.test_connection(model=req.model)
-            online = t_res.get("success", False)
-            latency_ms = t_res.get("latency_ms")
-        elif p_name in ("agy", "antigravity"):
-            from src.providers.agy import AgyProvider
-            prov = AgyProvider(model=req.model or None)
-            t_res = await prov.test_connection(model=req.model)
-            online = t_res.get("success", False)
-            latency_ms = t_res.get("latency_ms")
+        from src.providers.factory import instantiate_llm_provider
+        prov = instantiate_llm_provider(
+            p_name,
+            api_key=req.api_key or "",
+            model=req.model or "",
+            base_url=req.base_url or "",
+        )
+        t_res = await prov.test_connection(model=req.model)
+        online = t_res.get("success", False)
+        latency_ms = t_res.get("latency_ms")
     except Exception as e:
         logger.warning("[NoveltyAPI] Post-save probe error for '%s': %s", p_name, e)
 
@@ -310,57 +284,25 @@ async def test_provider_connection(req: ProviderTestRequest):
         explicit_base_url=req.base_url,
     )
 
-    target_model = req.model or creds["model"]
+    from src.providers.factory import instantiate_llm_provider
 
-    if p_name == "groq":
-        provider = GroqProvider(api_key=creds["api_key"], model=target_model or "qwen/qwen3.8-27b")
-        res = await provider.test_connection(model=target_model)
-        res["provider"] = "groq"
+    target_model = req.model or creds["model"]
+    norm_name = "agy" if p_name == "antigravity" else (
+        p_name if p_name in ("groq", "ollama", "openrouter", "nvidia", "deepseek", "agy") else "gemini"
+    )
+    eff_model = target_model or ("qwen/qwen3.8-27b" if norm_name == "groq" else "")
+    provider = instantiate_llm_provider(
+        norm_name,
+        api_key=creds.get("api_key") or "",
+        model=eff_model,
+        base_url=creds.get("base_url") or "",
+    )
+    res = await provider.test_connection(model=target_model)
+    res["provider"] = norm_name
+    if norm_name != "ollama":
         res["key_source"] = creds["key_source"]
-        res["stored_in_db"] = creds["stored_in_db"]
-        return res
-    elif p_name == "ollama":
-        provider = LocalOllamaProvider(base_url=creds["base_url"], model=target_model)
-        res = await provider.test_connection(model=target_model)
-        res["provider"] = "ollama"
-        res["stored_in_db"] = creds["stored_in_db"]
-        return res
-    elif p_name == "openrouter":
-        provider = OpenRouterProvider(api_key=creds["api_key"], model=target_model, base_url=creds["base_url"])
-        res = await provider.test_connection(model=target_model)
-        res["provider"] = "openrouter"
-        res["key_source"] = creds["key_source"]
-        res["stored_in_db"] = creds["stored_in_db"]
-        return res
-    elif p_name == "nvidia":
-        provider = NvidiaProvider(api_key=creds["api_key"], model=target_model, base_url=creds["base_url"])
-        res = await provider.test_connection(model=target_model)
-        res["provider"] = "nvidia"
-        res["key_source"] = creds["key_source"]
-        res["stored_in_db"] = creds["stored_in_db"]
-        return res
-    elif p_name == "deepseek":
-        provider = DeepSeekProvider(api_key=creds["api_key"], model=target_model, base_url=creds["base_url"])
-        res = await provider.test_connection(model=target_model)
-        res["provider"] = "deepseek"
-        res["key_source"] = creds["key_source"]
-        res["stored_in_db"] = creds["stored_in_db"]
-        return res
-    elif p_name in ("agy", "antigravity"):
-        from src.providers.agy import AgyProvider
-        provider = AgyProvider(model=target_model or None)
-        res = await provider.test_connection(model=target_model)
-        res["provider"] = "agy"
-        res["key_source"] = creds["key_source"]
-        res["stored_in_db"] = creds["stored_in_db"]
-        return res
-    else:
-        provider = GeminiFlashLiteProvider(api_key=creds["api_key"], model=target_model)
-        res = await provider.test_connection(model=target_model)
-        res["provider"] = "gemini"
-        res["key_source"] = creds["key_source"]
-        res["stored_in_db"] = creds["stored_in_db"]
-        return res
+    res["stored_in_db"] = creds["stored_in_db"]
+    return res
 
 
 @router.get("/workspace-papers")

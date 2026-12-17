@@ -264,32 +264,13 @@ async def test_provider_connection_endpoint(req: TestConnectionRequest):
     base_url = creds.get("base_url") or ""
     model = (req.model or creds.get("model") or "").strip()
 
-    if p_id == "gemini":
-        prov = GeminiFlashLiteProvider(api_key=api_key, model=model)
-        res = await prov.test_connection(model=model)
-    elif p_id == "groq":
-        prov = GroqProvider(api_key=api_key, model=model)
-        res = await prov.test_connection(model=model)
-    elif p_id == "ollama":
-        prov = LocalOllamaProvider(base_url=base_url, model=model)
-        res = await prov.test_connection(model=model)
-    elif p_id in ("vllm", "lmstudio", "local", "localai", "local-openai"):
-        from src.providers.llm import LocalOpenAIProvider
-        prov = LocalOpenAIProvider(api_key=api_key or "local", model=model or None, base_url=base_url or None)
-        res = await prov.test_connection(model=model)
-    elif p_id == "openrouter":
-        prov = OpenRouterProvider(api_key=api_key, model=model, base_url=base_url)
-        res = await prov.test_connection(model=model)
-    elif p_id == "openai":
+    if p_id == "openai":
         res = await _test_openai(api_key=api_key, base_url=base_url, model=model)
     elif p_id == "nvidia":
         res = await _test_nvidia(api_key=api_key, base_url=base_url, model=model)
-    elif p_id == "deepseek":
-        prov = DeepSeekProvider(api_key=api_key, model=model, base_url=base_url)
-        res = await prov.test_connection(model=model)
-    elif p_id in ("agy", "antigravity"):
-        from src.providers.agy import AgyProvider
-        prov = AgyProvider(model=model or None)
+    elif p_id in ("gemini", "groq", "ollama", "vllm", "lmstudio", "local", "localai", "local-openai", "openrouter", "deepseek", "agy", "antigravity"):
+        from src.providers.factory import instantiate_llm_provider
+        prov = instantiate_llm_provider(p_id, api_key=api_key, model=model, base_url=base_url)
         res = await prov.test_connection(model=model)
     else:
         res = {
