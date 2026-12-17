@@ -240,6 +240,43 @@ def validate_pdf_proxy_url(target_url: str) -> None:
             )
 
 
+MAX_PROXY_PDF_BYTES = 50 * 1024 * 1024
+MAX_PROXY_REDIRECTS = 5
+
+
+async def _fetch_validated_pdf(client: httpx.AsyncClient, start_url: str) -> tuple[int, str, bytes]:
+    """Fetch a PDF while validating every redirect target against SSRF rules and capping body size."""
+    current_url = start_url
+    for _ in range(MAX_PROXY_REDIRECTS + 1):
+        async with client.stream("GET", current_url) as resp:
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("location")
+                if not location:
+                    return resp.status_code, "", b""
+                next_url = str(httpx.URL(current_url).join(location))
+                validate_pdf_proxy_url(next_url)
+                current_url = next_url
+                continue
+
+            if resp.status_code != 200:
+                return resp.status_code, resp.headers.get("content-type", ""), b""
+
+            raw_len = resp.headers.get("content-length")
+            if raw_len and raw_len.isdigit() and int(raw_len) > MAX_PROXY_PDF_BYTES:
+                raise HTTPException(status_code=413, detail="Remote PDF exceeds maximum allowed size.")
+
+            chunks: List[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > MAX_PROXY_PDF_BYTES:
+                    raise HTTPException(status_code=413, detail="Remote PDF exceeds maximum allowed size.")
+                chunks.append(chunk)
+            return resp.status_code, resp.headers.get("content-type", ""), b"".join(chunks)
+
+    raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="Too many redirects while fetching PDF.")
+
+
 @router.api_route("/pdf/proxy", methods=["GET", "HEAD"])
 async def proxy_pdf_stream(request: Request, url: str = Query(..., description="Target PDF URL to stream inline")):
     """Streams a remote scientific PDF inline to bypass browser X-Frame-Options and CORS restrictions."""
@@ -266,7 +303,7 @@ async def proxy_pdf_stream(request: Request, url: str = Query(..., description="
     last_error_status = 404
     async with httpx.AsyncClient(
         timeout=35.0,
-        follow_redirects=True,
+        follow_redirects=False,
         headers={
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
             "Accept": "application/pdf,application/octet-stream,*/*",
@@ -274,10 +311,9 @@ async def proxy_pdf_stream(request: Request, url: str = Query(..., description="
     ) as client:
         for candidate in urls_to_try:
             try:
-                resp = await client.get(candidate)
-                if resp.status_code == 200:
-                    body = resp.content
-                    content_type = resp.headers.get("content-type", "").lower()
+                status_code, raw_ct, body = await _fetch_validated_pdf(client, candidate)
+                if status_code == 200:
+                    content_type = raw_ct.lower()
                     pdf_start = body.find(b"%PDF-")
                     if pdf_start != -1:
                         body = body[pdf_start:]
@@ -303,7 +339,9 @@ async def proxy_pdf_stream(request: Request, url: str = Query(..., description="
                             "Access-Control-Allow-Headers": "*",
                         }
                         return Response(content=b"" if request.method == "HEAD" else body, media_type="application/pdf", headers=headers)
-                last_error_status = resp.status_code
+                last_error_status = status_code
+            except HTTPException:
+                raise
             except Exception as e:
                 logger.warning("[PDF PROXY] Attempt on '%s' failed: %s", candidate, e)
 
