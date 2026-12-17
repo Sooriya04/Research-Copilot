@@ -32,9 +32,12 @@ export default function App() {
   // Numeric shortcuts 1, 2, 3, 4
   useEffect(() => {
     const handleNumberShortcuts = (e) => {
-      if (['1', '2', '3', '4'].includes(e.key) && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const active = document.activeElement;
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(active?.tagName) || active?.isContentEditable) return;
+      if (['1', '2', '3', '4'].includes(e.key)) {
         const routes = ['/', '/workspaces', '/search', '/knowledge-graph'];
-        navigate(routes[parseInt(e.key) - 1]);
+        navigate(routes[parseInt(e.key, 10) - 1]);
       }
     };
     window.addEventListener('keydown', handleNumberShortcuts);
