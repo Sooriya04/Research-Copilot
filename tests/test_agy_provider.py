@@ -208,3 +208,23 @@ async def test_novelty_orchestrator_resolves_agy():
     assert isinstance(prov, AgyProvider)
     assert name == "agy"
     assert model == "gemini-4-hydrogen-medium"
+
+
+@pytest.mark.asyncio
+async def test_novelty_routes_include_and_test_agy():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        status_resp = await client.get("/api/v1/novelty/providers-status")
+        assert status_resp.status_code == 200
+        providers = status_resp.json()["providers"]
+        assert "agy" in providers
+        assert providers["agy"]["default_model"] == "gemini-4-hydrogen-medium"
+
+        with patch(
+            "src.providers.agy.AgyProvider.test_connection",
+            new=AsyncMock(return_value={"success": True, "latency_ms": 5.0, "model": DEFAULT_AGY_MODEL, "models": [DEFAULT_AGY_MODEL]}),
+        ):
+            probe_resp = await client.post("/api/v1/novelty/test-connection", json={"provider": "agy"})
+            assert probe_resp.status_code == 200
+            data = probe_resp.json()
+            assert data["success"] is True
+            assert data["provider"] == "agy"

@@ -87,6 +87,7 @@ async def get_providers_status():
     openrouter_creds = await resolve_provider_credentials("openrouter")
     nvidia_creds = await resolve_provider_credentials("nvidia")
     deepseek_creds = await resolve_provider_credentials("deepseek")
+    agy_creds = await resolve_provider_credentials("agy")
 
     # Probe Groq dynamic models if key is present
     groq_models = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile"]
@@ -196,6 +197,21 @@ async def get_providers_status():
                 ],
                 "badge": "Reasoning & Coding",
             },
+            "agy": {
+                "name": "Antigravity (agy)",
+                "configured": agy_creds["has_key"],
+                "has_key": agy_creds["has_key"],
+                "stored_in_db": agy_creds["stored_in_db"],
+                "key_source": agy_creds["key_source"],
+                "api_key_masked": agy_creds["api_key_masked"],
+                "default_model": agy_creds.get("model") or "gemini-4-hydrogen-medium",
+                "supported_models": [
+                    "gemini-4-hydrogen-medium",
+                    "gemini-4-hydrogen-high",
+                    "gemini-3-flash",
+                ],
+                "badge": "Local CLI Agent",
+            },
         },
         "system_time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
@@ -246,6 +262,12 @@ async def save_provider_key_endpoint(req: SaveProviderKeyRequest):
             latency_ms = t_res.get("latency_ms")
         elif p_name == "deepseek":
             prov = DeepSeekProvider(api_key=req.api_key, model=req.model, base_url=req.base_url)
+            t_res = await prov.test_connection(model=req.model)
+            online = t_res.get("success", False)
+            latency_ms = t_res.get("latency_ms")
+        elif p_name in ("agy", "antigravity"):
+            from src.providers.agy import AgyProvider
+            prov = AgyProvider(model=req.model or None)
             t_res = await prov.test_connection(model=req.model)
             online = t_res.get("success", False)
             latency_ms = t_res.get("latency_ms")
@@ -321,6 +343,14 @@ async def test_provider_connection(req: ProviderTestRequest):
         provider = DeepSeekProvider(api_key=creds["api_key"], model=target_model, base_url=creds["base_url"])
         res = await provider.test_connection(model=target_model)
         res["provider"] = "deepseek"
+        res["key_source"] = creds["key_source"]
+        res["stored_in_db"] = creds["stored_in_db"]
+        return res
+    elif p_name in ("agy", "antigravity"):
+        from src.providers.agy import AgyProvider
+        provider = AgyProvider(model=target_model or None)
+        res = await provider.test_connection(model=target_model)
+        res["provider"] = "agy"
         res["key_source"] = creds["key_source"]
         res["stored_in_db"] = creds["stored_in_db"]
         return res

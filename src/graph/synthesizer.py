@@ -91,7 +91,7 @@ class GraphSynthesizer:
 
         # If user's selected provider lacks credentials, look up any configured provider from user Settings
         if not resolved_key and p_name not in ("ollama", "local", "vllm", "lmstudio"):
-            for alt in ("gemini", "groq", "openai", "openrouter", "nvidia", "deepseek"):
+            for alt in ("gemini", "groq", "openai", "openrouter", "nvidia", "deepseek", "agy"):
                 alt_creds = await resolve_provider_credentials(alt)
                 if alt_creds.get("api_key"):
                     p_name = alt
