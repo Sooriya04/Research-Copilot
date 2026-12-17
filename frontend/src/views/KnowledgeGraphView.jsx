@@ -1946,7 +1946,7 @@ export default function KnowledgeGraphView() {
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
-                  background: 'var(--accent-primary)',
+                  background: 'var(--accent-blue)',
                   color: '#ffffff',
                   fontWeight: 600,
                   boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
@@ -2386,7 +2386,7 @@ export default function KnowledgeGraphView() {
                 padding: '4px 10px',
                 fontSize: 12,
                 fontWeight: 600,
-                background: 'var(--accent-primary)',
+                background: 'var(--accent-blue)',
               }}
               title="Synthesize cross-paper connections with selected AI Engine & SQLite cache"
             >
@@ -2400,7 +2400,7 @@ export default function KnowledgeGraphView() {
                 type="button"
                 onClick={() => setLayoutMode('organic')}
                 style={{
-                  background: layoutMode === 'organic' ? 'var(--accent-primary)' : 'transparent',
+                  background: layoutMode === 'organic' ? 'var(--accent-blue)' : 'transparent',
                   color: layoutMode === 'organic' ? '#ffffff' : 'var(--text-secondary)',
                   border: 'none',
                   borderRadius: 3,
@@ -2417,7 +2417,7 @@ export default function KnowledgeGraphView() {
                 type="button"
                 onClick={() => setLayoutMode('hierarchical')}
                 style={{
-                  background: layoutMode === 'hierarchical' ? 'var(--accent-primary)' : 'transparent',
+                  background: layoutMode === 'hierarchical' ? 'var(--accent-blue)' : 'transparent',
                   color: layoutMode === 'hierarchical' ? '#ffffff' : 'var(--text-secondary)',
                   border: 'none',
                   borderRadius: 3,
@@ -2610,7 +2610,7 @@ export default function KnowledgeGraphView() {
                       type="button"
                       onClick={handleToggleFreeze}
                       style={{
-                        background: isPhysicsFrozen ? 'rgba(255, 255, 255, 0.1)' : 'var(--accent-primary)',
+                        background: isPhysicsFrozen ? 'rgba(255, 255, 255, 0.1)' : 'var(--accent-blue)',
                         color: '#ffffff',
                         border: 'none',
                         borderRadius: 4,
@@ -2695,7 +2695,7 @@ export default function KnowledgeGraphView() {
                       type="button"
                       onClick={() => setIsInspectorOpen(!isInspectorOpen)}
                       style={{
-                        background: isInspectorOpen ? 'var(--accent-primary)' : 'rgba(255, 255, 255, 0.1)',
+                        background: isInspectorOpen ? 'var(--accent-blue)' : 'rgba(255, 255, 255, 0.1)',
                         color: '#ffffff',
                         border: 'none',
                         borderRadius: 4,
