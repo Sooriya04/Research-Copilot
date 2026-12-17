@@ -259,21 +259,78 @@ export function AppProvider({ children }) {
 
   // Long-Term Workspace Research Memory & Hypotheses Ledger
   const [workspaceMemories, setWorkspaceMemories] = useState([]);
+  const activeWorkspaceIdRef = useRef(activeWorkspace?.id || null);
+  const memoriesControllerRef = useRef(null);
+  const memoriesReqIdRef = useRef(0);
+  const litGraphControllerRef = useRef(null);
+  const litGraphReqIdRef = useRef(0);
+  const searchControllerRef = useRef(null);
+  const searchReqIdRef = useRef(0);
+
+  useEffect(() => {
+    activeWorkspaceIdRef.current = activeWorkspace?.id || null;
+  }, [activeWorkspace]);
+
+  const prefetchLitGraph = (queryText, wsId) => {
+    if (!queryText) return;
+    if (litGraphControllerRef.current) {
+      litGraphControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    litGraphControllerRef.current = controller;
+    const reqId = ++litGraphReqIdRef.current;
+
+    fetch(`/api/v1/litgraph/query?q=${encodeURIComponent(queryText)}`, { signal: controller.signal })
+      .then(async (lRes) => {
+        if (!lRes.ok) return;
+        const lData = await lRes.json();
+        if (reqId !== litGraphReqIdRef.current || activeWorkspaceIdRef.current !== wsId) return;
+        if (lData.nodes) {
+          const minR = 5, maxR = 24;
+          lData.nodes = lData.nodes.map((n) => {
+            const count = n.citationCount || 0;
+            const r = count > 0 ? Math.max(minR, Math.min(maxR, Math.sqrt(Math.log10(count + 1) * 80))) : minR;
+            return { ...n, radius: r };
+          });
+        }
+        setLitGraphData(lData);
+        setLitGraphTarget(queryText);
+        safeStorageSet(getWsKey(wsId, 'litgraph_data'), JSON.stringify(compactLitGraphForStorage(lData)));
+        safeStorageSet(getWsKey(wsId, 'litgraph_target'), queryText);
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') {
+          console.debug('Parallel LitGraph fetch error:', err);
+        }
+      });
+  };
 
   const fetchWorkspaceMemories = async (wsId) => {
+    if (memoriesControllerRef.current) {
+      memoriesControllerRef.current.abort();
+    }
     if (!wsId) {
+      memoriesReqIdRef.current += 1;
       setWorkspaceMemories([]);
       return [];
     }
+    const controller = new AbortController();
+    memoriesControllerRef.current = controller;
+    const reqId = ++memoriesReqIdRef.current;
+
     try {
-      const res = await fetch(`/api/v1/workbench/workspaces/${wsId}/memories`);
+      const res = await fetch(`/api/v1/workbench/workspaces/${wsId}/memories`, { signal: controller.signal });
       if (res.ok) {
         const data = await res.json();
-        setWorkspaceMemories(data);
+        if (reqId === memoriesReqIdRef.current && activeWorkspaceIdRef.current === wsId) {
+          setWorkspaceMemories(data);
+        }
         return data;
       }
     } catch (e) {
-      console.error('[AppContext] Failed to fetch workspace memories:', e);
+      if (e?.name !== 'AbortError') {
+        console.error('[AppContext] Failed to fetch workspace memories:', e);
+      }
     }
     return [];
   };
@@ -464,25 +521,8 @@ export function AppProvider({ children }) {
 
         // Pre-fetch LitGraph in parallel for the newly created workspace topic and store it
         if (initialQuery) {
-          fetch(`/api/v1/litgraph/query?q=${encodeURIComponent(initialQuery)}`)
-            .then(async (lRes) => {
-              if (lRes.ok) {
-                const lData = await lRes.json();
-                if (lData.nodes) {
-                  const minR = 5, maxR = 24;
-                  lData.nodes = lData.nodes.map((n) => {
-                    const count = n.citationCount || 0;
-                    const r = count > 0 ? Math.max(minR, Math.min(maxR, Math.sqrt(Math.log10(count + 1) * 80))) : minR;
-                    return { ...n, radius: r };
-                  });
-                }
-                setLitGraphData(lData);
-                setLitGraphTarget(initialQuery);
-                safeStorageSet(getWsKey(newWs.id, 'litgraph_data'), JSON.stringify(compactLitGraphForStorage(lData)));
-                safeStorageSet(getWsKey(newWs.id, 'litgraph_target'), initialQuery);
-              }
-            })
-            .catch(() => {});
+          activeWorkspaceIdRef.current = newWs.id;
+          prefetchLitGraph(initialQuery, newWs.id);
         }
 
         closeWorkspaceModal();
@@ -630,6 +670,13 @@ export function AppProvider({ children }) {
     const q = (queryText || searchQuery).trim();
     if (!q) return [];
 
+    if (searchControllerRef.current) {
+      searchControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchControllerRef.current = controller;
+    const reqId = ++searchReqIdRef.current;
+
     setSearchLoading(true);
     setSearchError(null);
     setSearchQuery(q);
@@ -639,32 +686,13 @@ export function AppProvider({ children }) {
     const currentWsId = activeWorkspace?.id || null;
 
     // Parallel search in LitGraph to pre-fetch and store information
-    fetch(`/api/v1/litgraph/query?q=${encodeURIComponent(q)}`)
-      .then(async (lRes) => {
-        if (lRes.ok) {
-          const lData = await lRes.json();
-          if (lData.nodes) {
-            const minR = 5, maxR = 24;
-            lData.nodes = lData.nodes.map((n) => {
-              const count = n.citationCount || 0;
-              const r = count > 0 ? Math.max(minR, Math.min(maxR, Math.sqrt(Math.log10(count + 1) * 80))) : minR;
-              return { ...n, radius: r };
-            });
-          }
-          setLitGraphData(lData);
-          setLitGraphTarget(q);
-          safeStorageSet(getWsKey(currentWsId, 'litgraph_data'), JSON.stringify(compactLitGraphForStorage(lData)));
-          safeStorageSet(getWsKey(currentWsId, 'litgraph_target'), q);
-        }
-      })
-      .catch((err) => {
-        console.debug('Parallel LitGraph fetch error:', err);
-      });
+    prefetchLitGraph(q, currentWsId);
 
     try {
       const res = await fetch('/api/v1/search/unified', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           query: q,
           sources: sourcesToUse || selectedSources,
@@ -673,22 +701,32 @@ export function AppProvider({ children }) {
         }),
       });
 
+      const isStale = reqId !== searchReqIdRef.current || activeWorkspaceIdRef.current !== currentWsId;
+      if (isStale) return [];
+
       if (res.ok) {
         const data = await res.json();
+        if (reqId !== searchReqIdRef.current || activeWorkspaceIdRef.current !== currentWsId) return [];
         const papers = data.papers || [];
         setSearchResults(papers);
         setSourceCounts(data.source_breakdown || {});
         return papers;
       } else {
         const err = await res.text();
-        setSearchError(`Search query error: ${err}`);
+        if (reqId === searchReqIdRef.current && activeWorkspaceIdRef.current === currentWsId) {
+          setSearchError(`Search query error: ${err}`);
+        }
         return [];
       }
     } catch (err) {
-      setSearchError(`Network error connecting to backend: ${err.message}`);
+      if (err?.name !== 'AbortError' && reqId === searchReqIdRef.current && activeWorkspaceIdRef.current === currentWsId) {
+        setSearchError(`Network error connecting to backend: ${err.message}`);
+      }
       return [];
     } finally {
-      setSearchLoading(false);
+      if (reqId === searchReqIdRef.current) {
+        setSearchLoading(false);
+      }
     }
   };
 
