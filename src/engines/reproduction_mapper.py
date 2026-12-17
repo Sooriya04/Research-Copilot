@@ -312,7 +312,7 @@ class ReproductionMapper:
         # Tier 1: Check configured frontier provider
         try:
             from src.core.provider_settings import resolve_provider_credentials
-            frontier_candidates = ["gemini", "deepseek", "openrouter", "groq", "nvidia"]
+            frontier_candidates = ["gemini", "deepseek", "openrouter", "groq", "nvidia", "agy"]
             for cand in frontier_candidates:
                 creds = await resolve_provider_credentials(cand)
                 if creds.get("has_key"):

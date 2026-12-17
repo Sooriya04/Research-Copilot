@@ -208,7 +208,8 @@ async def get_providers_status():
                 "supported_models": [
                     "gemini-4-hydrogen-medium",
                     "gemini-4-hydrogen-high",
-                    "gemini-3-flash",
+                    "gemini-4-hydrogen-xhigh",
+                    "gemini-4-hydrogen-low",
                 ],
                 "badge": "Local CLI Agent",
             },

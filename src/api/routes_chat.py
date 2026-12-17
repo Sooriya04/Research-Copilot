@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
+from src.core.config import settings
 from src.core.database import get_db
 from src.core.logger import logger
 from src.providers.base import ChatMessage
@@ -12,6 +13,18 @@ from src.rag.service import PaperRAGService
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Workbench Chat & Streaming"])
 rag_service = PaperRAGService()
+
+
+def _resolve_chat_provider_id(provider: Optional[str], model: Optional[str]) -> str:
+    """Resolve chat provider from explicit field, model name hint, or global default."""
+    if provider and provider.strip():
+        return provider.strip()
+    m_lower = (model or "").lower()
+    if "hydrogen" in m_lower:
+        return "agy"
+    if "gemini" in m_lower:
+        return "gemini"
+    return (settings.default_llm_provider or "gemini").strip()
 
 
 class ResearchChatRequest(BaseModel):
@@ -87,7 +100,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
     # 2. Standard Workspace / Augmented Prompt Synthesis
     from src.core.provider_settings import resolve_provider_credentials
     resolved_creds = await resolve_provider_credentials(
-        provider_id=req.provider or ("agy" if "hydrogen" in (req.model or "").lower() else ("gemini" if "gemini" in (req.model or "").lower() else "")),
+        provider_id=_resolve_chat_provider_id(req.provider, req.model),
         explicit_model=req.model,
     )
     provider = get_llm_provider(
@@ -168,7 +181,7 @@ async def chat_stream_endpoint(
 
     from src.core.provider_settings import resolve_provider_credentials
     resolved_creds = await resolve_provider_credentials(
-        provider_id=provider_name or ("agy" if "hydrogen" in (model_name or "").lower() else ("gemini" if "gemini" in (model_name or "").lower() else "")),
+        provider_id=_resolve_chat_provider_id(provider_name, model_name),
         explicit_model=model_name,
     )
     provider = get_llm_provider(

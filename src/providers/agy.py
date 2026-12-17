@@ -1,3 +1,4 @@
+import asyncio
 import os
 import shutil
 import time
@@ -10,6 +11,7 @@ from antigravity_sdk import (
     AuthorizationError as AgyAuthorizationError,
     BinaryNotFoundError as AgyBinaryNotFoundError,
     ProcessStartError as AgyProcessStartError,
+    ProcessTimeoutError as AgyProcessTimeoutError,
     RateLimitError as AgyRateLimitError,
 )
 
@@ -27,7 +29,8 @@ DEFAULT_AGY_MODEL = "gemini-4-hydrogen-medium"
 FALLBACK_AGY_MODELS = [
     "gemini-4-hydrogen-medium",
     "gemini-4-hydrogen-high",
-    "gemini-3-flash",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-hydrogen-low",
 ]
 
 
@@ -58,7 +61,7 @@ def _map_agy_error(exc: Exception) -> ProviderError:
         return ProviderRateLimitError(str(exc))
     if isinstance(exc, (AgyAuthenticationError, AgyAuthorizationError)):
         return ProviderAuthenticationError(str(exc))
-    if isinstance(exc, (AgyBinaryNotFoundError, AgyProcessStartError)):
+    if isinstance(exc, (AgyBinaryNotFoundError, AgyProcessStartError, AgyProcessTimeoutError)):
         return ProviderUnavailableException(str(exc))
     return ProviderError(f"Antigravity execution failed: {exc}")
 
@@ -80,7 +83,10 @@ class AgyProvider(BaseLLMProvider):
             or os.getenv("AGY_MODEL")
             or DEFAULT_AGY_MODEL
         ).strip()
-        self.agy_path = (agy_path or os.getenv("AGY_PATH") or "agy").strip()
+        self.model = self.default_model
+        self.provider_name = "agy"
+        raw_agy_path = (agy_path or os.getenv("AGY_PATH") or "").strip()
+        self.agy_path: Optional[str] = raw_agy_path or None
         self.timeout = timeout
         self.cwd = cwd
         self._client: Optional[AsyncAntigravity] = None
@@ -88,10 +94,9 @@ class AgyProvider(BaseLLMProvider):
     def _get_client(self) -> AsyncAntigravity:
         if self._client is None:
             self._client = AsyncAntigravity(
+                default_model=self.default_model,
+                default_cwd=self.cwd,
                 agy_path=self.agy_path,
-                model=self.default_model,
-                timeout=self.timeout,
-                cwd=self.cwd,
             )
         return self._client
 
@@ -108,13 +113,20 @@ class AgyProvider(BaseLLMProvider):
         if not prompt:
             return ""
         try:
-            resp = await self._get_client().chat(
+            coro = self._get_client().chat(
                 prompt=prompt,
                 model=target_model,
                 cwd=kwargs.get("cwd", self.cwd),
                 effort=kwargs.get("effort"),
             )
+            if self.timeout and self.timeout > 0:
+                resp = await asyncio.wait_for(coro, timeout=self.timeout)
+            else:
+                resp = await coro
             return resp.text
+        except asyncio.TimeoutError as exc:
+            logger.error("[AgyProvider] Timed out in complete() after %.1fs", self.timeout)
+            raise ProviderUnavailableException(f"Antigravity request timed out after {self.timeout}s") from exc
         except AntigravityError as exc:
             logger.error("[AgyProvider] Antigravity error in complete(): %s", exc)
             raise _map_agy_error(exc) from exc
@@ -163,7 +175,10 @@ class AgyProvider(BaseLLMProvider):
         """Probe local agy CLI availability and available models."""
         target_model = (model or self.default_model).strip()
         start = time.perf_counter()
-        if not os.path.isabs(self.agy_path) and shutil.which(self.agy_path) is None:
+        if self.agy_path and (
+            (os.path.isabs(self.agy_path) and not os.path.isfile(self.agy_path))
+            or (not os.path.isabs(self.agy_path) and shutil.which(self.agy_path) is None)
+        ):
             return {
                 "success": False,
                 "latency_ms": round((time.perf_counter() - start) * 1000, 2),
@@ -171,7 +186,8 @@ class AgyProvider(BaseLLMProvider):
                 "error": f"Antigravity binary '{self.agy_path}' not found in PATH.",
             }
         try:
-            models = await self._get_client().list_models()
+            probe_timeout = min(self.timeout, 30.0) if (self.timeout and self.timeout > 0) else 30.0
+            models = await asyncio.wait_for(self._get_client().list_models(), timeout=probe_timeout)
             latency = round((time.perf_counter() - start) * 1000, 2)
             return {
                 "success": True,

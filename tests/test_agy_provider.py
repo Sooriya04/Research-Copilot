@@ -3,14 +3,16 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from antigravity_sdk import (
+    AsyncAntigravity,
     AuthenticationError as AgyAuthenticationError,
     BinaryNotFoundError as AgyBinaryNotFoundError,
+    ProcessTimeoutError as AgyProcessTimeoutError,
     RateLimitError as AgyRateLimitError,
 )
 from httpx import ASGITransport, AsyncClient
 
 from src.api.app import app
-from src.providers.agy import AgyProvider, DEFAULT_AGY_MODEL
+from src.providers.agy import AgyProvider, DEFAULT_AGY_MODEL, FALLBACK_AGY_MODELS
 from src.providers.base import (
     ChatMessage,
     ProviderAuthenticationError,
@@ -82,21 +84,28 @@ async def test_agy_provider_error_mapping():
 
 
 @pytest.mark.asyncio
-async def test_agy_provider_test_connection():
-    provider = AgyProvider(agy_path="/usr/bin/agy")
+async def test_agy_provider_test_connection(tmp_path):
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\n")
+    provider = AgyProvider(agy_path=str(fake_agy))
     mock_client = AsyncMock()
-    mock_client.list_models.return_value = ["gemini-4-hydrogen-medium", "gemini-3-flash"]
+    mock_client.list_models.return_value = ["gemini-4-hydrogen-medium", "gemini-4-hydrogen-high"]
     provider._client = mock_client
 
     res = await provider.test_connection()
     assert res["success"] is True
     assert res["model"] == DEFAULT_AGY_MODEL
-    assert res["models"] == ["gemini-4-hydrogen-medium", "gemini-3-flash"]
+    assert res["models"] == ["gemini-4-hydrogen-medium", "gemini-4-hydrogen-high"]
 
     missing = AgyProvider(agy_path="nonexistent-agy-binary-xyz")
     res_missing = await missing.test_connection()
     assert res_missing["success"] is False
     assert "not found" in res_missing["error"]
+
+    missing_abs = AgyProvider(agy_path=str(tmp_path / "missing-agy"))
+    res_missing_abs = await missing_abs.test_connection()
+    assert res_missing_abs["success"] is False
+    assert "not found" in res_missing_abs["error"]
 
 
 def test_factory_resolves_agy_and_alias():
@@ -229,3 +238,79 @@ async def test_novelty_routes_include_and_test_agy():
             data = probe_resp.json()
             assert data["success"] is True
             assert data["provider"] == "agy"
+
+
+def test_agy_provider_instantiates_real_async_antigravity_client(tmp_path):
+    fake_agy = tmp_path / "agy"
+    fake_agy.write_text("#!/bin/sh\n")
+    provider = AgyProvider(
+        model="gemini-4-hydrogen-high",
+        agy_path=str(fake_agy),
+        cwd=str(tmp_path),
+    )
+    client = provider._get_client()
+    assert isinstance(client, AsyncAntigravity)
+    assert client.default_model == "gemini-4-hydrogen-high"
+    assert client.default_cwd == str(tmp_path)
+    assert client.agy_path == str(fake_agy)
+    assert provider.model == "gemini-4-hydrogen-high"
+    assert provider.provider_name == "agy"
+
+
+@pytest.mark.asyncio
+async def test_agy_provider_timeout_and_list_models_fallback():
+    import asyncio
+
+    provider = AgyProvider(timeout=0.05)
+
+    async def slow_chat(**kwargs):
+        await asyncio.sleep(0.5)
+        return SimpleNamespace(text="late")
+
+    mock_client = SimpleNamespace(chat=slow_chat, list_models=AsyncMock(side_effect=RuntimeError("cli failed")))
+    provider._client = mock_client
+
+    with pytest.raises(ProviderUnavailableException):
+        await provider.complete([ChatMessage(role="user", content="hi")])
+
+    models = await provider.list_models()
+    assert models == FALLBACK_AGY_MODELS
+
+    mock_timeout = AsyncMock()
+    mock_timeout.chat.side_effect = AgyProcessTimeoutError("timed out", timeout_seconds=1.0)
+    provider._client = mock_timeout
+    with pytest.raises(ProviderUnavailableException):
+        await provider.complete([ChatMessage(role="user", content="hi")])
+
+
+@pytest.mark.asyncio
+async def test_chat_endpoint_uses_default_llm_provider_agy(monkeypatch):
+    from src.core.config import settings
+
+    monkeypatch.setattr(settings, "default_llm_provider", "agy")
+    with patch(
+        "src.providers.agy.AgyProvider.complete",
+        new=AsyncMock(return_value="default-agy-chat-ok"),
+    ) as mock_complete:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(
+                "/api/v1/chat/message",
+                json={"messages": [{"role": "user", "content": "Hello without explicit provider"}]},
+            )
+            assert resp.status_code == 200
+            assert resp.json()["response"] == "default-agy-chat-ok"
+            assert mock_complete.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_graph_synthesizer_preserves_agy_without_api_key():
+    from src.graph.synthesizer import GraphSynthesizer
+
+    synth = GraphSynthesizer()
+    prov, p_name, eff_model = await synth._resolve_llm_provider(
+        provider_name="agy",
+        model="gemini-4-hydrogen-high",
+    )
+    assert isinstance(prov, AgyProvider)
+    assert p_name == "agy"
+    assert eff_model == "gemini-4-hydrogen-high"
