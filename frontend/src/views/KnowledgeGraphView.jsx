@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { DataSet } from 'vis-data';
 import { Network } from 'vis-network';
+import { syncVisDataSet } from '../utils/visDataSync';
 import {
   Network as NetworkIcon,
   Table2,
@@ -455,6 +457,9 @@ export default function KnowledgeGraphView() {
 
   const containerRef = useRef(null);
   const networkRef = useRef(null);
+  const nodesDataSetRef = useRef(null);
+  const edgesDataSetRef = useRef(null);
+  const prevLayoutModeRef = useRef(layoutMode);
 
   // Trigger smooth vis-network redraw and auto-fit when panels toggle
   useEffect(() => {
@@ -1388,43 +1393,70 @@ export default function KnowledgeGraphView() {
     return (filteredData.nodes || []).filter(n => (n.node_type || '').toLowerCase() === 'paper').length;
   }, [filteredData]);
 
-  // Render Vis Network with forceAtlas2 collision avoidance
-  useEffect(() => {
-    let timer;
-    if (graphMode === 'graph' && filteredData.nodes.length > 0) {
-      // Delay briefly to ensure containerRef is accurately measured in the DOM
-      timer = setTimeout(() => {
-        renderVisGraph();
-      }, 50);
-    }
-    return () => {
-      if (timer) clearTimeout(timer);
-      if (networkRef.current) {
-        try {
-          networkRef.current.destroy();
-        } catch (e) {}
-        networkRef.current = null;
-      }
-    };
-  }, [graphMode, theme, filteredData, loading, layoutMode]);
+  const latestFilteredDataRef = useRef(filteredData);
+  const latestRawNodesRef = useRef(rawNodes);
+  latestFilteredDataRef.current = filteredData;
+  latestRawNodesRef.current = rawNodes;
 
-  const renderVisGraph = () => {
-    if (!containerRef.current || filteredData.nodes.length === 0) return;
-
+  const destroyVisGraph = () => {
     if (networkRef.current) {
       try {
         networkRef.current.destroy();
       } catch (e) {}
       networkRef.current = null;
     }
+    nodesDataSetRef.current = null;
+    edgesDataSetRef.current = null;
+  };
 
-    const isDark = theme === 'dark';
-    const isHierarchical = layoutMode === 'hierarchical';
+  // Destroy network when switching away from graph view or unmounting
+  useEffect(() => {
+    if (graphMode !== 'graph') {
+      destroyVisGraph();
+    }
+    return () => {
+      destroyVisGraph();
+    };
+  }, [graphMode]);
 
-    // Compute spacious seed positions so nodes start well-spaced in a radial layout
-    const seedPositions = computeSpaciousSeedPositions(filteredData.nodes, filteredData.edges);
+  // Initialize once and apply incremental DataSet/option updates on theme, filter, or layout changes
+  useEffect(() => {
+    if (graphMode !== 'graph') return;
+    if (filteredData.nodes.length === 0) {
+      destroyVisGraph();
+      return;
+    }
 
-    const nodes = filteredData.nodes.map(n => {
+    if (networkRef.current && nodesDataSetRef.current && edgesDataSetRef.current) {
+      const isDark = theme === 'dark';
+      const isHierarchical = layoutMode === 'hierarchical';
+      const layoutChanged = prevLayoutModeRef.current !== layoutMode;
+      prevLayoutModeRef.current = layoutMode;
+
+      const existingPos = layoutChanged ? null : networkRef.current.getPositions();
+      const { nodes, edges } = buildVisElements(filteredData, isDark, existingPos);
+      syncVisDataSet(nodesDataSetRef.current, nodes);
+      syncVisDataSet(edgesDataSetRef.current, edges);
+
+      if (layoutChanged) {
+        networkRef.current.setOptions(buildVisOptions(isDark, isHierarchical, false));
+        setIsPhysicsFrozen(false);
+        networkRef.current.stabilize(isHierarchical ? 100 : 350);
+      }
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      prevLayoutModeRef.current = layoutMode;
+      renderVisGraph();
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [graphMode, theme, filteredData, loading, layoutMode]);
+
+  const buildVisElements = (data, isDark, existingPositions = null) => {
+    const seedPositions = computeSpaciousSeedPositions(data.nodes, data.edges);
+
+    const nodes = data.nodes.map(n => {
       const ntype = (n.node_type || 'paper').toLowerCase();
       const rawLabel = n.data?.title || n.data?.name || n.data?.text || n.label || n.id || 'Paper';
       const isCandidate = n.id.startsWith('cand-') || n.data?.category === 'Proposed Novelty';
@@ -1439,12 +1471,12 @@ export default function KnowledgeGraphView() {
       if (ntype === 'topic') {
         formattedLabel = wrapLabel(rawLabel, 20);
         shape = 'box';
-        borderRadius = 20; // Pill capsule matching sketch
-        mass = 8; // Central anchor
+        borderRadius = 20;
+        mass = 8;
         level = 1;
-        bg = isDark ? '#312e81' : '#1e1b4b'; // Deep rich indigo
+        bg = isDark ? '#312e81' : '#1e1b4b';
         border = isDark ? '#818cf8' : '#3730a3';
-        textColor = '#ffffff'; // Pure white bold text
+        textColor = '#ffffff';
         highlightBg = isDark ? '#4338ca' : '#312e81';
         highlightBorder = '#a5b4fc';
       } else if (isCandidate) {
@@ -1462,7 +1494,7 @@ export default function KnowledgeGraphView() {
         const yearPart = n.data?.year ? `\n(${n.data.year})` : '';
         formattedLabel = wrapLabel(rawLabel, 20) + yearPart;
         shape = 'box';
-        borderRadius = 6; // Crisp publication card
+        borderRadius = 6;
         mass = 3;
         level = 2;
         bg = isDark ? '#1c1917' : '#ffffff';
@@ -1516,7 +1548,8 @@ export default function KnowledgeGraphView() {
         highlightBorder = isDark ? '#94a3b8' : '#475569';
       }
 
-      const seed = seedPositions[n.id];
+      const preserved = existingPositions?.[n.id];
+      const seed = preserved || seedPositions[n.id];
 
       return {
         id: n.id,
@@ -1570,29 +1603,27 @@ export default function KnowledgeGraphView() {
       };
     });
 
-    const edges = filteredData.edges.map(e => {
+    const edges = data.edges.map(e => {
       const rel = (e.relation || 'relates_to').toLowerCase();
       const isTopicEdge = rel === 'covers' || rel === 'investigates' || rel === 'has_paper';
       const isCite = rel === 'cites';
       const isCrossPaper = rel === 'cross_paper' || rel === 'builds_upon' || rel === 'compares_with';
-      // Suppress spammy 'References' text label to avoid criss-crossing clutter
       const friendlyLabel = isCite ? '' : (FRIENDLY_RELATION_LABELS[rel] || (e.label || rel.replace(/_/g, ' ')));
       const edgeLineColor = EDGE_COLORS[rel] || (isDark
         ? (isTopicEdge ? '#818cf8' : '#a1a1aa')
         : (isTopicEdge ? '#4f46e5' : '#64748b'));
 
-      // Determine spring length and spring strength by relation type
       let edgeLength = 220;
       let edgeSpringConstant = 0.025;
 
       if (isTopicEdge) {
-        edgeLength = 240; // Expand papers comfortably out from central topic
+        edgeLength = 240;
         edgeSpringConstant = 0.04;
       } else if (isCite || isCrossPaper) {
-        edgeLength = 270; // Keep papers well-spaced
+        edgeLength = 270;
         edgeSpringConstant = 0.01;
       } else if (rel === 'uses_method' || rel === 'uses_dataset' || rel === 'evaluates_on' || rel === 'proposes_method') {
-        edgeLength = 120; // Neat outward branches
+        edgeLength = 120;
         edgeSpringConstant = 0.045;
       }
 
@@ -1626,56 +1657,73 @@ export default function KnowledgeGraphView() {
       };
     });
 
-    // Graph physics & layout options - spacious non-overlapping layout
-    const options = {
-      physics: {
-        enabled: !isPhysicsFrozen && !isHierarchical,
-        solver: 'barnesHut',
-        barnesHut: {
-          gravitationalConstant: -10000, // Strong repulsion preventing card collision
-          centralGravity: 0.05,          // Natural centering
-          springLength: 200,
-          springConstant: 0.025,
-          damping: 0.7,
-          avoidOverlap: 1.0,             // Vis.js strictly enforces bounding box clearance
-        },
-        maxVelocity: 25,
-        minVelocity: 0.5,
-        stabilization: {
-          enabled: true,
-          iterations: isHierarchical ? 100 : 350,
-          updateInterval: 25,
-          fit: true,
-        },
-      },
-      layout: isHierarchical
-        ? {
-            hierarchical: {
-              enabled: true,
-              direction: 'UD',
-              sortMethod: 'directed',
-              levelSeparation: 190,
-              nodeSpacing: 240,
-              treeSpacing: 280,
-              blockShifting: true,
-              edgeMinimization: true,
-              parentCentralization: true,
-            },
-          }
-        : {
-            hierarchical: { enabled: false },
-            improvedLayout: false, // Don't let vis-network override our pre-calculated radial seed positions
-          },
-      interaction: {
-        hover: true,
-        tooltipDelay: 150,
-        selectable: true,
-        selectConnectedEdges: true,
-        navigationButtons: false,
-      },
-    };
+    return { nodes, edges };
+  };
 
-    const network = new Network(containerRef.current, { nodes, edges }, options);
+  const buildVisOptions = (isDark, isHierarchical, freezePhysics) => ({
+    physics: {
+      enabled: !freezePhysics && !isHierarchical,
+      solver: 'barnesHut',
+      barnesHut: {
+        gravitationalConstant: -10000,
+        centralGravity: 0.05,
+        springLength: 200,
+        springConstant: 0.025,
+        damping: 0.7,
+        avoidOverlap: 1.0,
+      },
+      maxVelocity: 25,
+      minVelocity: 0.5,
+      stabilization: {
+        enabled: true,
+        iterations: isHierarchical ? 100 : 350,
+        updateInterval: 25,
+        fit: true,
+      },
+    },
+    layout: isHierarchical
+      ? {
+          hierarchical: {
+            enabled: true,
+            direction: 'UD',
+            sortMethod: 'directed',
+            levelSeparation: 190,
+            nodeSpacing: 240,
+            treeSpacing: 280,
+            blockShifting: true,
+            edgeMinimization: true,
+            parentCentralization: true,
+          },
+        }
+      : {
+          hierarchical: { enabled: false },
+          improvedLayout: false,
+        },
+    interaction: {
+      hover: true,
+      tooltipDelay: 150,
+      selectable: true,
+      selectConnectedEdges: true,
+      navigationButtons: false,
+    },
+  });
+
+  const renderVisGraph = () => {
+    const currentData = latestFilteredDataRef.current;
+    if (!containerRef.current || currentData.nodes.length === 0) return;
+
+    destroyVisGraph();
+
+    const isDark = theme === 'dark';
+    const isHierarchical = layoutMode === 'hierarchical';
+    const { nodes, edges } = buildVisElements(currentData, isDark);
+    const nodesDataSet = new DataSet(nodes);
+    const edgesDataSet = new DataSet(edges);
+    nodesDataSetRef.current = nodesDataSet;
+    edgesDataSetRef.current = edgesDataSet;
+
+    const options = buildVisOptions(isDark, isHierarchical, isPhysicsFrozen);
+    const network = new Network(containerRef.current, { nodes: nodesDataSet, edges: edgesDataSet }, options);
     networkRef.current = network;
 
     // Auto-fit and FREEZE physics upon stabilization to prevent unwanted continuous motion
@@ -1683,7 +1731,7 @@ export default function KnowledgeGraphView() {
       network.setOptions({ physics: { enabled: false } });
       setIsPhysicsFrozen(true);
       network.fit({
-        nodes: filteredData.nodes.map(n => n.id),
+        nodes: (latestFilteredDataRef.current.nodes || []).map(n => n.id),
         animation: { duration: 350, easingFunction: 'easeInOutQuad' },
       });
     });
@@ -1702,12 +1750,14 @@ export default function KnowledgeGraphView() {
     const handleSelectNode = async (foundNode) => {
       const nodeId = foundNode.id;
       const ntype = (foundNode.node_type || 'ENTITY').toUpperCase();
+      const activeData = latestFilteredDataRef.current;
+      const activeRawNodes = latestRawNodesRef.current;
 
       // 1. Compute local connections from filteredEdges & filteredNodes
-      const outgoing = (filteredData.edges || [])
+      const outgoing = (activeData.edges || [])
         .filter(e => e.source === nodeId)
         .map(e => {
-          const targetNode = filteredData.nodes.find(n => n.id === e.target) || rawNodes.find(n => n.id === e.target);
+          const targetNode = activeData.nodes.find(n => n.id === e.target) || activeRawNodes.find(n => n.id === e.target);
           return {
             direction: 'outgoing',
             relation: e.relation || 'connected_to',
@@ -1716,10 +1766,10 @@ export default function KnowledgeGraphView() {
           };
         });
 
-      const incoming = (filteredData.edges || [])
+      const incoming = (activeData.edges || [])
         .filter(e => e.target === nodeId)
         .map(e => {
-          const sourceNode = filteredData.nodes.find(n => n.id === e.source) || rawNodes.find(n => n.id === e.source);
+          const sourceNode = activeData.nodes.find(n => n.id === e.source) || activeRawNodes.find(n => n.id === e.source);
           return {
             direction: 'incoming',
             relation: e.relation || 'connected_to',
@@ -1769,9 +1819,11 @@ export default function KnowledgeGraphView() {
     };
 
     network.on('click', async (params) => {
+      const activeData = latestFilteredDataRef.current;
+      const activeRawNodes = latestRawNodesRef.current;
       if (params.nodes.length > 0) {
         const nodeId = params.nodes[0];
-        const foundNode = filteredData.nodes.find(n => n.id === nodeId) || rawNodes.find(n => n.id === nodeId);
+        const foundNode = activeData.nodes.find(n => n.id === nodeId) || activeRawNodes.find(n => n.id === nodeId);
         if (foundNode) {
           setIsInspectorOpen(true);
           setInspectorTab('inspector');
@@ -1781,11 +1833,11 @@ export default function KnowledgeGraphView() {
         setIsInspectorOpen(true);
         setInspectorTab('inspector');
         const edgeId = params.edges[0];
-        const foundEdge = filteredData.edges.find(e => `${e.source}->${e.target}:${e.relation}` === edgeId) ||
-          filteredData.edges.find(e => e.source === edgeId || e.target === edgeId);
+        const foundEdge = activeData.edges.find(e => `${e.source}->${e.target}:${e.relation}` === edgeId) ||
+          activeData.edges.find(e => e.source === edgeId || e.target === edgeId);
         if (foundEdge) {
-          const srcNode = filteredData.nodes.find(n => n.id === foundEdge.source);
-          const tgtNode = filteredData.nodes.find(n => n.id === foundEdge.target);
+          const srcNode = activeData.nodes.find(n => n.id === foundEdge.source);
+          const tgtNode = activeData.nodes.find(n => n.id === foundEdge.target);
           const relLabel = FRIENDLY_RELATION_LABELS[(foundEdge.relation || '').toLowerCase()] || foundEdge.relation;
 
           setSelectedEntity({
