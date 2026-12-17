@@ -136,6 +136,26 @@ export const KNOWN_PROVIDER_DEFS = [
     docUrl: 'https://platform.openai.com/api-keys',
     isLocal: false,
   },
+  {
+    id: 'agy',
+    name: 'Antigravity (agy)',
+    short: 'AG',
+    tagline: 'Local agy CLI agent engine (Gemini 4 Hydrogen)',
+    color: '#0f172a',
+    bg: '#f1f5f9',
+    border: '#cbd5e1',
+    keyPlaceholder: null,
+    modelPlaceholder: 'gemini-4-hydrogen-medium',
+    defaultBaseUrl: '',
+    suggestions: [
+      'gemini-4-hydrogen-medium',
+      'gemini-4-hydrogen-high',
+      'gemini-4-hydrogen-xhigh',
+      'gemini-4-hydrogen-low',
+    ],
+    docUrl: '',
+    isLocal: true,
+  },
 ];
 
 export default function ModelConfigModal({ isOpen, onClose, onConfigUpdated, initialProviderId = null, inline = false }) {
@@ -875,7 +895,9 @@ export default function ModelConfigModal({ isOpen, onClose, onConfigUpdated, ini
                         data-form-type="other"
                         data-1p-ignore="true"
                         placeholder={
-                          currentSaved?.has_key
+                          currentDef.isLocal
+                            ? 'Not required (Local engine)'
+                            : currentSaved?.has_key
                             ? '•••••••••••••••• (Leave blank to keep current)'
                             : currentDef.keyPlaceholder || 'Enter your API key...'
                         }
@@ -986,7 +1008,7 @@ export default function ModelConfigModal({ isOpen, onClose, onConfigUpdated, ini
                       marginBottom: 5,
                     }}
                   >
-                     Base URL (optional, e.g. {currentDef.defaultBaseUrl || 'https://api.openai.com/v1'})
+                     Base URL (optional{currentDef.defaultBaseUrl ? `, e.g. ${currentDef.defaultBaseUrl}` : ''})
                   </label>
                   <input
                     type="text"

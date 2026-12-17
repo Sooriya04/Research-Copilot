@@ -820,6 +820,7 @@ export default function BenchmarksView() {
                   <option value="groq">Groq LPU (Ultra-Fast)</option>
                   <option value="ollama">Local Ollama</option>
                   <option value="deepseek">DeepSeek Reasoner</option>
+                  <option value="agy">Antigravity (agy)</option>
                 </select>
               </div>
 

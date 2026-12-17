@@ -431,7 +431,7 @@ export default function KnowledgeGraphView() {
   const [summaryData, setSummaryData] = useState(null);
 
   // AI Graph Synthesis states (with SQLite cache)
-  const [synthesisProvider, setSynthesisProvider] = useState('gemini'); // 'gemini' | 'ollama' | 'groq' | 'deepseek' | 'nvidia' | 'openrouter'
+  const [synthesisProvider, setSynthesisProvider] = useState('gemini'); // 'gemini' | 'ollama' | 'groq' | 'deepseek' | 'nvidia' | 'openrouter' | 'agy'
   const [buildingGraph, setBuildingGraph] = useState(false);
   const [buildStatusMessage, setBuildStatusMessage] = useState('');
   const [synthesisInfo, setSynthesisInfo] = useState(null);
@@ -736,7 +736,7 @@ export default function KnowledgeGraphView() {
           cached: data.cached,
           llm_called: data.llm_called,
           engine: data.engine || synthesisProvider,
-          model: data.model || (synthesisProvider === 'ollama' ? 'phi4-mini' : ''),
+          model: data.model || (synthesisProvider === 'ollama' ? 'phi4-mini' : (synthesisProvider === 'agy' ? 'gemini-4-hydrogen-medium' : '')),
           cross_paper_relations_count: data.cross_paper_relations_count || 0,
           gaps_count: data.gaps_count || 0,
           synthesis_summary: data.synthesis_summary || '',
@@ -1935,6 +1935,7 @@ export default function KnowledgeGraphView() {
                 <option value="deepseek">DeepSeek</option>
                 <option value="nvidia">NVIDIA NIM</option>
                 <option value="openrouter">OpenRouter</option>
+                <option value="agy">Antigravity (agy)</option>
               </select>
 
               <button
@@ -2368,6 +2369,7 @@ export default function KnowledgeGraphView() {
                 <option value="deepseek">DeepSeek</option>
                 <option value="nvidia">NVIDIA NIM</option>
                 <option value="openrouter">OpenRouter</option>
+                <option value="agy">Antigravity (agy)</option>
               </select>
             </div>
 

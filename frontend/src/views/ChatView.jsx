@@ -141,7 +141,6 @@ ${
         paper_title: activeReaderPaper?.title || null,
         paper_abstract: activeReaderPaper?.abstract || null,
         paper_markdown: activeReaderPaper?.markdown_content || activeReaderPaper?.markdown || null,
-        model: 'gemini-2.0-flash-lite',
       };
 
       const res = await fetch('/api/v1/chat/message', {

@@ -147,7 +147,7 @@ const FALLBACK_SETTING_SPECS = [
   { key: 'rag_top_k', category: 'rag', type: 'int', sensitive: false, default: 5, label: 'RAG Top-K Chunks', description: 'Maximum number of most-relevant semantic text passages retrieved per query.', placeholder: '5' },
   { key: 'rag_chunk_size', category: 'rag', type: 'int', sensitive: false, default: 800, label: 'Text Chunk Size (chars)', description: 'Character length of individual document chunks indexed into the vector store.', placeholder: '800' },
   { key: 'rag_chunk_overlap', category: 'rag', type: 'int', sensitive: false, default: 150, label: 'Chunk Overlap (chars)', description: 'Character overlap between adjacent chunks to preserve cross-boundary context.', placeholder: '150' },
-  { key: 'default_llm_provider', category: 'reasoning', type: 'string', sensitive: false, default: 'ollama', label: 'Global Default LLM Provider', description: 'Default engine invoked for paper synthesis, novelty analysis, and autonomous planning.', options: ['ollama', 'vllm', 'lmstudio', 'gemini', 'groq', 'openrouter', 'openai', 'nvidia', 'deepseek'] },
+  { key: 'default_llm_provider', category: 'reasoning', type: 'string', sensitive: false, default: 'ollama', label: 'Global Default LLM Provider', description: 'Default engine invoked for paper synthesis, novelty analysis, and autonomous planning.', options: ['ollama', 'vllm', 'lmstudio', 'gemini', 'groq', 'openrouter', 'openai', 'nvidia', 'deepseek', 'agy'] },
   { key: 'max_loop_iterations', category: 'reasoning', type: 'int', sensitive: false, default: 10, label: 'Max Multi-Agent Loop Iterations', description: 'Safety threshold preventing unbounded recursive reasoning during deep research runs.', placeholder: '10' },
   { key: 'default_rank_limit', category: 'reasoning', type: 'int', sensitive: false, default: 25, label: 'Default Ranking Limit', description: 'Number of candidate literature papers scored during cross-encoder ranking passes.', placeholder: '25' },
   { key: 'redis_enabled', category: 'infrastructure', type: 'bool', sensitive: false, default: true, label: 'Enable Redis Active Paper Cache', description: 'Store active parsed paper graphs and AST chunks in Redis for sub-millisecond retrieval.' },
@@ -1291,7 +1291,7 @@ function SecurityPanel({
                   <td className="cfg-table-primary">{p.provider_id.toUpperCase()}</td>
                   <td>
                     <code className="cfg-mono">
-                      {p.api_key_masked || (p.provider_id === 'ollama' ? 'Not required (Local)' : '—')}
+                      {p.api_key_masked || ((p.provider_id === 'ollama' || p.provider_id === 'agy' || p.provider_id === 'antigravity') ? 'Not required (Local)' : '—')}
                     </code>
                   </td>
                   <td>
