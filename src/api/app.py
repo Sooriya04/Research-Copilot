@@ -46,10 +46,21 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # CORS Configuration
+    # CORS Configuration (explicit origins required when allow_credentials=True)
+    raw_origins = os.environ.get("CORS_ALLOW_ORIGINS", "")
+    allowed_origins = (
+        [o.strip() for o in raw_origins.split(",") if o.strip()]
+        if raw_origins.strip()
+        else [
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+        ]
+    )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
