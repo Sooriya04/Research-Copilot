@@ -16,8 +16,9 @@
 - **Modified `frontend/src/views/ChatView.jsx`:**
   - Fixed dark-mode user bubble contrast (`var(--accent-blue, #2563eb)` with `#ffffff` text).
   - Fixed workspace-switch reload race via `loadedWsKeyRef` and enabled global (`default`) chat history persistence.
-- **Modified `frontend/src/components/layout/Sidebar.jsx`:**
-  - Streamlined primary navigation to **Home**, **Discover**, **Library**, **Research Chat**, and **Research Analysis** (with **Settings** in the footer) while preserving active highlighting for all legacy routes.
+- **Modified `frontend/src/components/layout/Sidebar.jsx` & `navConfig.js` (Navigation Restoration):**
+  - Streamlined primary navigation to **Home**, **Discover**, **Library**, **Research Chat**, and **Research Analysis** (with **Settings** in the footer) and restored compact collapsible secondary links for **Literature Search**, **Discovered Papers**, **LitGraph**, **Collections / Workspaces**, **Import Papers**, **Paper Reader**, **Novelty & Research Gaps**, **Paper Comparison**, **Knowledge Graph**, **Benchmarks & Experiment Studio**, and **Manuscript**.
+  - Updated `CommandPaletteModal.jsx` with live search filtering across all 13 research destinations and updated `App.jsx` keyboard shortcuts `1`–`5` to align with the 5 primary destinations.
 - **Added `frontend/tests/phase1.test.mjs`:**
   - Covers chat persistence across workspaces, global chat persistence, dark-mode contrast, paper selection/removal/dedup/max-5 limit, citation navigation state, and 5-item sidebar + legacy route matching.
 

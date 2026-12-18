@@ -3,6 +3,7 @@ import { Routes, Route, useNavigate, useLocation, Navigate } from 'react-router-
 import { useApp } from './context/AppContext';
 import Sidebar from './components/layout/Sidebar';
 import TopHeader from './components/layout/TopHeader';
+import { PRIMARY_SHORTCUT_ROUTES } from './components/layout/navConfig';
 import CommandPaletteModal from './components/modals/CommandPaletteModal';
 import PaperDetailModal from './components/modals/PaperDetailModal';
 import CreateWorkspaceModal from './components/modals/CreateWorkspaceModal';
@@ -30,15 +31,15 @@ export default function App() {
 
   const isReaderRoute = location.pathname === '/pdf-inspector';
 
-  // Numeric shortcuts 1, 2, 3, 4
+  // Numeric shortcuts 1-5 aligned with PRIMARY_NAV_ITEMS (Home, Discover, Library, Research Chat, Research Analysis)
   useEffect(() => {
     const handleNumberShortcuts = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const active = document.activeElement;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(active?.tagName) || active?.isContentEditable) return;
-      if (['1', '2', '3', '4'].includes(e.key)) {
-        const routes = ['/', '/workspaces', '/search', '/knowledge-graph'];
-        navigate(routes[parseInt(e.key, 10) - 1]);
+      const idx = ['1', '2', '3', '4', '5'].indexOf(e.key);
+      if (idx !== -1 && PRIMARY_SHORTCUT_ROUTES[idx]) {
+        navigate(PRIMARY_SHORTCUT_ROUTES[idx]);
       }
     };
     window.addEventListener('keydown', handleNumberShortcuts);

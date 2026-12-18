@@ -1,35 +1,74 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
-  Network,
+  BookOpen,
   Workflow,
-  FlaskConical,
+  FolderKanban,
+  Upload,
   FileText,
+  MessageSquare,
   Lightbulb,
+  Columns3,
+  Network,
+  BarChart3,
+  FileEdit,
+  Settings,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { COMMAND_PALETTE_ITEMS } from '../layout/navConfig';
+
+const CMD_ICONS = {
+  search: Search,
+  'search-results': BookOpen,
+  litgraph: Workflow,
+  workspaces: FolderKanban,
+  create: Upload,
+  'pdf-inspector': FileText,
+  chat: MessageSquare,
+  novelty: Lightbulb,
+  compare: Columns3,
+  'knowledge-graph': Network,
+  'experiment-studio': BarChart3,
+  manuscript: FileEdit,
+  settings: Settings,
+};
 
 export default function CommandPaletteModal() {
   const { isCmdPaletteOpen, closeCmdPalette } = useApp();
   const [query, setQuery] = useState('');
   const navigate = useNavigate();
 
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return COMMAND_PALETTE_ITEMS;
+    return COMMAND_PALETTE_ITEMS.filter(
+      (item) =>
+        item.label.toLowerCase().includes(q) ||
+        item.keywords.toLowerCase().includes(q) ||
+        item.to.toLowerCase().includes(q)
+    );
+  }, [query]);
+
   if (!isCmdPaletteOpen) return null;
+
+  const jumpTo = (path) => {
+    setQuery('');
+    closeCmdPalette();
+    navigate(path);
+  };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter') {
       const q = query.trim();
-      if (q) {
+      if (filteredItems.length === 1) {
+        jumpTo(filteredItems[0].to);
+      } else if (q) {
+        setQuery('');
         closeCmdPalette();
         navigate(`/search?q=${encodeURIComponent(q)}`);
       }
     }
-  };
-
-  const jumpTo = (path) => {
-    closeCmdPalette();
-    navigate(path);
   };
 
   return (
@@ -57,49 +96,31 @@ export default function CommandPaletteModal() {
             ESC
           </span>
         </div>
-        <div className="cmd-results-list">
-          <div className="cmd-item" onClick={() => jumpTo('/search')}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Search size={15} style={{ color: 'var(--text-muted)' }} />
-              <span>Search Scientific Literature</span>
+        <div className="cmd-results-list" style={{ maxHeight: '55vh', overflowY: 'auto' }}>
+          {filteredItems.map((item) => {
+            const Icon = CMD_ICONS[item.key] || Search;
+            return (
+              <div key={item.key} className="cmd-item" onClick={() => jumpTo(item.to)}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Icon size={15} style={{ color: 'var(--text-muted)' }} />
+                  <span>{item.label}</span>
+                </div>
+                <span className="kbd-badge">Jump</span>
+              </div>
+            );
+          })}
+          {filteredItems.length === 0 && query.trim() && (
+            <div
+              className="cmd-item"
+              onClick={() => jumpTo(`/search?q=${encodeURIComponent(query.trim())}`)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Search size={15} style={{ color: 'var(--text-muted)' }} />
+                <span>Search literature for &ldquo;{query.trim()}&rdquo;</span>
+              </div>
+              <span className="kbd-badge">Enter</span>
             </div>
-            <span className="kbd-badge">Jump</span>
-          </div>
-          <div className="cmd-item" onClick={() => jumpTo('/knowledge-graph')}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Network size={15} style={{ color: 'var(--text-muted)' }} />
-              <span>Explore Knowledge Graph</span>
-            </div>
-            <span className="kbd-badge">Jump</span>
-          </div>
-          <div className="cmd-item" onClick={() => jumpTo('/litgraph')}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Workflow size={15} style={{ color: 'var(--text-muted)' }} />
-              <span>Explore Literature Graph (LitGraph)</span>
-            </div>
-            <span className="kbd-badge">Jump</span>
-          </div>
-          <div className="cmd-item" onClick={() => jumpTo('/experiment-studio')}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <FlaskConical size={15} style={{ color: 'var(--text-muted)' }} />
-              <span>Open SOTA Benchmarks</span>
-            </div>
-            <span className="kbd-badge">Jump</span>
-          </div>
-          <div className="cmd-item" onClick={() => jumpTo('/pdf-inspector')}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <FileText size={15} style={{ color: 'var(--text-muted)' }} />
-              <span>Open Paper & PDF Reader</span>
-            </div>
-            <span className="kbd-badge">Jump</span>
-          </div>
-          <div className="cmd-item" onClick={() => jumpTo('/novelty?mechanism=gap_realization')}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Lightbulb size={15} style={{ color: 'var(--text-muted)' }} />
-              <span>Explore Research Gaps & Novelty</span>
-            </div>
-            <span className="kbd-badge">Jump</span>
-          </div>
+          )}
         </div>
       </div>
     </div>
