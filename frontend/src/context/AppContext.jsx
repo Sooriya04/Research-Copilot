@@ -597,6 +597,15 @@ export function AppProvider({ children }) {
     }
   }, [loadWorkspaceState]);
 
+  const updateWorkspaceInState = useCallback((updatedWs) => {
+    if (!updatedWs?.id) return;
+    setWorkspaces((prev) => prev.map((w) => (w.id === updatedWs.id ? updatedWs : w)));
+    if (activeWorkspaceIdRef.current === updatedWs.id) {
+      setActiveWorkspace(updatedWs);
+      safeStorageSet('rc_active_workspace', JSON.stringify(updatedWs));
+    }
+  }, []);
+
   const deactivateWorkspace = useCallback(() => {
     setActiveWorkspace(null);
     safeStorageRemove('rc_active_workspace');
@@ -783,6 +792,7 @@ export function AppProvider({ children }) {
       closeImportModal,
       createWorkspace,
       switchWorkspace,
+      updateWorkspaceInState,
       deactivateWorkspace,
       deleteWorkspace,
       fetchWorkspaces,
@@ -854,6 +864,7 @@ export function AppProvider({ children }) {
       closeImportModal,
       createWorkspace,
       switchWorkspace,
+      updateWorkspaceInState,
       deactivateWorkspace,
       deleteWorkspace,
       fetchWorkspaces,

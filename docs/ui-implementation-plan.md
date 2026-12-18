@@ -25,19 +25,21 @@
 ---
 
 ## Phase 2: Contextual Paper Actions & Reusable Import Flow (COMPLETED)
-**Status:** Completed on 2026-12-18 (verified via `npm test` — 13/13 passing — and `npm run build`).
+**Status:** Completed on 2026-12-18 (verified via `npm test` — 20/20 passing — and `npm run build`).
 **Goal:** Connect `Discover`, `PaperDetailModal`, and `Home`/`Library` imports without forcing workspace creation per paper.
 
 - **Created `frontend/src/utils/paperActions.js`:**
-  - `formatFileSize`, `uploadSinglePdf` (`POST /api/v1/paper/upload`), `uploadMultiplePdfs` (sequential multi-file upload with per-file progress/error callbacks), and `savePapersToWorkspaceLibrary` (`PATCH /api/v1/workbench/workspaces/{id}` with honest error handling when no workspace is active or API fails).
-- **Created `frontend/src/components/modals/ImportPaperModal.jsx` & wired in `AppContext.jsx` / `App.jsx`:**
-  - Drag-and-drop and multi-file PDF picker, file sizes, pre-upload removal, sequential upload progress, individual file error display, and preserved URL/arXiv/DOI import tab (`POST /api/v1/paper/import-url`).
+  - `formatFileSize`, `uploadSinglePdf` (`POST /api/v1/paper/upload`), `uploadMultiplePdfs` (bounded concurrency = 2 with per-file progress/error callbacks), and `savePapersToWorkspaceLibrary` (`PATCH /api/v1/workbench/workspaces/{id}` with honest error handling when no workspace is active or API fails).
+- **Created `frontend/src/components/modals/ImportPaperModal.jsx` & wired in `AppContext.jsx` / `App.jsx` / `CreateView.jsx`:**
+  - Drag-and-drop and multi-file PDF picker, file sizes, pre-upload removal, bounded-concurrency upload progress, individual file error display, per-file and batch **Retry Failed**, and preserved URL/arXiv/DOI import tab (`POST /api/v1/paper/import-url`).
+  - Accessible via `openImportModal()` from `CreateView.jsx` without forcing new-workspace creation.
 - **Modified `frontend/src/components/modals/PaperDetailModal.jsx`:**
-  - Added **Ask Questions** (navigates to `/chat` with paper context), **Save to Library** (persists to active workspace `state_json.saved_papers` without faking success), and **Add to Analysis** (uses `AppContext` `selectedPapers` with dedup and max-5 enforcement).
-- **Created `frontend/src/components/common/SelectionActionBar.jsx` & updated `frontend/src/views/LiteratureResultsView.jsx`:**
+  - Added **Ask Questions** (navigates to `/chat` with paper context), **Save to Library** (persists to active workspace `state_json.saved_papers` and syncs `AppContext` via `updateWorkspaceInState`), and **Add to Analysis** (uses `AppContext` `selectedPapers` with dedup and max-5 enforcement).
+- **Created `frontend/src/components/common/SelectionActionBar.jsx` & updated `frontend/src/views/LiteratureResultsView.jsx` & `ChatView.jsx`:**
   - Added per-row selection checkboxes, `Details` modal trigger, limit enforcement, and sticky `SelectionActionBar` (`Chat with Selected`, `Analyze Selected`, `Save to Library`, `Clear Selection`).
+  - Added clear single-paper grounding notice in `ChatView.jsx` when multiple papers are selected.
 - **Added `frontend/tests/phase2.test.mjs`:**
-  - Covers single/multi-PDF upload, upload failure handling, workspace library persistence, `PaperDetailModal` actions, `SelectionActionBar`, and `LiteratureResultsView` integration.
+  - Covers single/multi-PDF upload, bounded concurrency, retry behavior, upload failure handling, workspace library persistence, `PaperDetailModal` actions, `SelectionActionBar`, `CreateView` quick-import trigger, and `ChatView` multi-paper notice.
 
 ---
 

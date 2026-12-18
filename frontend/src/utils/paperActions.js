@@ -49,32 +49,44 @@ export async function uploadSinglePdf(file, { topic = null, fetchFn = fetch } = 
 }
 
 /**
- * Sequentially upload multiple PDFs using the single-file endpoint, reporting per-file progress.
+ * Upload multiple PDFs with bounded concurrency using the single-file endpoint,
+ * reporting per-file progress and individual failures.
  */
-export async function uploadMultiplePdfs(files, { topic = null, onFileStatus, fetchFn = fetch } = {}) {
+export async function uploadMultiplePdfs(
+  files,
+  { topic = null, onFileStatus, fetchFn = fetch, concurrency = 2 } = {}
+) {
   const list = Array.from(files || []);
-  const results = [];
+  const results = new Array(list.length);
+  const limit = Math.max(1, Math.min(Number(concurrency) || 1, list.length || 1));
+  let nextIndex = 0;
 
-  for (let i = 0; i < list.length; i += 1) {
-    const file = list[i];
-    if (typeof onFileStatus === 'function') {
-      onFileStatus(i, { status: 'uploading', error: null });
+  async function worker() {
+    while (nextIndex < list.length) {
+      const i = nextIndex;
+      nextIndex += 1;
+      const file = list[i];
+      if (typeof onFileStatus === 'function') {
+        onFileStatus(i, { status: 'uploading', error: null });
+      }
+      const res = await uploadSinglePdf(file, { topic, fetchFn });
+      if (typeof onFileStatus === 'function') {
+        onFileStatus(i, {
+          status: res.ok ? 'done' : 'error',
+          error: res.error,
+          paper: res.paper,
+        });
+      }
+      results[i] = { file, ...res };
     }
-    const res = await uploadSinglePdf(file, { topic, fetchFn });
-    if (typeof onFileStatus === 'function') {
-      onFileStatus(i, {
-        status: res.ok ? 'done' : 'error',
-        error: res.error,
-        paper: res.paper,
-      });
-    }
-    results.push({ file, ...res });
   }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
 
   return {
     results,
-    uploadedPapers: results.filter((r) => r.ok && r.paper).map((r) => r.paper),
-    failedCount: results.filter((r) => !r.ok).length,
+    uploadedPapers: results.filter((r) => r && r.ok && r.paper).map((r) => r.paper),
+    failedCount: results.filter((r) => r && !r.ok).length,
   };
 }
 

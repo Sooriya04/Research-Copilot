@@ -72,6 +72,7 @@ test('uploadMultiplePdfs uploads sequentially and reports individual progress an
 
   const summary = await uploadMultiplePdfs(files, {
     fetchFn: mockFetch,
+    concurrency: 1,
     onFileStatus: (idx, update) => statuses.push({ idx, status: update.status, error: update.error }),
   });
 
@@ -143,4 +144,53 @@ test('PaperDetailModal, SelectionActionBar, and LiteratureResultsView expose Pha
   assert.ok(resultsSrc.includes('SelectionActionBar'));
   assert.ok(resultsSrc.includes('visibleCount'));
   assert.ok(resultsSrc.includes('openPaperModal'));
+});
+
+test('uploadMultiplePdfs enforces bounded concurrency and supports retrying failed files', async () => {
+  const files = [
+    Object.assign(new Blob(['a']), { name: 'a.pdf' }),
+    Object.assign(new Blob(['b']), { name: 'b.pdf' }),
+    Object.assign(new Blob(['c']), { name: 'c.pdf' }),
+    Object.assign(new Blob(['d']), { name: 'd.pdf' }),
+  ];
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  let attempt = 0;
+  const mockFetch = async () => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 10));
+    attempt += 1;
+    inFlight -= 1;
+    if (attempt === 2) {
+      return { ok: false, status: 500, text: async () => 'Transient error' };
+    }
+    return {
+      ok: true,
+      json: async () => ({ paper: { id: `p-${attempt}`, title: `Paper ${attempt}` } }),
+    };
+  };
+
+  const firstPass = await uploadMultiplePdfs(files, { fetchFn: mockFetch, concurrency: 2 });
+  assert.ok(maxInFlight <= 2, `Expected concurrency <= 2, got ${maxInFlight}`);
+  assert.equal(firstPass.uploadedPapers.length, 3);
+  assert.equal(firstPass.failedCount, 1);
+
+  const failedFiles = firstPass.results.filter((r) => !r.ok).map((r) => r.file);
+  const retryPass = await uploadMultiplePdfs(failedFiles, { fetchFn: mockFetch, concurrency: 2 });
+  assert.equal(retryPass.uploadedPapers.length, 1);
+  assert.equal(retryPass.failedCount, 0);
+});
+
+test('ImportPaperModal, CreateView, and ChatView expose retry, quick-import trigger, and multi-paper notice', () => {
+  const modalSrc = fs.readFileSync(path.resolve('src/components/modals/ImportPaperModal.jsx'), 'utf8');
+  assert.ok(modalSrc.includes('Retry Failed'));
+  assert.ok(modalSrc.includes('handleRetryFile'));
+
+  const createSrc = fs.readFileSync(path.resolve('src/views/CreateView.jsx'), 'utf8');
+  assert.ok(createSrc.includes('openImportModal'));
+
+  const chatSrc = fs.readFileSync(path.resolve('src/views/ChatView.jsx'), 'utf8');
+  assert.ok(chatSrc.includes('multi-paper RAG not yet supported'));
 });

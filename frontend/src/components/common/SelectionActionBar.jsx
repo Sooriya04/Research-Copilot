@@ -12,6 +12,7 @@ export default function SelectionActionBar({ onFeedback }) {
     clearSelectedPapers,
     setActiveReaderPaper,
     activeWorkspace,
+    updateWorkspaceInState,
   } = useApp();
 
   const [saving, setSaving] = useState(false);
@@ -36,6 +37,9 @@ export default function SelectionActionBar({ onFeedback }) {
       storage: typeof localStorage !== 'undefined' ? localStorage : null,
     });
     setSaving(false);
+    if (result.ok && result.workspace) {
+      updateWorkspaceInState(result.workspace);
+    }
     if (typeof onFeedback === 'function') {
       onFeedback(result.message);
     }

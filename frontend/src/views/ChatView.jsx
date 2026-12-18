@@ -77,6 +77,7 @@ export default function ChatView() {
     createWorkspace,
     openWorkspaceModal,
     workspaceMemories,
+    selectedPapers,
   } = useApp();
 
   const activeWsKey = activeWorkspace?.id || 'default';
@@ -332,6 +333,14 @@ I am now grounded on this paper. Ask any methodological questions or review the 
                   <span>•</span>
                   <span style={{ color: 'var(--accent-primary)', fontWeight: 600 }}>
                     Active Paper: {activeReaderPaper.title}
+                  </span>
+                </>
+              )}
+              {selectedPapers && selectedPapers.length > 1 && (
+                <>
+                  <span>•</span>
+                  <span style={{ color: 'var(--accent-amber)', fontWeight: 600 }}>
+                    {selectedPapers.length} Papers Selected (grounded on primary paper; multi-paper RAG not yet supported)
                   </span>
                 </>
               )}

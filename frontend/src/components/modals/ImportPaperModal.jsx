@@ -10,9 +10,10 @@ import {
   AlertCircle,
   Loader2,
   ArrowRight,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { formatFileSize, uploadMultiplePdfs } from '../../utils/paperActions';
+import { formatFileSize, uploadSinglePdf, uploadMultiplePdfs } from '../../utils/paperActions';
 
 export default function ImportPaperModal({ isOpen, onClose, onImported }) {
   const navigate = useNavigate();
@@ -65,18 +66,28 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
   };
 
   const handleUploadAll = async () => {
-    if (files.length === 0 || uploading) return;
+    const pendingIndices = files
+      .map((item, idx) => (item.status === 'pending' || item.status === 'error' ? idx : -1))
+      .filter((idx) => idx !== -1);
+    if (pendingIndices.length === 0 || uploading) return;
+
     setUploading(true);
     setProgressIndex(0);
 
+    let completed = 0;
     const { uploadedPapers } = await uploadMultiplePdfs(
-      files.map((item) => item.file),
+      pendingIndices.map((idx) => files[idx].file),
       {
         topic: activeWorkspace?.title || null,
-        onFileStatus: (idx, update) => {
-          setProgressIndex(idx + 1);
+        concurrency: 2,
+        onFileStatus: (localIdx, update) => {
+          const targetIdx = pendingIndices[localIdx];
+          if (update.status === 'done' || update.status === 'error') {
+            completed += 1;
+            setProgressIndex(completed);
+          }
           setFiles((prev) =>
-            prev.map((item, i) => (i === idx ? { ...item, ...update } : item))
+            prev.map((item, i) => (i === targetIdx ? { ...item, ...update } : item))
           );
         },
       }
@@ -88,6 +99,31 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
       setActiveReaderPaper(uploadedPapers[uploadedPapers.length - 1]);
       if (typeof onImported === 'function') {
         onImported(uploadedPapers);
+      }
+    }
+  };
+
+  const handleRetryFile = async (idx) => {
+    const item = files[idx];
+    if (!item || uploading) return;
+    setUploading(true);
+    setFiles((prev) =>
+      prev.map((entry, i) => (i === idx ? { ...entry, status: 'uploading', error: null } : entry))
+    );
+    const res = await uploadSinglePdf(item.file, { topic: activeWorkspace?.title || null });
+    setFiles((prev) =>
+      prev.map((entry, i) =>
+        i === idx
+          ? { ...entry, status: res.ok ? 'done' : 'error', error: res.error, paper: res.paper }
+          : entry
+      )
+    );
+    setUploading(false);
+    if (res.ok && res.paper) {
+      setImportedPapers((prev) => [...prev, res.paper]);
+      setActiveReaderPaper(res.paper);
+      if (typeof onImported === 'function') {
+        onImported([res.paper]);
       }
     }
   };
@@ -283,7 +319,20 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
                         <CheckCircle2 size={14} style={{ color: 'var(--accent-emerald)' }} />
                       )}
                       {item.status === 'error' && (
-                        <AlertCircle size={14} style={{ color: 'var(--accent-rose)' }} />
+                        <>
+                          <AlertCircle size={14} style={{ color: 'var(--accent-rose)' }} />
+                          {!uploading && (
+                            <button
+                              type="button"
+                              onClick={() => handleRetryFile(idx)}
+                              title="Retry upload"
+                              aria-label={`Retry ${item.file.name}`}
+                              style={{ background: 'none', border: 'none', color: 'var(--accent-blue)', cursor: 'pointer', padding: 2 }}
+                            >
+                              <RefreshCw size={13} />
+                            </button>
+                          )}
+                        </>
                       )}
                       {item.status === 'pending' && !uploading && (
                         <button
@@ -308,7 +357,24 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
               </div>
             )}
 
+            {importedPapers.length > 0 && (
+              <div style={{ fontSize: 12, color: 'var(--accent-emerald)', marginBottom: 10 }}>
+                Successfully imported {importedPapers.length} {importedPapers.length === 1 ? 'paper' : 'papers'}.
+              </div>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              {files.some((f) => f.status === 'error') && !uploading && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={handleUploadAll}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                >
+                  <RefreshCw size={13} />
+                  <span>Retry Failed</span>
+                </button>
+              )}
               {importedPapers.length > 0 && (
                 <button
                   type="button"
@@ -324,11 +390,11 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={handleUploadAll}
-                disabled={files.length === 0 || uploading}
+                disabled={files.filter((f) => f.status === 'pending' || f.status === 'error').length === 0 || uploading}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
               >
                 {uploading ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
-                <span>{uploading ? 'Uploading...' : `Import ${files.length || ''} PDF${files.length === 1 ? '' : 's'}`}</span>
+                <span>{uploading ? 'Uploading...' : `Import ${files.filter((f) => f.status === 'pending' || f.status === 'error').length || ''} PDF${files.filter((f) => f.status === 'pending' || f.status === 'error').length === 1 ? '' : 's'}`}</span>
               </button>
             </div>
           </div>

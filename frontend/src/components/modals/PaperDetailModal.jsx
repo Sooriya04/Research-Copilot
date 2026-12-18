@@ -34,6 +34,7 @@ export default function PaperDetailModal() {
     closePaperModal,
     setActiveReaderPaper,
     activeWorkspace,
+    updateWorkspaceInState,
     selectedPapers,
     addSelectedPaper,
     removeSelectedPaper,
@@ -119,6 +120,9 @@ export default function PaperDetailModal() {
       storage: typeof localStorage !== 'undefined' ? localStorage : null,
     });
     setSavingToLibrary(false);
+    if (result.ok && result.workspace) {
+      updateWorkspaceInState(result.workspace);
+    }
     setSaveFeedback({ ok: result.ok, message: result.message });
   };
 

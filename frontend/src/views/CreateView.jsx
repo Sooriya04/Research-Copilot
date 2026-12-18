@@ -116,7 +116,7 @@ const CATEGORIES = ['All', 'Transformers', 'Reasoning', 'Diffusion', 'State Spac
 
 export default function CreateView() {
   const navigate = useNavigate();
-  const { createWorkspace, setActiveReaderPaper } = useApp();
+  const { createWorkspace, setActiveReaderPaper, openImportModal } = useApp();
 
   // 1. Upload state
   const [selectedFile, setSelectedFile] = useState(null);
@@ -288,7 +288,7 @@ export default function CreateView() {
   return (
     <section id="view-create" className="view-panel active">
       {/* Page Header */}
-      <div className="panel-header" style={{ marginBottom: 20 }}>
+      <div className="panel-header" style={{ marginBottom: 20, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
             Create & Ingest Research
@@ -297,6 +297,16 @@ export default function CreateView() {
             Upload research PDFs, import papers via arXiv ID / URL, or instantiate from our curated foundation paper library.
           </p>
         </div>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={openImportModal}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}
+          title="Import one or multiple PDFs into your current workspace without creating a new workspace"
+        >
+          <Upload size={13} />
+          <span>Multi-PDF Quick Import</span>
+        </button>
       </div>
 
       {loading && (
