@@ -1,0 +1,97 @@
+# Research-Copilot UI Implementation Plan
+
+**Approach:** Incremental, low-risk evolution of the existing React + Vite frontend. Preserve all working backend contracts, routes, and the three-zone `PaperReaderView`.
+
+---
+
+## Phase 1: Foundation, Theme Fixes & Shared Selection State (COMPLETED)
+**Status:** Completed on 2026-12-18 (verified via `npm test` — 8/8 passing — and `npm run build`).
+**Goal:** Fix immediate defects in `ChatView`, unify paper/collection selection in `AppContext`, and prepare the 5-item navigation shell without breaking existing routes.
+
+- **Created `frontend/src/utils/researchState.js` & `frontend/src/components/layout/navConfig.js`:**
+  - Pure, unit-tested helpers for chat history persistence (`getChatHistoryKey`, `loadChatHistory`, `saveChatHistory`), shared paper selection (`MAX_SELECTED_PAPERS = 5`, `addPaperToSelection`, `removePaperFromSelection`, `togglePaperInSelection`, `getPaperIdentity`), citation targets (`createCitationTarget`), and primary navigation route matching (`PRIMARY_NAV_ITEMS`, `isNavItemActive`).
+- **Modified `frontend/src/context/AppContext.jsx`:**
+  - Unified `comparisonPapers` into `selectedPapers` (`addSelectedPaper`, `removeSelectedPaper`, `togglePaperSelection`, `clearSelectedPapers`, `isPaperSelected`) while preserving `comparisonPapers` and `add/remove/clearComparisonPaper` aliases.
+  - Added `pendingCitationTarget`, `setPendingCitationTarget`, `navigateToCitation`, and `clearPendingCitationTarget`.
+- **Modified `frontend/src/views/ChatView.jsx`:**
+  - Fixed dark-mode user bubble contrast (`var(--accent-blue, #2563eb)` with `#ffffff` text).
+  - Fixed workspace-switch reload race via `loadedWsKeyRef` and enabled global (`default`) chat history persistence.
+- **Modified `frontend/src/components/layout/Sidebar.jsx`:**
+  - Streamlined primary navigation to **Home**, **Discover**, **Library**, **Research Chat**, and **Research Analysis** (with **Settings** in the footer) while preserving active highlighting for all legacy routes.
+- **Added `frontend/tests/phase1.test.mjs`:**
+  - Covers chat persistence across workspaces, global chat persistence, dark-mode contrast, paper selection/removal/dedup/max-5 limit, citation navigation state, and 5-item sidebar + legacy route matching.
+
+---
+
+## Phase 2: Contextual Paper Actions & Reusable Import Flow
+**Goal:** Connect `Discover`, `PaperDetailModal`, and `Home`/`Library` imports without forcing workspace creation per paper.
+
+- **Modify `frontend/src/components/modals/PaperDetailModal.jsx`:**
+  - Add footer actions: **Save to Library/Collection**, **Ask Questions** (navigates to `/chat` with paper context), and **Add to Analysis** (toggles selection).
+- **Create `frontend/src/components/modals/ImportPaperModal.jsx`** (or refactor `CreateWorkspaceModal.jsx` upload/import tabs into a shared modal):
+  - Support single & multi-PDF upload (`POST /api/v1/paper/upload` + `POST /api/v1/papers/{id}/ingest` per file) and URL/arXiv/DOI import (`POST /api/v1/paper/import-url`) into the active or chosen collection—without forcing a new workspace per upload.
+- **Modify `frontend/src/views/LiteratureResultsView.jsx`:**
+  - Add multi-select checkboxes on paper cards and a sticky selection bar (`Save to Collection`, `Chat with Selected`, `Analyze Selected`).
+  - Wire `Save to Collection` to persist papers into workspace `state_json` (`PATCH /api/v1/workbench/workspaces/{id}`) in addition to `localStorage`.
+- **Dependencies:** Phase 1 (`selectedPapers` in `AppContext`).
+- **Risks:** `POST /api/v1/paper/upload` is single-file; client-side sequential/parallel loop handles multi-PDFs with per-file progress until a batch endpoint is added.
+
+---
+
+## Phase 3: Library & Home Integration
+**Goal:** Establish a real **Library** view and upgrade **Home** (`OverviewView`) into a research launchpad.
+
+- **Create `frontend/src/views/LibraryView.jsx`** (route `/library`, reusing logic from `WorkspacesView.jsx` and `CreateView.jsx`'s `CURATED_LIBRARY`):
+  - Filterable tabs: **All Papers**, **Uploaded PDFs**, **Saved Papers**, **Collections** (Workspaces).
+  - Multi-select actions: Open in Reader, Chat with Selected, Analyze Selected, Assign to Collection, Remove.
+  - Inline **Import PDFs** trigger opening `ImportPaperModal`.
+- **Modify `frontend/src/views/OverviewView.jsx` (Home):**
+  - Add **Quick Actions** bar: **Import Papers** (opens `ImportPaperModal`), **Discover Papers** (`/search`), **Start Research** (`/chat` or `/analysis`).
+  - Add **Recent Conversations** list alongside **Recently Accessed Papers** (reading `rc_chat_history_*` metadata).
+  - Keep layout compact; avoid heavy dashboard cards.
+- **Dependencies:** Phase 1 & Phase 2.
+- **Risks:** `localStorage` 5 MB quota if many uploaded PDFs store full `markdown` in `rc_ws_*`—mitigated by storing metadata in `WorkspaceModel.state_json` / `localStorage` and relying on backend `/api/v1/papers/{id}/ingest` + `/api/v1/pdf/html-cache/{id}` for full text.
+
+---
+
+## Phase 4: Research Chat Redesign & Citation Linking
+**Goal:** Transform `ChatView.jsx` from a generic single-thread chatbot into a grounded multi-context research workspace.
+
+- **Modify `frontend/src/views/ChatView.jsx`:**
+  - Replace the oversized empty welcome state with a compact **Context Header & Scope Bar** clearly separating:
+    1. **Paper / Collection Context** (1 paper, N selected papers, or active Collection, with detach/switch chips).
+    2. **Conversation Context** (compact collapsible thread switcher per workspace/paper).
+  - Reuse `CitationChip`, `WebCitationChip`, `EvidenceInspectionPanel`, and `EvidenceDrawer` from `PaperReaderSidebar.jsx` (extract shared citation components to `frontend/src/components/common/` or `components/reader/`).
+  - Add provider/model selector (reusing `/api/v1/settings/providers` pattern from `AskTab`) and mode toggle (`Auto` / `Paper` / `Research`).
+  - Wire citation clicks to set `pendingCitationTarget` and navigate to `/pdf-inspector`, where `PaperReaderView.jsx` consumes `pendingCitationTarget` via `handleHighlightEvidence`.
+- **Modify `frontend/src/views/PaperReaderView.jsx`:**
+  - Read `pendingCitationTarget` on mount/change and jump/highlight the target page & excerpt.
+- **API Integrations:**
+  - Single-paper grounded QA: `POST /api/v1/chat/message` (with `paper_id`) or `POST /api/v1/evidence/{id}/qa`.
+  - Multi-paper / collection chat: **Backend gap**—currently `POST /api/v1/chat/message` only accepts one `paper_id`. Phase 4A passes selected paper abstracts/summaries + `workspace_memories`; Phase 4B wires a new backend `paper_ids` / `collection_id` RAG endpoint when available.
+- **Dependencies:** Phase 1 & Phase 2.
+
+---
+
+## Phase 5: Research Analysis Hub
+**Goal:** Unify Literature Review, Paper Comparison, Gap Analysis, and Proposal Generation under `/analysis` without duplicating backend logic.
+
+- **Create `frontend/src/views/ResearchAnalysisView.jsx`** (route `/analysis`):
+  - Shared top **Context Bar** showing active Collection and `selectedPapers` (with quick picker from Library).
+  - Sub-tabs:
+    1. **Paper Comparison** — embeds `PaperComparisonView` fed by `selectedPapers` + `POST /api/v1/papers/compare`.
+    2. **Research Gaps** — embeds `GapsPanel` / `POST /api/v1/papers/extract-gaps` + `GET /api/v1/graph/gaps`.
+    3. **Proposal Generation** — embeds `NoveltyStudioPage` (`views/novelty/`) fed by `selectedPapers` + `activeWorkspace`.
+    4. **Literature Review** — consumes `POST /api/v1/papers/compare` (`synthesis_summary`, `shared_methods`, `shared_datasets`, `cross_paper_gaps`) and `POST /api/v1/manuscript/draft` for structured review output.
+    5. **Graph & Benchmarks** (secondary sub-tabs/links to `KnowledgeGraphView`, `LitGraphView`, `BenchmarksView`).
+- **Dependencies:** Phase 1–3 (`selectedPapers` and Collection context).
+- **Risks:** `KnowledgeGraphView.jsx` (3,507 lines) is heavy; keep it lazy-loaded as a sub-tab or route link rather than bundling it eagerly into `/analysis`.
+
+---
+
+## Phase 6: Optional Backend Enhancements (Recommended Follow-ups)
+These are not blockers for Phases 1–3, but are required for full parity in Phases 4–5:
+1. **Multi-paper / collection RAG endpoint:** Extend `POST /api/v1/chat/message` (or add `POST /api/v1/papers/chat-multi`) to accept `paper_ids: List[str]` and `workspace_id` for true multi-document chunk retrieval.
+2. **Library persistence endpoint:** Add lightweight CRUD (`/api/v1/library/papers`) or formalize `WorkspaceModel.state_json.papers` so uploaded PDFs and saved papers survive `localStorage` pruning.
+3. **Batch PDF upload:** Add `POST /api/v1/paper/upload-batch` to ingest multiple PDFs in one request.
+4. **Conversation threads persistence:** Persist chat threads in SQLite (`SessionModel` or a `ChatThreadModel`) so **Home → Recent Conversations** works across devices/browsers.

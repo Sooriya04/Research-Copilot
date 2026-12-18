@@ -1,114 +1,25 @@
 import React from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
-  LayoutDashboard,
-  FolderKanban,
-  Search,
-  BookOpen,
-  Upload,
-  Columns3,
-  Network,
-  Lightbulb,
-  Workflow,
-  FileText,
+  Home,
+  Compass,
+  Library,
   MessageSquare,
+  FlaskConical,
   Settings,
   Sparkles,
   PanelLeft,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { PRIMARY_NAV_ITEMS, isNavItemActive } from './navConfig';
 
-const NAV_GROUPS = [
-  {
-    key: 'workspace',
-    label: 'WORKSPACE',
-    items: [
-      {
-        to: '/',
-        label: 'Overview',
-        icon: LayoutDashboard,
-        end: true,
-      },
-      {
-        to: '/workspaces',
-        label: 'Workspaces',
-        icon: FolderKanban,
-      },
-    ],
-  },
-  {
-    key: 'research',
-    label: 'RESEARCH',
-    items: [
-      {
-        to: '/search',
-        label: 'Literature Search',
-        icon: Search,
-      },
-      {
-        to: '/search-results',
-        label: 'Discovered Papers',
-        icon: BookOpen,
-      },
-      {
-        to: '/create',
-        label: 'Import Papers',
-        icon: Upload,
-      },
-    ],
-  },
-  {
-    key: 'analysis',
-    label: 'ANALYSIS',
-    items: [
-      {
-        to: '/compare',
-        label: 'Feature Matrix',
-        icon: Columns3,
-        isActive: (loc) => loc.pathname === '/compare' || loc.pathname === '/matrix',
-      },
-      {
-        to: '/knowledge-graph',
-        label: 'Knowledge Graph',
-        icon: Network,
-        isActive: (loc) => loc.pathname === '/knowledge-graph',
-      },
-      {
-        to: '/novelty',
-        label: 'Novelty & Gaps',
-        icon: Lightbulb,
-        isActive: (loc) =>
-          loc.pathname === '/novelty' ||
-          loc.pathname === '/novelty-studio' ||
-          loc.pathname === '/research-gaps',
-      },
-      {
-        to: '/litgraph',
-        label: 'LitGraph',
-        icon: Workflow,
-      },
-    ],
-  },
-  {
-    key: 'tools',
-    label: 'TOOLS',
-    items: [
-      {
-        to: '/pdf-inspector',
-        label: 'Paper Reader',
-        icon: FileText,
-        isActive: (loc) =>
-          loc.pathname === '/pdf-inspector' ||
-          loc.pathname.startsWith('/pdf-inspector/'),
-      },
-      {
-        to: '/chat',
-        label: 'Research Chat',
-        icon: MessageSquare,
-      },
-    ],
-  },
-];
+const NAV_ICONS = {
+  home: Home,
+  discover: Compass,
+  library: Library,
+  chat: MessageSquare,
+  analysis: FlaskConical,
+};
 
 export default function Sidebar() {
   const location = useLocation();
@@ -168,35 +79,29 @@ export default function Sidebar() {
       </div>
 
       {/* ── Scrollable Navigation Body ── */}
-      <nav className="sidebar-nav">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.key} className="sidebar-nav-group">
-            <span className="sidebar-group-label">{group.label}</span>
-            {group.items.map((item) => {
-              const active = item.isActive
-                ? item.isActive(location)
-                : item.end
-                ? location.pathname === item.to
-                : location.pathname === item.to || location.pathname.startsWith(`${item.to}/`);
+      <nav className="sidebar-nav" aria-label="Primary navigation">
+        <div className="sidebar-nav-group">
+          {PRIMARY_NAV_ITEMS.map((item) => {
+            const Icon = NAV_ICONS[item.key] || Home;
+            const active = isNavItemActive(item, location.pathname);
 
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  className={`nav-item ${active ? 'active' : ''}`}
-                  title={item.label}
-                  onClick={() => mobileSidebarOpen && setMobileSidebarOpen(false)}
-                >
-                  <div className="nav-item-left">
-                    <item.icon size={15} strokeWidth={1.8} className="nav-item-icon" />
-                    <span className="nav-item-label">{item.label}</span>
-                  </div>
-                </NavLink>
-              );
-            })}
-          </div>
-        ))}
+            return (
+              <NavLink
+                key={item.key}
+                to={item.to}
+                end={item.end}
+                className={`nav-item ${active ? 'active' : ''}`}
+                title={item.label}
+                onClick={() => mobileSidebarOpen && setMobileSidebarOpen(false)}
+              >
+                <div className="nav-item-left">
+                  <Icon size={15} strokeWidth={1.8} className="nav-item-icon" />
+                  <span className="nav-item-label">{item.label}</span>
+                </div>
+              </NavLink>
+            );
+          })}
+        </div>
       </nav>
 
       {/* ── Sidebar Footer / Bottom Section ── */}

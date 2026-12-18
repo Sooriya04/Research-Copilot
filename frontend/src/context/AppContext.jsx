@@ -1,4 +1,12 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  MAX_SELECTED_PAPERS,
+  addPaperToSelection,
+  removePaperFromSelection,
+  togglePaperInSelection,
+  getPaperIdentity,
+  createCitationTarget,
+} from '../utils/researchState';
 
 const AppContext = createContext(null);
 
@@ -185,7 +193,9 @@ export function AppProvider({ children }) {
     }
   });
 
-  const [comparisonPapers, setComparisonPapers] = useState(() => readStoredJson(getWsKey(initialWsId, 'comparison_papers'), []));
+  const [selectedPapers, setSelectedPapers] = useState(() => readStoredJson(getWsKey(initialWsId, 'comparison_papers'), []));
+
+  const [pendingCitationTarget, setPendingCitationTarget] = useState(null);
 
   const [activeReaderPaper, setActiveReaderPaperState] = useState(() => readStoredJson(getWsKey(initialWsId, 'reader_paper'), null));
 
@@ -348,7 +358,7 @@ export function AppProvider({ children }) {
       setSourceCounts(readStoredJson(getWsKey(wsId, 'source_counts'), {}));
       setAddedToGraphPaperIds(readStoredJson(getWsKey(wsId, 'added_graph_papers'), []));
       setActiveReaderPaperState(readStoredJson(getWsKey(wsId, 'reader_paper'), null));
-      setComparisonPapers(readStoredJson(getWsKey(wsId, 'comparison_papers'), []));
+      setSelectedPapers(readStoredJson(getWsKey(wsId, 'comparison_papers'), []));
       setLitGraphData(readStoredJson(getWsKey(wsId, 'litgraph_data'), null));
       setLitGraphTarget(localStorage.getItem(getWsKey(wsId, 'litgraph_target')) || '');
     } catch (e) {
@@ -420,8 +430,8 @@ export function AppProvider({ children }) {
 
   useEffect(() => {
     if (!activeWsId) return;
-    safeStorageSet(getWsKey(activeWsId, 'comparison_papers'), JSON.stringify(comparisonPapers || []));
-  }, [activeWsId, comparisonPapers]);
+    safeStorageSet(getWsKey(activeWsId, 'comparison_papers'), JSON.stringify(selectedPapers || []));
+  }, [activeWsId, selectedPapers]);
 
   useEffect(() => {
     if (!activeWsId) return;
@@ -464,23 +474,44 @@ export function AppProvider({ children }) {
     setIsWorkspaceModalOpen(false);
     setWorkspaceModalInitialTitle('');
   }, []);
-  const addComparisonPaper = useCallback((paper) => {
-    const pId = paper.id || paper.canonical_id;
-    setComparisonPapers((prev) => {
-      if (prev.length >= 5) {
-        alert('Maximum 5 papers can be compared simultaneously.');
-        return prev;
+  const addSelectedPaper = useCallback((paper) => {
+    setSelectedPapers((prev) => {
+      const { next, status } = addPaperToSelection(prev, paper, MAX_SELECTED_PAPERS);
+      if (status === 'limit_reached') {
+        alert(`Maximum ${MAX_SELECTED_PAPERS} papers can be selected simultaneously.`);
       }
-      if (prev.some((p) => (p.id || p.canonical_id) === pId)) {
-        return prev;
-      }
-      return [...prev, paper];
+      return next;
     });
   }, []);
-  const removeComparisonPaper = useCallback((paperId) => {
-    setComparisonPapers((prev) => prev.filter((p) => (p.id || p.canonical_id) !== paperId));
+  const removeSelectedPaper = useCallback((paperOrId) => {
+    setSelectedPapers((prev) => removePaperFromSelection(prev, paperOrId));
   }, []);
-  const clearComparisonPapers = useCallback(() => setComparisonPapers([]), []);
+  const togglePaperSelection = useCallback((paper) => {
+    setSelectedPapers((prev) => {
+      const { next, status } = togglePaperInSelection(prev, paper, MAX_SELECTED_PAPERS);
+      if (status === 'limit_reached') {
+        alert(`Maximum ${MAX_SELECTED_PAPERS} papers can be selected simultaneously.`);
+      }
+      return next;
+    });
+  }, []);
+  const clearSelectedPapers = useCallback(() => setSelectedPapers([]), []);
+  const isPaperSelected = useCallback(
+    (paperOrId) => {
+      const id = getPaperIdentity(paperOrId);
+      return Boolean(id) && selectedPapers.some((p) => getPaperIdentity(p) === id);
+    },
+    [selectedPapers]
+  );
+
+  const navigateToCitation = useCallback((target) => {
+    const normalized = createCitationTarget(target);
+    if (normalized) {
+      setPendingCitationTarget(normalized);
+    }
+    return normalized;
+  }, []);
+  const clearPendingCitationTarget = useCallback(() => setPendingCitationTarget(null), []);
   const createNewSession = useCallback((newQuery = '') => {
     const newId = `sess-${Math.random().toString(36).substring(2, 9)}`;
     setSessionId(newId);
@@ -528,7 +559,7 @@ export function AppProvider({ children }) {
         setSourceCounts({});
         setAddedToGraphPaperIds([]);
         setActiveReaderPaperState(null);
-        setComparisonPapers([]);
+        setSelectedPapers([]);
 
         safeStorageSet(getWsKey(newWs.id, 'search_query'), initialQuery);
         safeStorageSet(getWsKey(newWs.id, 'search_results'), '[]');
@@ -573,7 +604,7 @@ export function AppProvider({ children }) {
     setSourceCounts({});
     setAddedToGraphPaperIds([]);
     setActiveReaderPaperState(null);
-    setComparisonPapers([]);
+    setSelectedPapers([]);
     setLitGraphData(null);
     setLitGraphTarget('');
   }, []);
@@ -603,7 +634,7 @@ export function AppProvider({ children }) {
         setSourceCounts({});
         setAddedToGraphPaperIds([]);
         setActiveReaderPaperState(null);
-        setComparisonPapers([]);
+        setSelectedPapers([]);
         setLitGraphData(null);
         setLitGraphTarget('');
       }
@@ -766,10 +797,20 @@ export function AppProvider({ children }) {
       openPaperModal,
       closePaperModal,
       systemConnected,
-      comparisonPapers,
-      addComparisonPaper,
-      removeComparisonPaper,
-      clearComparisonPapers,
+      selectedPapers,
+      addSelectedPaper,
+      removeSelectedPaper,
+      togglePaperSelection,
+      clearSelectedPapers,
+      isPaperSelected,
+      comparisonPapers: selectedPapers,
+      addComparisonPaper: addSelectedPaper,
+      removeComparisonPaper: removeSelectedPaper,
+      clearComparisonPapers: clearSelectedPapers,
+      pendingCitationTarget,
+      setPendingCitationTarget,
+      navigateToCitation,
+      clearPendingCitationTarget,
       activeReaderPaper,
       setActiveReaderPaper,
       searchLoading,
@@ -819,10 +860,15 @@ export function AppProvider({ children }) {
       openPaperModal,
       closePaperModal,
       systemConnected,
-      comparisonPapers,
-      addComparisonPaper,
-      removeComparisonPaper,
-      clearComparisonPapers,
+      selectedPapers,
+      addSelectedPaper,
+      removeSelectedPaper,
+      togglePaperSelection,
+      clearSelectedPapers,
+      isPaperSelected,
+      pendingCitationTarget,
+      navigateToCitation,
+      clearPendingCitationTarget,
       activeReaderPaper,
       setActiveReaderPaper,
       searchLoading,

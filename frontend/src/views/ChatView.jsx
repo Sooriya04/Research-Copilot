@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import MarkdownRenderer from '../components/common/MarkdownRenderer';
+import { loadChatHistory, saveChatHistory } from '../utils/researchState';
 
 const QUICK_PROMPTS = [
   {
@@ -47,28 +48,10 @@ const QUICK_PROMPTS = [
   },
 ];
 
-export default function ChatView() {
-  const navigate = useNavigate();
-  const {
-    activeWorkspace,
-    activeReaderPaper,
-    setActiveReaderPaper,
-    createWorkspace,
-    openWorkspaceModal,
-    workspaceMemories,
-  } = useApp();
-
-  const [messages, setMessages] = useState(() => {
-    try {
-      const wsId = activeWorkspace?.id || 'default';
-      const saved = localStorage.getItem(`rc_chat_history_${wsId}`);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [
-      {
-        id: 'init-1',
-        role: 'assistant',
-        content: `### Welcome to Research Copilot AI Research Assistant
+const buildWelcomeMessage = (activeReaderPaper, activeWorkspace) => ({
+  id: 'init-1',
+  role: 'assistant',
+  content: `### Welcome to Research Copilot AI Research Assistant
 I am your autonomous AI Research Engineer. Ask me any research question, discuss mathematical architectures, or upload a paper:
 - **Dissect complex mathematical architectures** and derivations ($$W_q, W_k, W_v$$ attention mechanisms).
 - **Compare empirical results** across SOTA benchmark leaderboards.
@@ -82,10 +65,28 @@ ${
     ? `**Workspace Context**: *${activeWorkspace.title}*\n\nAsk a question or upload a PDF below to analyze.`
     : `Type a question or select a prompt below to get started.`
 }`,
-        timestamp: new Date().toISOString(),
-      },
-    ];
-  });
+  timestamp: new Date().toISOString(),
+});
+
+export default function ChatView() {
+  const navigate = useNavigate();
+  const {
+    activeWorkspace,
+    activeReaderPaper,
+    setActiveReaderPaper,
+    createWorkspace,
+    openWorkspaceModal,
+    workspaceMemories,
+  } = useApp();
+
+  const activeWsKey = activeWorkspace?.id || 'default';
+  const loadedWsKeyRef = useRef(activeWsKey);
+
+  const [messages, setMessages] = useState(() =>
+    loadChatHistory(activeWsKey, typeof localStorage !== 'undefined' ? localStorage : null, () => [
+      buildWelcomeMessage(activeReaderPaper, activeWorkspace),
+    ])
+  );
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -105,12 +106,27 @@ ${
     scrollToBottom();
   }, [messages, loading]);
 
-  // Persist chat per active workspace
+  // Reload chat history when active workspace changes (before persistence runs)
   useEffect(() => {
-    if (activeWorkspace?.id) {
-      localStorage.setItem(`rc_chat_history_${activeWorkspace.id}`, JSON.stringify(messages));
-    }
-  }, [messages, activeWorkspace?.id]);
+    if (loadedWsKeyRef.current === activeWsKey) return;
+    loadedWsKeyRef.current = activeWsKey;
+    const loaded = loadChatHistory(
+      activeWsKey,
+      typeof localStorage !== 'undefined' ? localStorage : null,
+      () => [buildWelcomeMessage(activeReaderPaper, activeWorkspace)]
+    );
+    setMessages(loaded);
+  }, [activeWsKey, activeReaderPaper, activeWorkspace]);
+
+  // Persist chat per active workspace (including global 'default')
+  useEffect(() => {
+    if (loadedWsKeyRef.current !== activeWsKey) return;
+    saveChatHistory(
+      activeWsKey,
+      messages,
+      typeof localStorage !== 'undefined' ? localStorage : null
+    );
+  }, [messages, activeWsKey]);
 
   const handleSendMessage = async (textToSend = null) => {
     const query = (textToSend || input).trim();
@@ -417,7 +433,7 @@ I am now grounded on this paper. Ask any methodological questions or review the 
                   maxWidth: isUser ? '80%' : '100%',
                   padding: isUser ? '12px 16px' : '18px 22px',
                   borderRadius: isUser ? '14px 14px 2px 14px' : '14px 14px 14px 2px',
-                  background: isUser ? 'var(--accent-primary, #6366f1)' : 'var(--bg-subtle, #1c1c20)',
+                  background: isUser ? 'var(--accent-blue, #2563eb)' : 'var(--bg-subtle)',
                   color: isUser ? '#ffffff' : 'var(--text-primary)',
                   border: isUser ? 'none' : '1px solid var(--border-subtle)',
                   boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)',
