@@ -154,6 +154,7 @@ export function AppProvider({ children }) {
   const [activeWorkspace, setActiveWorkspace] = useState(() => initialWsRef.current);
   const [isWorkspaceModalOpen, setIsWorkspaceModalOpen] = useState(false);
   const [workspaceModalInitialTitle, setWorkspaceModalInitialTitle] = useState('');
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
   // Active Workspace ID reference for state scoping
   const activeWsId = activeWorkspace?.id || null;
@@ -474,6 +475,8 @@ export function AppProvider({ children }) {
     setIsWorkspaceModalOpen(false);
     setWorkspaceModalInitialTitle('');
   }, []);
+  const openImportModal = useCallback(() => setIsImportModalOpen(true), []);
+  const closeImportModal = useCallback(() => setIsImportModalOpen(false), []);
   const addSelectedPaper = useCallback((paper) => {
     setSelectedPapers((prev) => {
       const { next, status } = addPaperToSelection(prev, paper, MAX_SELECTED_PAPERS);
@@ -775,6 +778,9 @@ export function AppProvider({ children }) {
       workspaceModalInitialTitle,
       openWorkspaceModal,
       closeWorkspaceModal,
+      isImportModalOpen,
+      openImportModal,
+      closeImportModal,
       createWorkspace,
       switchWorkspace,
       deactivateWorkspace,
@@ -843,6 +849,9 @@ export function AppProvider({ children }) {
       workspaceModalInitialTitle,
       openWorkspaceModal,
       closeWorkspaceModal,
+      isImportModalOpen,
+      openImportModal,
+      closeImportModal,
       createWorkspace,
       switchWorkspace,
       deactivateWorkspace,

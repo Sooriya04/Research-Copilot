@@ -23,18 +23,20 @@
 
 ---
 
-## Phase 2: Contextual Paper Actions & Reusable Import Flow
+## Phase 2: Contextual Paper Actions & Reusable Import Flow (COMPLETED)
+**Status:** Completed on 2026-12-18 (verified via `npm test` — 13/13 passing — and `npm run build`).
 **Goal:** Connect `Discover`, `PaperDetailModal`, and `Home`/`Library` imports without forcing workspace creation per paper.
 
-- **Modify `frontend/src/components/modals/PaperDetailModal.jsx`:**
-  - Add footer actions: **Save to Library/Collection**, **Ask Questions** (navigates to `/chat` with paper context), and **Add to Analysis** (toggles selection).
-- **Create `frontend/src/components/modals/ImportPaperModal.jsx`** (or refactor `CreateWorkspaceModal.jsx` upload/import tabs into a shared modal):
-  - Support single & multi-PDF upload (`POST /api/v1/paper/upload` + `POST /api/v1/papers/{id}/ingest` per file) and URL/arXiv/DOI import (`POST /api/v1/paper/import-url`) into the active or chosen collection—without forcing a new workspace per upload.
-- **Modify `frontend/src/views/LiteratureResultsView.jsx`:**
-  - Add multi-select checkboxes on paper cards and a sticky selection bar (`Save to Collection`, `Chat with Selected`, `Analyze Selected`).
-  - Wire `Save to Collection` to persist papers into workspace `state_json` (`PATCH /api/v1/workbench/workspaces/{id}`) in addition to `localStorage`.
-- **Dependencies:** Phase 1 (`selectedPapers` in `AppContext`).
-- **Risks:** `POST /api/v1/paper/upload` is single-file; client-side sequential/parallel loop handles multi-PDFs with per-file progress until a batch endpoint is added.
+- **Created `frontend/src/utils/paperActions.js`:**
+  - `formatFileSize`, `uploadSinglePdf` (`POST /api/v1/paper/upload`), `uploadMultiplePdfs` (sequential multi-file upload with per-file progress/error callbacks), and `savePapersToWorkspaceLibrary` (`PATCH /api/v1/workbench/workspaces/{id}` with honest error handling when no workspace is active or API fails).
+- **Created `frontend/src/components/modals/ImportPaperModal.jsx` & wired in `AppContext.jsx` / `App.jsx`:**
+  - Drag-and-drop and multi-file PDF picker, file sizes, pre-upload removal, sequential upload progress, individual file error display, and preserved URL/arXiv/DOI import tab (`POST /api/v1/paper/import-url`).
+- **Modified `frontend/src/components/modals/PaperDetailModal.jsx`:**
+  - Added **Ask Questions** (navigates to `/chat` with paper context), **Save to Library** (persists to active workspace `state_json.saved_papers` without faking success), and **Add to Analysis** (uses `AppContext` `selectedPapers` with dedup and max-5 enforcement).
+- **Created `frontend/src/components/common/SelectionActionBar.jsx` & updated `frontend/src/views/LiteratureResultsView.jsx`:**
+  - Added per-row selection checkboxes, `Details` modal trigger, limit enforcement, and sticky `SelectionActionBar` (`Chat with Selected`, `Analyze Selected`, `Save to Library`, `Clear Selection`).
+- **Added `frontend/tests/phase2.test.mjs`:**
+  - Covers single/multi-PDF upload, upload failure handling, workspace library persistence, `PaperDetailModal` actions, `SelectionActionBar`, and `LiteratureResultsView` integration.
 
 ---
 

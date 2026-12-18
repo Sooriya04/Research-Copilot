@@ -17,6 +17,9 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import SelectionActionBar from '../components/common/SelectionActionBar';
+import { savePapersToWorkspaceLibrary } from '../utils/paperActions';
+import { MAX_SELECTED_PAPERS } from '../utils/researchState';
 
 export default function LiteratureResultsView() {
   const navigate = useNavigate();
@@ -29,8 +32,10 @@ export default function LiteratureResultsView() {
     addedToGraphPaperIds,
     setAddedToGraphPaperIds,
     setActiveReaderPaper,
-    addComparisonPaper,
-    comparisonPapers,
+    selectedPapers,
+    togglePaperSelection,
+    isPaperSelected,
+    openPaperModal,
     activeWorkspace,
   } = useApp();
 
@@ -199,26 +204,12 @@ export default function LiteratureResultsView() {
     }
   };
 
-  // Add paper to current workspace
-  const handleAddToWorkspace = (paper) => {
-    if (!activeWorkspace) {
-      showToast('No active workspace selected. Switch workspace from sidebar.');
-      return;
-    }
-    const wsKey = `rc_ws_${activeWorkspace.id}_search_results`;
-    try {
-      const existing = JSON.parse(localStorage.getItem(wsKey) || '[]');
-      const pId = paper.id || paper.canonical_id;
-      if (!existing.some((p) => (p.id || p.canonical_id) === pId)) {
-        existing.push(paper);
-        localStorage.setItem(wsKey, JSON.stringify(existing));
-        showToast(`Saved "${paper.title.slice(0, 30)}..." to workspace ${activeWorkspace.title}`);
-      } else {
-        showToast(`Paper already in workspace ${activeWorkspace.title}`);
-      }
-    } catch (e) {
-      showToast('Error saving to workspace');
-    }
+  // Add paper to current workspace (SQLite + localStorage)
+  const handleAddToWorkspace = async (paper) => {
+    const result = await savePapersToWorkspaceLibrary([paper], activeWorkspace, {
+      storage: typeof localStorage !== 'undefined' ? localStorage : null,
+    });
+    showToast(result.message);
   };
 
   return (
@@ -277,7 +268,7 @@ export default function LiteratureResultsView() {
             title="Open Comparison Matrix"
           >
             <Columns3 size={13} />
-            <span>Comparison Matrix ({comparisonPapers.length})</span>
+            <span>Comparison Matrix ({selectedPapers.length})</span>
           </button>
           <button
             type="button"
@@ -554,7 +545,8 @@ export default function LiteratureResultsView() {
               .map((a) => (typeof a === 'string' ? a : a.name || 'Author'))
               .join(', ');
             const isAddedToGraph = addedToGraphPaperIds.includes(pId);
-            const isInCompare = comparisonPapers.some((cp) => (cp.id || cp.canonical_id) === pId);
+            const isSelected = isPaperSelected(paper);
+            const atLimit = !isSelected && selectedPapers.length >= MAX_SELECTED_PAPERS;
             const codeUrl = paper.code_url || (paper.code_repositories && paper.code_repositories[0]?.url);
 
             return (
@@ -562,7 +554,7 @@ export default function LiteratureResultsView() {
                 key={pId}
                 style={{
                   background: 'var(--bg-card)',
-                  border: '1px solid var(--border-subtle)',
+                  border: `1px solid ${isSelected ? 'var(--accent-blue, #2563eb)' : 'var(--border-subtle)'}`,
                   borderRadius: 'var(--radius-sm, 6px)',
                   padding: '16px 18px',
                   display: 'flex',
@@ -574,6 +566,19 @@ export default function LiteratureResultsView() {
                 {/* Meta Badges Row */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <label
+                      style={{ display: 'inline-flex', alignItems: 'center', cursor: atLimit ? 'not-allowed' : 'pointer', marginRight: 2 }}
+                      title={atLimit ? `Maximum ${MAX_SELECTED_PAPERS} papers can be selected` : 'Select paper for Chat or Analysis'}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        disabled={atLimit}
+                        onChange={() => togglePaperSelection(paper)}
+                        aria-label={`Select ${paper.title}`}
+                        style={{ width: 14, height: 14, accentColor: 'var(--accent-blue, #2563eb)', cursor: atLimit ? 'not-allowed' : 'pointer' }}
+                      />
+                    </label>
                     <span className="badge badge-neutral" style={{ fontSize: 10, textTransform: 'uppercase', fontWeight: 600 }}>
                       {paper.primary_source || 'Paper'}
                     </span>
@@ -709,14 +714,25 @@ export default function LiteratureResultsView() {
                       <span>{isAddedToGraph ? 'In Graph' : 'Add to Graph'}</span>
                     </button>
 
-                    {/* Compare */}
+                    {/* Select for Analysis / Compare */}
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
+                      onClick={() => togglePaperSelection(paper)}
+                      disabled={atLimit}
+                      style={{ fontSize: 11, padding: '4px 10px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    >
+                      <span>{isSelected ? 'Selected' : 'Select'}</span>
+                    </button>
+
+                    {/* Paper Details Modal */}
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={() => addComparisonPaper(paper)}
+                      onClick={() => openPaperModal(paper)}
                       style={{ fontSize: 11, padding: '4px 10px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
                     >
-                      <span>{isInCompare ? '✓ In Compare' : 'Compare'}</span>
+                      <span>Details</span>
                     </button>
                   </div>
 
@@ -751,6 +767,8 @@ export default function LiteratureResultsView() {
               </button>
             </div>
           )}
+
+          <SelectionActionBar onFeedback={showToast} />
         </div>
       )}
     </div>

@@ -20,16 +20,32 @@ import {
   Quote,
   ChevronDown,
   ChevronUp,
+  MessageSquare,
+  Bookmark,
+  Plus,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { savePapersToWorkspaceLibrary } from '../../utils/paperActions';
+import { MAX_SELECTED_PAPERS } from '../../utils/researchState';
 
 export default function PaperDetailModal() {
-  const { selectedPaper, closePaperModal, setActiveReaderPaper } = useApp();
+  const {
+    selectedPaper,
+    closePaperModal,
+    setActiveReaderPaper,
+    activeWorkspace,
+    selectedPapers,
+    addSelectedPaper,
+    removeSelectedPaper,
+    isPaperSelected,
+  } = useApp();
   const navigate = useNavigate();
 
   const [artifacts, setArtifacts] = useState(null);
   const [loadingArtifacts, setLoadingArtifacts] = useState(false);
   const [expandedEvidence, setExpandedEvidence] = useState({});
+  const [savingToLibrary, setSavingToLibrary] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState(null); // { ok, message }
 
   const identifier = selectedPaper?.arxiv_id || selectedPaper?.doi || selectedPaper?.title || selectedPaper?.id;
 
@@ -79,10 +95,42 @@ export default function PaperDetailModal() {
     ? rawAuth
     : 'Authors listed in publication';
 
+  useEffect(() => {
+    setSaveFeedback(null);
+  }, [identifier]);
+
   const openInReader = () => {
     setActiveReaderPaper(selectedPaper);
     closePaperModal();
     navigate('/pdf-inspector');
+  };
+
+  const handleAskQuestions = () => {
+    setActiveReaderPaper(selectedPaper);
+    closePaperModal();
+    navigate('/chat');
+  };
+
+  const handleSaveToLibrary = async () => {
+    if (savingToLibrary) return;
+    setSavingToLibrary(true);
+    setSaveFeedback(null);
+    const result = await savePapersToWorkspaceLibrary([selectedPaper], activeWorkspace, {
+      storage: typeof localStorage !== 'undefined' ? localStorage : null,
+    });
+    setSavingToLibrary(false);
+    setSaveFeedback({ ok: result.ok, message: result.message });
+  };
+
+  const alreadySelected = isPaperSelected(selectedPaper);
+  const atSelectionLimit = !alreadySelected && selectedPapers.length >= MAX_SELECTED_PAPERS;
+
+  const handleToggleAnalysis = () => {
+    if (alreadySelected) {
+      removeSelectedPaper(selectedPaper);
+    } else {
+      addSelectedPaper(selectedPaper);
+    }
   };
 
   const scoreComponents = [
@@ -565,28 +613,99 @@ export default function PaperDetailModal() {
           </p>
         </div>
 
+        {/* Save feedback banner */}
+        {saveFeedback && (
+          <div
+            style={{
+              padding: '8px 12px',
+              marginBottom: 12,
+              borderRadius: 'var(--radius-sm, 6px)',
+              fontSize: 12,
+              background: saveFeedback.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(244, 63, 94, 0.12)',
+              border: `1px solid ${saveFeedback.ok ? 'rgba(16, 185, 129, 0.3)' : 'rgba(244, 63, 94, 0.3)'}`,
+              color: saveFeedback.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            {saveFeedback.ok ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
+            <span>{saveFeedback.message}</span>
+          </div>
+        )}
+
         {/* Footer actions */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end', borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
-          {url && (
-            <a
-              href={url}
-              target="_blank"
-              rel="noreferrer"
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
               className="btn btn-secondary btn-sm"
+              onClick={handleAskQuestions}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              <MessageSquare size={13} />
+              <span>Ask Questions</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={handleSaveToLibrary}
+              disabled={savingToLibrary}
+              title={activeWorkspace ? `Save to "${activeWorkspace.title}"` : 'Requires an active workspace'}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              {savingToLibrary ? <Loader2 size={13} className="animate-spin" /> : <Bookmark size={13} />}
+              <span>{savingToLibrary ? 'Saving...' : saveFeedback?.ok ? 'Saved to Library' : 'Save to Library'}</span>
+            </button>
+
+            <button
+              type="button"
+              className={`btn btn-sm ${alreadySelected ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={handleToggleAnalysis}
+              disabled={atSelectionLimit}
+              title={
+                atSelectionLimit
+                  ? `Maximum ${MAX_SELECTED_PAPERS} papers can be selected`
+                  : alreadySelected
+                  ? 'Remove from Analysis selection'
+                  : 'Add to Analysis selection'
+              }
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            >
+              {alreadySelected ? <CheckCircle2 size={13} /> : <Plus size={13} />}
+              <span>
+                {alreadySelected
+                  ? `In Analysis (${selectedPapers.length}/${MAX_SELECTED_PAPERS})`
+                  : atSelectionLimit
+                  ? `Limit Reached (${MAX_SELECTED_PAPERS}/${MAX_SELECTED_PAPERS})`
+                  : 'Add to Analysis'}
+              </span>
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {url && (
+              <a
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-secondary btn-sm"
+                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+              >
+                <ExternalLink size={13} />
+                <span>Source Document</span>
+              </a>
+            )}
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={openInReader}
               style={{ display: 'flex', alignItems: 'center', gap: 6 }}
             >
-              <ExternalLink size={13} />
-              <span>Source Document</span>
-            </a>
-          )}
-          <button
-            className="btn btn-primary btn-sm"
-            onClick={openInReader}
-            style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-          >
-            <FileText size={13} />
-            <span>Open in Paper Reader</span>
-          </button>
+              <FileText size={13} />
+              <span>Open in Paper Reader</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

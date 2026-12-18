@@ -6,6 +6,7 @@ import TopHeader from './components/layout/TopHeader';
 import CommandPaletteModal from './components/modals/CommandPaletteModal';
 import PaperDetailModal from './components/modals/PaperDetailModal';
 import CreateWorkspaceModal from './components/modals/CreateWorkspaceModal';
+import ImportPaperModal from './components/modals/ImportPaperModal';
 
 const OverviewView = lazy(() => import('./views/OverviewView'));
 const LiteratureSearchView = lazy(() => import('./views/LiteratureSearchView'));
@@ -25,7 +26,7 @@ const PaperComparisonView = lazy(() => import('./views/PaperComparisonView'));
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { mobileSidebarOpen, setMobileSidebarOpen } = useApp();
+  const { mobileSidebarOpen, setMobileSidebarOpen, isImportModalOpen, closeImportModal } = useApp();
 
   const isReaderRoute = location.pathname === '/pdf-inspector';
 
@@ -86,6 +87,7 @@ export default function App() {
       <CommandPaletteModal />
       <PaperDetailModal />
       <CreateWorkspaceModal />
+      <ImportPaperModal isOpen={isImportModalOpen} onClose={closeImportModal} />
     </div>
   );
 }
