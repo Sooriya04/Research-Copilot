@@ -25,7 +25,7 @@ test('Primary navigation preserves 5 destinations and required secondary childre
   );
   assert.deepEqual(
     byKey.library.children.map((c) => c.to),
-    ['/workspaces', '/create', '/pdf-inspector']
+    ['/library', '/workspaces', '/create', '/pdf-inspector']
   );
   assert.deepEqual(
     byKey.analysis.children.map((c) => c.to),
@@ -45,7 +45,7 @@ test('Auto-expansion and active highlighting work for nested and legacy routes',
   // Library -> Paper Reader (including /pdf-inspector/:id)
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector/arxiv-123'), ['library']);
   assert.equal(isNavItemActive(byKey.library, '/pdf-inspector/arxiv-123'), true);
-  assert.equal(isChildNavActive(byKey.library.children[2], '/pdf-inspector/arxiv-123'), true);
+  assert.equal(isChildNavActive(byKey.library.children[3], '/pdf-inspector/arxiv-123'), true);
 
   // Research Analysis -> legacy aliases (/matrix, /novelty-studio, /research-gaps, /experiment-studio, /manuscript)
   for (const legacyPath of ['/matrix', '/paper-comparison', '/novelty-studio', '/research-gaps', '/knowledge-graph', '/experiment-studio', '/manuscript']) {
@@ -57,7 +57,7 @@ test('Auto-expansion and active highlighting work for nested and legacy routes',
 });
 
 test('Keyboard shortcuts 1-5 align with the 5 primary destinations', () => {
-  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/workspaces', '/chat', '/novelty']);
+  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/library', '/chat', '/novelty']);
   const appSrc = fs.readFileSync(path.resolve('src/App.jsx'), 'utf8');
   assert.ok(appSrc.includes('PRIMARY_SHORTCUT_ROUTES'));
   assert.ok(appSrc.includes("['1', '2', '3', '4', '5']"));

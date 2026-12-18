@@ -112,3 +112,108 @@ export function createCitationTarget({ paperId, page = 1, excerpt = '', highligh
     highlight_rects: Array.isArray(highlight_rects) ? highlight_rects : [],
   };
 }
+
+export const UPLOADED_PAPERS_STORAGE_KEY = 'rc_uploaded_papers';
+
+/**
+ * Load locally tracked uploaded PDF metadata records.
+ */
+export function getUploadedPapers(storage) {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(UPLOADED_PAPERS_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Record newly uploaded PDF metadata in localStorage (deduplicated, newest first, capped at 50).
+ */
+export function recordUploadedPapers(papers, storage) {
+  if (!storage) return [];
+  const incoming = (Array.isArray(papers) ? papers : [papers]).filter(Boolean);
+  if (incoming.length === 0) return getUploadedPapers(storage);
+
+  const existing = getUploadedPapers(storage);
+  const next = [...existing];
+
+  for (const p of incoming) {
+    const id = getPaperIdentity(p);
+    if (!id) continue;
+    const compact = {
+      id: p.id || id,
+      title: p.title || 'Untitled PDF',
+      authors: Array.isArray(p.authors) ? p.authors.slice(0, 6) : p.authors ? [p.authors] : [],
+      year: p.year || null,
+      abstract: p.abstract ? String(p.abstract).slice(0, 500) : '',
+      total_pages: p.total_pages || null,
+      primary_source: 'Uploaded File',
+      source: 'Uploaded File',
+      uploaded_at: p.uploaded_at || new Date().toISOString(),
+    };
+    const existingIdx = next.findIndex((item) => getPaperIdentity(item) === id);
+    if (existingIdx !== -1) {
+      next.splice(existingIdx, 1);
+    }
+    next.unshift(compact);
+  }
+
+  const capped = next.slice(0, 50);
+  try {
+    storage.setItem(UPLOADED_PAPERS_STORAGE_KEY, JSON.stringify(capped));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return capped;
+}
+
+/**
+ * Derive recent conversations from persisted localStorage chat histories (no fabricated data).
+ */
+export function listRecentConversations(workspaces = [], storage) {
+  if (!storage) return [];
+  const candidates = [
+    { workspaceId: null, title: 'Global Research Chat' },
+    ...(Array.isArray(workspaces) ? workspaces : []).map((ws) => ({
+      workspaceId: ws.id,
+      title: ws.title || 'Untitled Workspace',
+    })),
+  ];
+
+  const conversations = [];
+  for (const cand of candidates) {
+    const key = getChatHistoryKey(cand.workspaceId);
+    try {
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      const msgs = JSON.parse(raw);
+      if (!Array.isArray(msgs) || msgs.length === 0) continue;
+
+      // Only count conversations that have at least one user message or non-initial turn
+      const hasUserTurn = msgs.some((m) => m?.role === 'user');
+      if (!hasUserTurn && msgs.length <= 1) continue;
+
+      const lastMsg = msgs[msgs.length - 1];
+      const lastUserMsg = [...msgs].reverse().find((m) => m?.role === 'user') || lastMsg;
+      conversations.push({
+        key,
+        workspaceId: cand.workspaceId,
+        title: cand.title,
+        messageCount: msgs.length,
+        preview: String(lastUserMsg?.content || '').slice(0, 110),
+        updatedAt: lastMsg?.timestamp || null,
+      });
+    } catch {
+      // Skip malformed chat entry
+    }
+  }
+
+  return conversations.sort((a, b) => {
+    const ta = a.updatedAt ? Date.parse(a.updatedAt) : 0;
+    const tb = b.updatedAt ? Date.parse(b.updatedAt) : 0;
+    return tb - ta;
+  });
+}

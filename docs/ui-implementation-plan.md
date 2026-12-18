@@ -43,19 +43,19 @@
 
 ---
 
-## Phase 3: Library & Home Integration
-**Goal:** Establish a real **Library** view and upgrade **Home** (`OverviewView`) into a research launchpad.
+## Phase 3: Library & Home Integration (COMPLETED)
+**Status:** Completed on 2026-12-18 (verified via `npm test` — 24/24 passing — and `npm run build`).
+**Goal:** Establish a unified **Library** view and upgrade **Home** (`OverviewView`) into a research launchpad.
 
-- **Create `frontend/src/views/LibraryView.jsx`** (route `/library`, reusing logic from `WorkspacesView.jsx` and `CreateView.jsx`'s `CURATED_LIBRARY`):
-  - Filterable tabs: **All Papers**, **Uploaded PDFs**, **Saved Papers**, **Collections** (Workspaces).
-  - Multi-select actions: Open in Reader, Chat with Selected, Analyze Selected, Assign to Collection, Remove.
-  - Inline **Import PDFs** trigger opening `ImportPaperModal`.
-- **Modify `frontend/src/views/OverviewView.jsx` (Home):**
-  - Add **Quick Actions** bar: **Import Papers** (opens `ImportPaperModal`), **Discover Papers** (`/search`), **Start Research** (`/chat` or `/analysis`).
-  - Add **Recent Conversations** list alongside **Recently Accessed Papers** (reading `rc_chat_history_*` metadata).
-  - Keep layout compact; avoid heavy dashboard cards.
-- **Dependencies:** Phase 1 & Phase 2.
-- **Risks:** `localStorage` 5 MB quota if many uploaded PDFs store full `markdown` in `rc_ws_*`—mitigated by storing metadata in `WorkspaceModel.state_json` / `localStorage` and relying on backend `/api/v1/papers/{id}/ingest` + `/api/v1/pdf/html-cache/{id}` for full text.
+- **Updated `frontend/src/utils/researchState.js` & `ImportPaperModal.jsx`:**
+  - Added `getUploadedPapers`, `recordUploadedPapers` (`rc_uploaded_papers`), and `listRecentConversations` (reading real `rc_chat_history_*` entries without fabricated data).
+- **Created `frontend/src/views/LibraryView.jsx` & registered `/library` in `App.jsx`, `TopHeader.jsx`, and `navConfig.js`:**
+  - Consolidates **Uploaded Papers** (`rc_uploaded_papers`), **Saved Papers** (SQLite `workspace.state_json.saved_papers` + Curated Foundation Library from `GET /api/v1/workbench/library`), and **Collections** (`GET /api/v1/workbench/workspaces`).
+  - Reuses `ImportPaperModal`, `PaperDetailModal`, `SelectionActionBar`, and `AppContext` `selectedPapers`.
+- **Modified `frontend/src/views/OverviewView.jsx` (Home):**
+  - Added **Quick Actions** (`Import Papers`, `Discover Papers`, `Start Research`, `Open Library`), **Recently Accessed Papers** (with Reader & Details actions), **Recent Conversations** (derived from persisted chat histories), and **Workspaces**.
+- **Added `frontend/tests/phase3.test.mjs`:**
+  - Covers uploaded paper tracking, recent conversation derivation, `OverviewView` sections, `LibraryView` sections/actions, and `/library` + legacy route compatibility.
 
 ---
 

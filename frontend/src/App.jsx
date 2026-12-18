@@ -20,6 +20,7 @@ const CreateView = lazy(() => import('./views/CreateView'));
 const BenchmarksView = lazy(() => import('./views/BenchmarksView'));
 const ManuscriptView = lazy(() => import('./views/ManuscriptView'));
 const WorkspacesView = lazy(() => import('./views/WorkspacesView'));
+const LibraryView = lazy(() => import('./views/LibraryView'));
 const SettingsView = lazy(() => import('./views/SettingsView'));
 const NoveltyStudioView = lazy(() => import('./views/NoveltyStudioView'));
 const PaperComparisonView = lazy(() => import('./views/PaperComparisonView'));
@@ -63,6 +64,7 @@ export default function App() {
               <Route path="/" element={<OverviewView />} />
               <Route path="/overview" element={<OverviewView />} />
               <Route path="/workspaces" element={<WorkspacesView />} />
+              <Route path="/library" element={<LibraryView />} />
               <Route path="/create" element={<CreateView />} />
               <Route path="/chat" element={<ChatView />} />
               <Route path="/search" element={<LiteratureSearchView />} />

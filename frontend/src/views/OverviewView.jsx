@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -8,10 +8,14 @@ import {
   Columns3,
   FileText,
   ArrowRight,
-  Clock,
   Plus,
+  Upload,
+  MessageSquare,
+  Library,
+  Info,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { getUploadedPapers, listRecentConversations, getPaperIdentity } from '../utils/researchState';
 
 export default function OverviewView() {
   const navigate = useNavigate();
@@ -19,7 +23,10 @@ export default function OverviewView() {
     workspaces,
     activeWorkspace,
     switchWorkspace,
+    deactivateWorkspace,
     openWorkspaceModal,
+    openImportModal,
+    openPaperModal,
     performSearch,
     searchResults,
     activeReaderPaper,
@@ -64,18 +71,32 @@ export default function OverviewView() {
     navigate('/search-results');
   };
 
-  // Recent accessed papers from current session / context
-  const recentPapers = [];
-  if (activeReaderPaper && activeReaderPaper.title) {
-    recentPapers.push(activeReaderPaper);
-  }
-  if (searchResults && searchResults.length > 0) {
-    searchResults.slice(0, 4).forEach((p) => {
-      if (!recentPapers.some((rp) => (rp.id || rp.title) === (p.id || p.title))) {
-        recentPapers.push(p);
-      }
-    });
-  }
+  // Recent accessed/imported papers derived from real session/storage state
+  const recentPapers = useMemo(() => {
+    const list = [];
+    const seen = new Set();
+    const pushUnique = (p) => {
+      if (!p || !p.title) return;
+      const id = getPaperIdentity(p);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      list.push(p);
+    };
+
+    if (activeReaderPaper) pushUnique(activeReaderPaper);
+    const uploaded = getUploadedPapers(typeof localStorage !== 'undefined' ? localStorage : null);
+    uploaded.slice(0, 4).forEach(pushUnique);
+    if (Array.isArray(searchResults)) {
+      searchResults.slice(0, 4).forEach(pushUnique);
+    }
+    return list;
+  }, [activeReaderPaper, searchResults]);
+
+  // Recent conversations derived from persisted localStorage chat histories
+  const recentConversations = useMemo(
+    () => listRecentConversations(workspaces, typeof localStorage !== 'undefined' ? localStorage : null),
+    [workspaces]
+  );
 
   return (
     <div className="view-container" style={{ padding: '28px 32px', maxWidth: 1280, margin: '0 auto' }}>
@@ -127,6 +148,46 @@ export default function OverviewView() {
             </button>
           </div>
         </form>
+
+        {/* Primary Quick Actions */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 14 }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={openImportModal}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, padding: '7px 14px' }}
+          >
+            <Upload size={14} />
+            <span>Import Papers</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => navigate('/search')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, padding: '7px 14px' }}
+          >
+            <Search size={14} />
+            <span>Discover Papers</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => navigate('/chat')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, padding: '7px 14px' }}
+          >
+            <MessageSquare size={14} />
+            <span>Start Research</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => navigate('/library')}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, padding: '7px 14px' }}
+          >
+            <Library size={14} />
+            <span>Open Library</span>
+          </button>
+        </div>
       </section>
 
       {/* ── SECTION B: RESEARCH STATISTICS ── */}
@@ -223,9 +284,114 @@ export default function OverviewView() {
                 {recentPapers.slice(0, 4).map((paper, idx) => (
                   <div
                     key={paper.id || idx}
+                    style={{
+                      padding: '10px 12px',
+                      background: 'var(--bg-subtle)',
+                      borderRadius: 'var(--radius-xs, 4px)',
+                      border: '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <span
+                        onClick={() => {
+                          setActiveReaderPaper(paper);
+                          navigate(`/pdf-inspector?paper=${encodeURIComponent(paper.canonical_id || paper.id || paper.title)}`);
+                        }}
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: 600,
+                          color: 'var(--text-primary)',
+                          lineHeight: 1.35,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                          flex: 1,
+                          cursor: 'pointer',
+                        }}
+                        title="Open in Paper Reader"
+                      >
+                        {paper.title || 'Untitled Paper'}
+                      </span>
+                      <span className="badge badge-neutral" style={{ fontSize: 9.5 }}>
+                        {paper.primary_source || 'Paper'} {paper.year ? `· ${paper.year}` : ''}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {(paper.authors || []).map((a) => (typeof a === 'string' ? a : a.name)).slice(0, 2).join(', ') || 'Academic Authors'}
+                        {activeReaderPaper?.title === paper.title && (
+                          <span style={{ color: 'var(--accent-blue, #2563eb)', marginLeft: 6, fontWeight: 600 }}>
+                            (Active)
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => openPaperModal(paper)}
+                          style={{ fontSize: 10.5, padding: '2px 8px', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                        >
+                          <Info size={11} />
+                          <span>Details</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setActiveReaderPaper(paper);
+                            navigate(`/pdf-inspector?paper=${encodeURIComponent(paper.canonical_id || paper.id || paper.title)}`);
+                          }}
+                          style={{ fontSize: 10.5, padding: '2px 8px', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                        >
+                          <FileText size={11} />
+                          <span>Reader</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
+                No papers accessed yet. Import a PDF or search literature to view it here.
+              </div>
+            )}
+          </div>
+
+          {/* Column 2: Recent Conversations */}
+          <div
+            style={{
+              background: 'var(--bg-card)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-sm, 6px)',
+              padding: '16px 18px',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-primary)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                Recent Conversations
+              </span>
+              <MessageSquare size={14} style={{ color: 'var(--text-muted)' }} />
+            </div>
+
+            {recentConversations.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {recentConversations.slice(0, 4).map((conv) => (
+                  <div
+                    key={conv.key}
                     onClick={() => {
-                      setActiveReaderPaper(paper);
-                      navigate(`/pdf-inspector?paper=${encodeURIComponent(paper.canonical_id || paper.id || paper.title)}`);
+                      if (conv.workspaceId) {
+                        switchWorkspace(conv.workspaceId);
+                      } else {
+                        deactivateWorkspace();
+                      }
+                      navigate('/chat');
                     }}
                     style={{
                       padding: '10px 12px',
@@ -236,47 +402,30 @@ export default function OverviewView() {
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 4,
-                      transition: 'border-color 0.15s ease',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                      <span
-                        style={{
-                          fontSize: 12.5,
-                          fontWeight: 600,
-                          color: 'var(--text-primary)',
-                          lineHeight: 1.35,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          flex: 1,
-                        }}
-                      >
-                        {paper.title || 'Untitled Paper'}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {conv.title}
                       </span>
                       <span className="badge badge-neutral" style={{ fontSize: 9.5 }}>
-                        {paper.primary_source || 'Paper'} {paper.year ? `· ${paper.year}` : ''}
+                        {conv.messageCount} msgs
                       </span>
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      {(paper.authors || []).map((a) => (typeof a === 'string' ? a : a.name)).slice(0, 2).join(', ') || 'Academic Authors'}
-                      {activeReaderPaper?.title === paper.title && (
-                        <span style={{ color: 'var(--accent-primary, #2563eb)', marginLeft: 6, fontWeight: 600 }}>
-                          (Active in Reader)
-                        </span>
-                      )}
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {conv.preview || 'Saved research conversation'}
                     </div>
                   </div>
                 ))}
               </div>
             ) : (
               <div style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12 }}>
-                No papers accessed yet. Search literature or load a paper to view it here.
+                No persisted conversations yet. Start a thread in Research Chat.
               </div>
             )}
           </div>
 
-          {/* Column 2: Recently Modified Workspaces */}
+          {/* Column 3: Research Workspaces */}
           <div
             style={{
               background: 'var(--bg-card)',

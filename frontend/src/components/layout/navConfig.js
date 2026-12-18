@@ -34,15 +34,21 @@ export const PRIMARY_NAV_ITEMS = [
   },
   {
     key: 'library',
-    to: '/workspaces',
+    to: '/library',
     label: 'Library',
-    matchPaths: ['/workspaces', '/create', '/library', '/pdf-inspector'],
+    matchPaths: ['/library', '/workspaces', '/create', '/pdf-inspector'],
     children: [
+      {
+        key: 'library-home',
+        to: '/library',
+        label: 'Unified Library',
+        matchPaths: ['/library'],
+      },
       {
         key: 'workspaces',
         to: '/workspaces',
         label: 'Collections / Workspaces',
-        matchPaths: ['/workspaces', '/library'],
+        matchPaths: ['/workspaces'],
       },
       {
         key: 'create',

@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatFileSize, uploadSinglePdf, uploadMultiplePdfs } from '../../utils/paperActions';
+import { recordUploadedPapers } from '../../utils/researchState';
 
 export default function ImportPaperModal({ isOpen, onClose, onImported }) {
   const navigate = useNavigate();
@@ -95,6 +96,7 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
 
     setUploading(false);
     if (uploadedPapers.length > 0) {
+      recordUploadedPapers(uploadedPapers, typeof localStorage !== 'undefined' ? localStorage : null);
       setImportedPapers((prev) => [...prev, ...uploadedPapers]);
       setActiveReaderPaper(uploadedPapers[uploadedPapers.length - 1]);
       if (typeof onImported === 'function') {
@@ -120,6 +122,7 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
     );
     setUploading(false);
     if (res.ok && res.paper) {
+      recordUploadedPapers([res.paper], typeof localStorage !== 'undefined' ? localStorage : null);
       setImportedPapers((prev) => [...prev, res.paper]);
       setActiveReaderPaper(res.paper);
       if (typeof onImported === 'function') {

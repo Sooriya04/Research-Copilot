@@ -16,6 +16,7 @@ const VIEW_TITLES = {
   '/': 'Overview',
   '/overview': 'Overview',
   '/workspaces': 'Research Workspaces',
+  '/library': 'Library',
   '/search': 'Literature Search',
   '/search-results': 'Discovered Papers',
   '/create': 'Import Papers',
