@@ -1,12 +1,16 @@
 import json
+import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 from src.core.config import settings
 from src.core.database import get_db
 from src.core.logger import logger
+from src.core.models import ChatMessageModel, ChatThreadModel, WorkspaceModel, utcnow
 from src.providers.base import ChatMessage
 from src.providers.factory import get_llm_provider
 from src.rag.service import PaperRAGService
@@ -204,4 +208,414 @@ async def chat_stream_endpoint(
         }
 
     return EventSourceResponse(event_generator())
+
+
+# ── Persistent Chat Threads & Messages API ───────────────────────────────────
+
+MAX_THREAD_TITLE_LEN = 255
+
+
+def _normalize_optional_str(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _thread_to_out(thread: ChatThreadModel) -> "ChatThreadOut":
+    return ChatThreadOut(
+        id=thread.id,
+        client_id=thread.client_id,
+        workspace_id=thread.workspace_id,
+        title=thread.title,
+        paper_id=thread.paper_id,
+        created_at=thread.created_at.isoformat() if thread.created_at else "",
+        updated_at=thread.updated_at.isoformat() if thread.updated_at else "",
+    )
+
+
+def _message_to_out(msg: ChatMessageModel) -> "ChatMessageOut":
+    return ChatMessageOut(
+        id=msg.id,
+        thread_id=msg.thread_id,
+        role=msg.role,
+        content=msg.content or "",
+        paper_referenced=msg.paper_referenced,
+        citations=list(msg.citations_json or []),
+        web_sources=list(msg.web_sources_json or []),
+        mode=msg.mode,
+        created_at=msg.created_at.isoformat() if msg.created_at else "",
+    )
+
+
+async def _ensure_workspaces_exist(db: AsyncSession, workspace_ids: List[Optional[str]]) -> None:
+    unique_ids = sorted({wid for wid in workspace_ids if wid})
+    if not unique_ids:
+        return
+    result = await db.execute(select(WorkspaceModel.id).where(WorkspaceModel.id.in_(unique_ids)))
+    found = set(result.scalars().all())
+    missing = [wid for wid in unique_ids if wid not in found]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{missing[0]}' not found.",
+        )
+
+
+class ChatThreadOut(BaseModel):
+    id: str
+    client_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    title: str
+    paper_id: Optional[str] = None
+    created_at: str
+    updated_at: str
+
+
+class ChatThreadListOut(BaseModel):
+    threads: List[ChatThreadOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class ChatThreadCreate(BaseModel):
+    title: Optional[str] = "New Chat"
+    workspace_id: Optional[str] = None
+    paper_id: Optional[str] = None
+    client_id: Optional[str] = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: Optional[str]) -> str:
+        if v is None:
+            return "New Chat"
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Thread title cannot be empty.")
+        if len(cleaned) > MAX_THREAD_TITLE_LEN:
+            raise ValueError(f"Thread title cannot exceed {MAX_THREAD_TITLE_LEN} characters.")
+        return cleaned
+
+
+class ChatThreadUpdate(BaseModel):
+    title: str
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Thread title cannot be empty.")
+        if len(cleaned) > MAX_THREAD_TITLE_LEN:
+            raise ValueError(f"Thread title cannot exceed {MAX_THREAD_TITLE_LEN} characters.")
+        return cleaned
+
+
+class ChatMessageOut(BaseModel):
+    id: int
+    thread_id: str
+    role: str
+    content: str
+    paper_referenced: Optional[str] = None
+    citations: List[Dict[str, Any]] = Field(default_factory=list)
+    web_sources: List[Dict[str, Any]] = Field(default_factory=list)
+    mode: Optional[str] = None
+    created_at: str
+
+
+class ChatMessagesPageOut(BaseModel):
+    thread_id: str
+    messages: List[ChatMessageOut]
+    has_more: bool
+    next_before_id: Optional[int] = None
+    limit: int
+
+
+class LegacyChatMessageIn(BaseModel):
+    role: str
+    content: str = ""
+    paper_referenced: Optional[str] = None
+    citations: Optional[List[Dict[str, Any]]] = None
+    web_sources: Optional[List[Dict[str, Any]]] = None
+    mode: Optional[str] = None
+    timestamp: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Message role cannot be empty.")
+        return cleaned
+
+
+class LegacyChatThreadIn(BaseModel):
+    id: Optional[str] = None
+    client_id: Optional[str] = None
+    workspace_id: Optional[str] = None
+    title: Optional[str] = "New conversation"
+    paper_id: Optional[str] = None
+    messages: List[LegacyChatMessageIn] = Field(default_factory=list)
+    createdAt: Optional[datetime] = None
+    updatedAt: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+    def resolved_client_id(self) -> Optional[str]:
+        return _normalize_optional_str(self.client_id) or _normalize_optional_str(self.id)
+
+    def resolved_title(self) -> str:
+        cleaned = (self.title or "").strip()
+        if not cleaned:
+            return "New conversation"
+        return cleaned[:MAX_THREAD_TITLE_LEN]
+
+
+class ChatThreadsImportRequest(BaseModel):
+    workspace_id: Optional[str] = None
+    threads: List[LegacyChatThreadIn]
+
+
+class ChatThreadsImportOut(BaseModel):
+    imported_count: int
+    skipped_count: int
+    imported: List[ChatThreadOut]
+    skipped_client_ids: List[str]
+
+
+@router.get("/threads", response_model=ChatThreadListOut)
+async def list_chat_threads(
+    workspace_id: Optional[str] = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    db: AsyncSession = Depends(get_db),
+):
+    """List chat threads for a workspace (or global threads when workspace_id is omitted), sorted newest first."""
+    ws_id = _normalize_optional_str(workspace_id)
+    condition = (
+        ChatThreadModel.workspace_id.is_(None)
+        if ws_id is None
+        else ChatThreadModel.workspace_id == ws_id
+    )
+
+    total = (
+        await db.execute(select(func.count(ChatThreadModel.id)).where(condition))
+    ).scalar() or 0
+
+    rows = (
+        await db.execute(
+            select(ChatThreadModel)
+            .where(condition)
+            .order_by(ChatThreadModel.updated_at.desc(), ChatThreadModel.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    return ChatThreadListOut(
+        threads=[_thread_to_out(t) for t in rows],
+        total=int(total),
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/threads", response_model=ChatThreadOut, status_code=status.HTTP_201_CREATED)
+async def create_chat_thread(
+    req: ChatThreadCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    """Create a new persistent chat thread."""
+    ws_id = _normalize_optional_str(req.workspace_id)
+    client_id = _normalize_optional_str(req.client_id)
+    paper_id = _normalize_optional_str(req.paper_id)
+
+    await _ensure_workspaces_exist(db, [ws_id])
+
+    if client_id is not None:
+        existing = (
+            await db.execute(
+                select(ChatThreadModel.id).where(ChatThreadModel.client_id == client_id)
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Chat thread with client_id '{client_id}' already exists.",
+            )
+
+    now = utcnow()
+    thread = ChatThreadModel(
+        id=str(uuid.uuid4()),
+        client_id=client_id,
+        workspace_id=ws_id,
+        title=req.title,
+        paper_id=paper_id,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(thread)
+    await db.commit()
+    await db.refresh(thread)
+    return _thread_to_out(thread)
+
+
+@router.post("/threads/import", response_model=ChatThreadsImportOut)
+async def import_chat_threads(
+    req: ChatThreadsImportRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Bulk-import legacy localStorage chat threads using client_id, skipping already-imported threads."""
+    default_ws_id = _normalize_optional_str(req.workspace_id)
+
+    resolved_items: List[tuple[str, Optional[str], LegacyChatThreadIn]] = []
+    for idx, item in enumerate(req.threads):
+        cid = item.resolved_client_id()
+        if not cid:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Thread at index {idx} is missing required 'id' or 'client_id'.",
+            )
+        ws_id = _normalize_optional_str(item.workspace_id) or default_ws_id
+        resolved_items.append((cid, ws_id, item))
+
+    await _ensure_workspaces_exist(db, [ws_id for _, ws_id, _ in resolved_items])
+
+    candidate_cids = [cid for cid, _, _ in resolved_items]
+    existing_cids: set[str] = set()
+    if candidate_cids:
+        existing_rows = (
+            await db.execute(
+                select(ChatThreadModel.client_id).where(ChatThreadModel.client_id.in_(candidate_cids))
+            )
+        ).scalars().all()
+        existing_cids = {c for c in existing_rows if c is not None}
+
+    imported_threads: List[ChatThreadModel] = []
+    skipped_client_ids: List[str] = []
+    seen_cids = set(existing_cids)
+
+    for cid, ws_id, item in resolved_items:
+        if cid in seen_cids:
+            skipped_client_ids.append(cid)
+            continue
+        seen_cids.add(cid)
+
+        now = utcnow()
+        created_at = item.created_at or item.createdAt or now
+        updated_at = item.updated_at or item.updatedAt or created_at
+
+        thread = ChatThreadModel(
+            id=str(uuid.uuid4()),
+            client_id=cid,
+            workspace_id=ws_id,
+            title=item.resolved_title(),
+            paper_id=_normalize_optional_str(item.paper_id),
+            created_at=created_at,
+            updated_at=updated_at,
+        )
+        for msg_in in item.messages:
+            msg_created = msg_in.created_at or msg_in.timestamp or created_at
+            thread.messages.append(
+                ChatMessageModel(
+                    role=msg_in.role,
+                    content=msg_in.content,
+                    paper_referenced=_normalize_optional_str(msg_in.paper_referenced),
+                    citations_json=list(msg_in.citations or []),
+                    web_sources_json=list(msg_in.web_sources or []),
+                    mode=_normalize_optional_str(msg_in.mode),
+                    created_at=msg_created,
+                )
+            )
+        db.add(thread)
+        imported_threads.append(thread)
+
+    await db.commit()
+    for thread in imported_threads:
+        await db.refresh(thread)
+
+    return ChatThreadsImportOut(
+        imported_count=len(imported_threads),
+        skipped_count=len(skipped_client_ids),
+        imported=[_thread_to_out(t) for t in imported_threads],
+        skipped_client_ids=skipped_client_ids,
+    )
+
+
+@router.patch("/threads/{thread_id}", response_model=ChatThreadOut)
+async def rename_chat_thread(
+    thread_id: str,
+    req: ChatThreadUpdate,
+    db: AsyncSession = Depends(get_db),
+):
+    """Rename an existing chat thread."""
+    thread = await db.get(ChatThreadModel, thread_id)
+    if not thread:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Chat thread '{thread_id}' not found.",
+        )
+    thread.title = req.title
+    thread.updated_at = utcnow()
+    await db.commit()
+    await db.refresh(thread)
+    return _thread_to_out(thread)
+
+
+@router.delete("/threads/{thread_id}")
+async def delete_chat_thread(
+    thread_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a chat thread and cascade-delete its messages."""
+    thread = await db.get(ChatThreadModel, thread_id)
+    if not thread:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Chat thread '{thread_id}' not found.",
+        )
+    await db.delete(thread)
+    await db.commit()
+    return {"status": "deleted", "id": thread_id}
+
+
+@router.get("/threads/{thread_id}/messages", response_model=ChatMessagesPageOut)
+async def list_chat_thread_messages(
+    thread_id: str,
+    limit: int = Query(default=50, ge=1, le=200),
+    before_id: Optional[int] = Query(default=None, ge=1),
+    db: AsyncSession = Depends(get_db),
+):
+    """List messages for a chat thread using cursor pagination, returned oldest-to-newest within each page."""
+    thread = await db.get(ChatThreadModel, thread_id)
+    if not thread:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Chat thread '{thread_id}' not found.",
+        )
+
+    stmt = select(ChatMessageModel).where(ChatMessageModel.thread_id == thread_id)
+    if before_id is not None:
+        stmt = stmt.where(ChatMessageModel.id < before_id)
+
+    rows = (
+        await db.execute(
+            stmt.order_by(ChatMessageModel.id.desc()).limit(limit + 1)
+        )
+    ).scalars().all()
+
+    has_more = len(rows) > limit
+    page_desc = rows[:limit]
+    page_asc = list(reversed(page_desc))
+    next_before_id = page_asc[0].id if has_more and page_asc else None
+
+    return ChatMessagesPageOut(
+        thread_id=thread_id,
+        messages=[_message_to_out(m) for m in page_asc],
+        has_more=has_more,
+        next_before_id=next_before_id,
+        limit=limit,
+    )
 
