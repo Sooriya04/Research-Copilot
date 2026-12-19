@@ -21,6 +21,7 @@ from src.api.routes_novelty import router as novelty_router
 from src.api.routes_paper_rag import router as paper_rag_router
 from src.api.routes_evidence import router as evidence_router
 from src.api.routes_benchmarks import router as benchmarks_router
+from src.api.routes_library import router as library_router
 from src.core.config import settings
 
 from src.core.database import init_db
@@ -107,6 +108,7 @@ def create_app() -> FastAPI:
     app.include_router(paper_rag_router)
     app.include_router(evidence_router)
     app.include_router(benchmarks_router)
+    app.include_router(library_router)
 
     # Static Assets & React SPA Frontend Serving
 
