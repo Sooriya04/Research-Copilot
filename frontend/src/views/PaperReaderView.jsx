@@ -82,6 +82,9 @@ function resolvePaperPdf(paper) {
       return buildProxyPdfUrl(u);
     }
   }
+  if (paper.origin === 'uploaded' && (paper.library_paper_id || paper.id)) {
+    return `/api/v1/library/papers/${encodeURIComponent(paper.library_paper_id || paper.id)}/file`;
+  }
   if (paper.arxiv_id) {
     const aid = extractArxivId(paper.arxiv_id);
     if (aid) return buildProxyPdfUrl(`https://arxiv.org/pdf/${aid}.pdf`);
@@ -412,6 +415,47 @@ export default function PaperReaderView() {
         setResolvingPdf(false);
       }
       return;
+    }
+
+    const urlPaperId =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('paper')
+        : null;
+
+    if (urlPaperId) {
+      let cancelled = false;
+      fetch(`/api/v1/library/papers?limit=200`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (cancelled || !Array.isArray(data?.papers)) return;
+          const match = data.papers.find(
+            (p) => p.id === urlPaperId || p.arxiv_id === urlPaperId || p.doi === urlPaperId
+          );
+          if (match) {
+            const pdfLink = resolvePaperPdf(match);
+            setCurrentDoc({ ...match, pdfUrl: pdfLink });
+            setInputVal(match.arxiv_id || match.title || match.id);
+            setResolvingPdf(false);
+            try {
+              localStorage.setItem('rc_active_library_paper', JSON.stringify(match));
+            } catch {}
+            return;
+          }
+          if (urlPaperId.startsWith('upload-')) {
+            const fallbackDoc = {
+              id: urlPaperId,
+              title: 'Uploaded Paper',
+              origin: 'uploaded',
+              pdf_url: `/api/v1/library/papers/${encodeURIComponent(urlPaperId)}/file`,
+            };
+            setCurrentDoc({ ...fallbackDoc, pdfUrl: fallbackDoc.pdf_url });
+            setResolvingPdf(false);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
     }
 
     try {

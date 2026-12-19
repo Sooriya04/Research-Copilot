@@ -565,3 +565,147 @@ export async function migrateLegacyChatThreadsOnce({ storage, fetchFn = fetch } 
     skipped_count: Number(result?.skipped_count || 0),
   };
 }
+
+// ── Server-backed Library API & One-Time Uploaded Papers Migration ───────────
+
+export const LIBRARY_UPLOADED_MIGRATED_FLAG_KEY = 'rc_library_uploaded_migrated_v1';
+
+export async function fetchLibraryPapers(
+  { origin = null, saved = null, workspaceId = null, q = null, limit = 100, offset = 0, fetchFn = fetch, signal } = {}
+) {
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  params.set('offset', String(offset));
+  if (origin) params.set('origin', origin);
+  if (saved !== null && saved !== undefined) params.set('saved', String(Boolean(saved)));
+  if (workspaceId) params.set('workspace_id', workspaceId);
+  if (q && String(q).trim()) params.set('q', String(q).trim());
+
+  const res = await fetchFn(`/api/v1/library/papers?${params.toString()}`, { signal });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to load library papers (${res.status})`));
+  }
+  const data = await res.json();
+  return {
+    papers: Array.isArray(data?.papers) ? data.papers : [],
+    total: Number(data?.total || 0),
+    limit: Number(data?.limit || limit),
+    offset: Number(data?.offset || offset),
+  };
+}
+
+export async function upsertLibraryPaper(paper, { workspaceId = null, isSaved = null, origin = null, fetchFn = fetch } = {}) {
+  const payload = {
+    id: paper?.library_paper_id || paper?.id || paper?.canonical_id || undefined,
+    title: paper?.title || 'Untitled Paper',
+    authors: Array.isArray(paper?.authors) ? paper.authors.map((a) => (typeof a === 'string' ? a : a?.name || '')).filter(Boolean) : [],
+    year: paper?.year || undefined,
+    doi: paper?.doi || undefined,
+    arxiv_id: paper?.arxiv_id || undefined,
+    abstract: paper?.abstract || undefined,
+    url: paper?.url || undefined,
+    pdf_url: paper?.pdf_url || undefined,
+    origin: origin || paper?.origin || undefined,
+    total_pages: paper?.total_pages || paper?.page_count || undefined,
+  };
+  if (isSaved !== null && isSaved !== undefined) {
+    payload.is_saved = Boolean(isSaved);
+  }
+  if (workspaceId) {
+    payload.workspace_id = workspaceId;
+  }
+
+  const res = await fetchFn('/api/v1/library/papers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to save library paper (${res.status})`));
+  }
+  return res.json();
+}
+
+export async function patchLibraryPaper(paperId, updates, { fetchFn = fetch } = {}) {
+  const res = await fetchFn(`/api/v1/library/papers/${encodeURIComponent(paperId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates || {}),
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to update library paper (${res.status})`));
+  }
+  return res.json();
+}
+
+export async function deleteLibraryPaper(paperId, { fetchFn = fetch } = {}) {
+  const res = await fetchFn(`/api/v1/library/papers/${encodeURIComponent(paperId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to delete library paper (${res.status})`));
+  }
+  return res.json();
+}
+
+export async function linkPaperToWorkspace(paperId, workspaceId, { fetchFn = fetch } = {}) {
+  const res = await fetchFn(
+    `/api/v1/library/papers/${encodeURIComponent(paperId)}/workspaces/${encodeURIComponent(workspaceId)}`,
+    { method: 'PUT' }
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to add paper to workspace (${res.status})`));
+  }
+  return res.json();
+}
+
+export async function unlinkPaperFromWorkspace(paperId, workspaceId, { fetchFn = fetch } = {}) {
+  const res = await fetchFn(
+    `/api/v1/library/papers/${encodeURIComponent(paperId)}/workspaces/${encodeURIComponent(workspaceId)}`,
+    { method: 'DELETE' }
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to remove paper from workspace (${res.status})`));
+  }
+  return res.json();
+}
+
+/**
+ * One-time migration of legacy `rc_uploaded_papers` metadata from localStorage to POST /api/v1/library/papers.
+ * Sets `rc_library_uploaded_migrated_v1` ONLY after all legacy items import successfully.
+ * Keeps `rc_uploaded_papers` intact in localStorage as backup.
+ */
+export async function migrateUploadedPapersOnce({ storage, fetchFn = fetch } = {}) {
+  if (!storage) return { migrated: false, reason: 'no_storage' };
+  if (storage.getItem(LIBRARY_UPLOADED_MIGRATED_FLAG_KEY) === 'true') {
+    return { migrated: false, reason: 'already_migrated' };
+  }
+
+  const legacy = getUploadedPapers(storage);
+  if (legacy.length === 0) {
+    storage.setItem(LIBRARY_UPLOADED_MIGRATED_FLAG_KEY, 'true');
+    return { migrated: false, reason: 'empty', imported_count: 0 };
+  }
+
+  let importedCount = 0;
+  for (const item of legacy) {
+    if (!item || typeof item !== 'object') continue;
+    await upsertLibraryPaper(
+      {
+        id: item.library_paper_id || item.id,
+        title: item.title || 'Untitled Uploaded Paper',
+        authors: Array.isArray(item.authors) ? item.authors : [],
+        year: item.year || null,
+        doi: item.doi || null,
+        arxiv_id: item.arxiv_id || null,
+        abstract: item.abstract || '',
+        total_pages: item.total_pages || 1,
+      },
+      { origin: 'uploaded', fetchFn }
+    );
+    importedCount += 1;
+  }
+
+  storage.setItem(LIBRARY_UPLOADED_MIGRATED_FLAG_KEY, 'true');
+  return { migrated: true, imported_count: importedCount };
+}

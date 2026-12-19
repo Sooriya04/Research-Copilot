@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Library,
@@ -13,13 +13,19 @@ import {
   ExternalLink,
   CheckCircle2,
   AlertCircle,
+  Loader2,
+  RotateCw,
+  Trash2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import SelectionActionBar from '../components/common/SelectionActionBar';
 import {
   MAX_SELECTED_PAPERS,
   getPaperIdentity,
-  getUploadedPapers,
+  fetchLibraryPapers,
+  patchLibraryPaper,
+  deleteLibraryPaper,
+  migrateUploadedPapersOnce,
 } from '../utils/researchState';
 
 const LIBRARY_TABS = [
@@ -47,22 +53,44 @@ export default function LibraryView() {
   const [activeTab, setActiveTab] = useState('saved'); // 'uploaded' | 'saved' | 'collections'
   const [searchTerm, setSearchTerm] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
-  const [uploadedPapers, setUploadedPapers] = useState(() =>
-    getUploadedPapers(typeof localStorage !== 'undefined' ? localStorage : null)
-  );
+  const [selectedCollectionId, setSelectedCollectionId] = useState(null);
+  const [libraryPapers, setLibraryPapers] = useState([]);
+  const [libraryLoading, setLibraryLoading] = useState(true);
+  const [libraryError, setLibraryError] = useState(null);
   const [curatedPapers, setCuratedPapers] = useState([]);
   const [curatedLoading, setCuratedLoading] = useState(false);
   const [curatedError, setCuratedError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const migratedUploadedRef = useRef(false);
 
-  // Refresh uploaded papers list whenever import modal closes
+  const loadLibrary = useCallback(async () => {
+    setLibraryLoading(true);
+    setLibraryError(null);
+    try {
+      if (!migratedUploadedRef.current) {
+        migratedUploadedRef.current = true;
+        try {
+          const storage = typeof localStorage !== 'undefined' ? localStorage : null;
+          await migrateUploadedPapersOnce({ storage });
+        } catch (migErr) {
+          setLibraryError(migErr?.message || 'Failed to migrate legacy uploaded papers.');
+        }
+      }
+      const data = await fetchLibraryPapers({ limit: 200 });
+      setLibraryPapers(data.papers);
+    } catch (err) {
+      setLibraryError(err?.message || 'Unable to load library papers.');
+    } finally {
+      setLibraryLoading(false);
+    }
+  }, []);
+
+  // Load library papers on mount and whenever import modal closes
   useEffect(() => {
     if (!isImportModalOpen) {
-      setUploadedPapers(
-        getUploadedPapers(typeof localStorage !== 'undefined' ? localStorage : null)
-      );
+      loadLibrary();
     }
-  }, [isImportModalOpen]);
+  }, [isImportModalOpen, loadLibrary]);
 
   // Fetch curated foundation library from GET /api/v1/workbench/library
   useEffect(() => {
@@ -92,32 +120,38 @@ export default function LibraryView() {
     };
   }, []);
 
-  // Aggregate SQLite-persisted saved_papers from workspaces
-  const workspaceSavedPapers = useMemo(() => {
-    const list = [];
-    const seen = new Set();
+  const uploadedPapers = useMemo(
+    () => (libraryPapers || []).filter((p) => p.origin === 'uploaded'),
+    [libraryPapers]
+  );
+
+  const workspaceMap = useMemo(() => {
+    const map = new Map();
     for (const ws of workspaces || []) {
-      const saved = Array.isArray(ws?.state_json?.saved_papers)
-        ? ws.state_json.saved_papers
-        : [];
-      for (const p of saved) {
-        const id = getPaperIdentity(p);
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        list.push({
-          ...p,
-          _collectionTitle: ws.title,
-          _collectionId: ws.id,
-        });
-      }
+      map.set(ws.id, ws.title);
     }
-    return list;
+    return map;
   }, [workspaces]);
+
+  const savedLibraryPapers = useMemo(
+    () =>
+      (libraryPapers || [])
+        .filter((p) => Boolean(p.is_saved))
+        .map((p) => {
+          const firstWsId = Array.isArray(p.workspace_ids) ? p.workspace_ids[0] : null;
+          return {
+            ...p,
+            _collectionId: firstWsId || null,
+            _collectionTitle: firstWsId ? workspaceMap.get(firstWsId) || null : null,
+          };
+        }),
+    [libraryPapers, workspaceMap]
+  );
 
   const filterPaperList = (papers) => {
     const q = searchTerm.trim().toLowerCase();
     return (papers || []).filter((p) => {
-      const src = String(p.primary_source || p.source || '').toLowerCase();
+      const src = String(p.primary_source || p.source || p.origin || '').toLowerCase();
       if (sourceFilter !== 'all' && src !== sourceFilter.toLowerCase()) {
         return false;
       }
@@ -139,14 +173,24 @@ export default function LibraryView() {
   );
 
   const filteredSaved = useMemo(
-    () => filterPaperList(workspaceSavedPapers),
-    [workspaceSavedPapers, searchTerm, sourceFilter]
+    () => filterPaperList(savedLibraryPapers),
+    [savedLibraryPapers, searchTerm, sourceFilter]
   );
 
   const filteredCurated = useMemo(
     () => filterPaperList(curatedPapers),
     [curatedPapers, searchTerm, sourceFilter]
   );
+
+  const collectionPaperCounts = useMemo(() => {
+    const counts = new Map();
+    for (const p of libraryPapers || []) {
+      for (const wsId of p.workspace_ids || []) {
+        counts.set(wsId, (counts.get(wsId) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [libraryPapers]);
 
   const filteredCollections = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -159,18 +203,53 @@ export default function LibraryView() {
     });
   }, [workspaces, searchTerm]);
 
+  const selectedCollectionPapers = useMemo(() => {
+    if (!selectedCollectionId) return [];
+    return (libraryPapers || []).filter((p) =>
+      Array.isArray(p.workspace_ids) && p.workspace_ids.includes(selectedCollectionId)
+    );
+  }, [libraryPapers, selectedCollectionId]);
+
   const availableSources = useMemo(() => {
     const set = new Set();
-    [...uploadedPapers, ...workspaceSavedPapers, ...curatedPapers].forEach((p) => {
-      const s = p.primary_source || p.source;
+    [...libraryPapers, ...curatedPapers].forEach((p) => {
+      const s = p.primary_source || p.source || p.origin;
       if (s) set.add(s);
     });
     return Array.from(set);
-  }, [uploadedPapers, workspaceSavedPapers, curatedPapers]);
+  }, [libraryPapers, curatedPapers]);
 
   const showNotice = (msg) => {
     setNotice(msg);
     setTimeout(() => setNotice(null), 3500);
+  };
+
+  const handleToggleSaved = async (paper) => {
+    const nextSaved = !paper.is_saved;
+    const prevPapers = libraryPapers;
+    setLibraryPapers((prev) =>
+      prev.map((p) => (p.id === paper.id ? { ...p, is_saved: nextSaved } : p))
+    );
+    try {
+      const updated = await patchLibraryPaper(paper.id, { is_saved: nextSaved });
+      setLibraryPapers((prev) => prev.map((p) => (p.id === paper.id ? updated : p)));
+      showNotice(nextSaved ? `Saved "${paper.title}" to Library.` : `Removed "${paper.title}" from Saved.`);
+    } catch (err) {
+      setLibraryPapers(prevPapers);
+      setLibraryError(err?.message || 'Failed to update saved status.');
+    }
+  };
+
+  const handleDeletePaper = async (paper) => {
+    const prevPapers = libraryPapers;
+    setLibraryPapers((prev) => prev.filter((p) => p.id !== paper.id));
+    try {
+      await deleteLibraryPaper(paper.id);
+      showNotice(`Deleted "${paper.title}" from Library.`);
+    } catch (err) {
+      setLibraryPapers(prevPapers);
+      setLibraryError(err?.message || 'Failed to delete paper.');
+    }
   };
 
   const renderPaperRow = (paper, idx, originBadge) => {
@@ -206,7 +285,7 @@ export default function LibraryView() {
               style={{ width: 14, height: 14, accentColor: 'var(--accent-blue, #2563eb)', cursor: atLimit ? 'not-allowed' : 'pointer' }}
             />
             <span className="badge badge-neutral" style={{ fontSize: 10 }}>
-              {paper.primary_source || paper.source || originBadge}
+              {paper.primary_source || paper.source || paper.origin || originBadge}
             </span>
             {paper.year && (
               <span className="badge badge-neutral" style={{ fontSize: 10 }}>
@@ -286,6 +365,28 @@ export default function LibraryView() {
             >
               <span>{isSelected ? 'Selected' : 'Add to Analysis'}</span>
             </button>
+            {originBadge !== 'Curated' && paper.id && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => handleToggleSaved(paper)}
+                  style={{ fontSize: 11, padding: '4px 10px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  <Bookmark size={11} />
+                  <span>{paper.is_saved ? 'Unsave' : 'Save'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => handleDeletePaper(paper)}
+                  aria-label={`Delete ${paper.title}`}
+                  style={{ fontSize: 11, padding: '4px 10px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  <Trash2 size={11} />
+                </button>
+              </>
+            )}
           </div>
           {paper.url && (
             <a
@@ -357,7 +458,7 @@ export default function LibraryView() {
               tab.key === 'uploaded'
                 ? uploadedPapers.length
                 : tab.key === 'saved'
-                ? workspaceSavedPapers.length + curatedPapers.length
+                ? savedLibraryPapers.length + curatedPapers.length
                 : (workspaces || []).length;
             const active = activeTab === tab.key;
             return (
@@ -417,9 +518,26 @@ export default function LibraryView() {
       {activeTab === 'uploaded' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-            Note: Uploaded PDFs are indexed per session via <code>/api/v1/paper/upload</code> and tracked in browser storage.
+            Uploaded PDFs are persisted on the server and reopen cleanly in the Reader after refresh.
           </div>
-          {filteredUploaded.length > 0 ? (
+          {libraryError && (
+            <div role="alert" style={{ padding: '10px 14px', borderRadius: 6, background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', color: 'var(--accent-rose)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <AlertCircle size={13} />
+                <span>{libraryError}</span>
+              </span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadLibrary} style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <RotateCw size={11} />
+                <span>Retry</span>
+              </button>
+            </div>
+          )}
+          {libraryLoading ? (
+            <div style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+              <Loader2 size={14} className="animate-spin" />
+              <span>Loading uploaded papers…</span>
+            </div>
+          ) : filteredUploaded.length > 0 ? (
             filteredUploaded.map((paper, idx) => renderPaperRow(paper, idx, 'Uploaded'))
           ) : (
             <div style={{ padding: '36px 20px', textAlign: 'center', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm, 6px)', color: 'var(--text-muted)', fontSize: 12.5 }}>
@@ -436,17 +554,35 @@ export default function LibraryView() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
               <h2 style={{ fontSize: 13.5, fontWeight: 700, margin: 0, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Bookmark size={14} style={{ color: 'var(--accent-blue, #2563eb)' }} />
-                <span>Saved to Workspaces ({filteredSaved.length})</span>
+                <span>Saved to Library ({filteredSaved.length})</span>
               </h2>
             </div>
 
-            {filteredSaved.length > 0 ? (
+            {libraryError && (
+              <div role="alert" style={{ padding: '10px 14px', marginBottom: 10, borderRadius: 6, background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', color: 'var(--accent-rose)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <AlertCircle size={13} />
+                  <span>{libraryError}</span>
+                </span>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={loadLibrary} style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <RotateCw size={11} />
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            {libraryLoading ? (
+              <div style={{ padding: '24px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                <Loader2 size={14} className="animate-spin" />
+                <span>Loading saved papers…</span>
+              </div>
+            ) : filteredSaved.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 {filteredSaved.map((paper, idx) => renderPaperRow(paper, idx, 'Saved'))}
               </div>
             ) : (
               <div style={{ padding: '24px 16px', textAlign: 'center', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm, 6px)', color: 'var(--text-muted)', fontSize: 12.5 }}>
-                No papers saved to workspaces yet. Select an active workspace and save papers from Discover or Paper Details.
+                No saved papers yet. Save papers from Discover or Paper Details—no workspace required.
               </div>
             )}
           </div>
@@ -496,9 +632,8 @@ export default function LibraryView() {
           {filteredCollections.length > 0 ? (
             filteredCollections.map((ws) => {
               const isActive = activeWorkspace?.id === ws.id;
-              const savedCount = Array.isArray(ws?.state_json?.saved_papers)
-                ? ws.state_json.saved_papers.length
-                : 0;
+              const isExpanded = selectedCollectionId === ws.id;
+              const savedCount = collectionPaperCounts.get(ws.id) || 0;
               return (
                 <div
                   key={ws.id}
@@ -522,7 +657,7 @@ export default function LibraryView() {
                       </span>
                       {isActive && <span className="badge badge-emerald" style={{ fontSize: 10 }}>Active</span>}
                       <span className="badge badge-neutral" style={{ fontSize: 10 }}>
-                        {savedCount} saved
+                        {savedCount} papers
                       </span>
                     </div>
                     {ws.description && (
@@ -533,6 +668,14 @@ export default function LibraryView() {
                   </div>
 
                   <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setSelectedCollectionId(isExpanded ? null : ws.id)}
+                      style={{ fontSize: 11.5 }}
+                    >
+                      {isExpanded ? 'Hide Papers' : `View Papers (${savedCount})`}
+                    </button>
                     {!isActive && (
                       <button
                         type="button"
@@ -564,6 +707,21 @@ export default function LibraryView() {
           ) : (
             <div style={{ padding: '32px 20px', textAlign: 'center', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm, 6px)', color: 'var(--text-muted)', fontSize: 12.5 }}>
               No collections yet. Create a workspace to organize saved papers and research memories.
+            </div>
+          )}
+
+          {selectedCollectionId && (
+            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                Papers in {workspaceMap.get(selectedCollectionId) || 'Collection'} ({selectedCollectionPapers.length})
+              </div>
+              {selectedCollectionPapers.length > 0 ? (
+                selectedCollectionPapers.map((paper, idx) => renderPaperRow(paper, idx, 'Collection'))
+              ) : (
+                <div style={{ padding: '16px', fontSize: 12, color: 'var(--text-muted)', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm, 6px)' }}>
+                  No papers linked to this collection yet.
+                </div>
+              )}
             </div>
           )}
         </div>

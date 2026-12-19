@@ -86,10 +86,23 @@ test('uploadMultiplePdfs uploads sequentially and reports individual progress an
   assert.equal(statuses[3].error, 'Corrupted PDF');
 });
 
-test('savePapersToWorkspaceLibrary requires active workspace and never fakes success on API failure', async () => {
-  const noWs = await savePapersToWorkspaceLibrary([{ id: 'p1', title: 'Paper 1' }], null);
-  assert.equal(noWs.ok, false);
-  assert.equal(noWs.reason, 'no_workspace');
+test('savePapersToWorkspaceLibrary works without active workspace and never fakes success on API failure', async () => {
+  const noWsCalls = [];
+  const noWsFetch = async (url, opts) => {
+    noWsCalls.push({ url, method: opts.method, body: JSON.parse(opts.body) });
+    return {
+      ok: true,
+      json: async () => ({ id: 'p1', title: 'Paper 1', is_saved: true, workspace_ids: [] }),
+    };
+  };
+  const noWs = await savePapersToWorkspaceLibrary([{ id: 'p1', title: 'Paper 1' }], null, {
+    fetchFn: noWsFetch,
+  });
+  assert.equal(noWs.ok, true);
+  assert.equal(noWs.addedCount, 1);
+  assert.equal(noWsCalls[0].url, '/api/v1/library/papers');
+  assert.equal(noWsCalls[0].body.is_saved, true);
+  assert.equal(noWsCalls[0].body.workspace_id, undefined);
 
   const failingFetch = async () => ({ ok: false, status: 500, text: async () => 'DB error' });
   const apiErr = await savePapersToWorkspaceLibrary(
@@ -100,30 +113,32 @@ test('savePapersToWorkspaceLibrary requires active workspace and never fakes suc
   assert.equal(apiErr.ok, false);
   assert.equal(apiErr.reason, 'api_error');
 
-  let patchedBody = null;
+  const postedBodies = [];
   const okFetch = async (url, opts) => {
-    assert.equal(url, '/api/v1/workbench/workspaces/ws-1');
-    assert.equal(opts.method, 'PATCH');
-    patchedBody = JSON.parse(opts.body);
+    assert.equal(url, '/api/v1/library/papers');
+    assert.equal(opts.method, 'POST');
+    const body = JSON.parse(opts.body);
+    postedBodies.push(body);
     return {
       ok: true,
-      json: async () => ({ id: 'ws-1', title: 'Test WS', state_json: patchedBody.state_json }),
+      json: async () => ({ id: body.id, title: body.title, is_saved: true, workspace_ids: ['ws-1'] }),
     };
   };
 
   const okRes = await savePapersToWorkspaceLibrary(
     [
       { id: 'p1', title: 'Paper 1' },
-      { id: 'p1', title: 'Paper 1' }, // duplicate
+      { id: 'p1', title: 'Paper 1' }, // duplicate in batch
       { id: 'p2', title: 'Paper 2' },
     ],
-    { id: 'ws-1', title: 'Test WS', state_json: { saved_papers: [{ id: 'p1', title: 'Paper 1' }] } },
+    { id: 'ws-1', title: 'Test WS', state_json: {} },
     { fetchFn: okFetch }
   );
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.addedCount, 1);
+  assert.equal(okRes.addedCount, 2);
   assert.equal(okRes.totalCount, 2);
-  assert.equal(patchedBody.state_json.saved_papers.length, 2);
+  assert.equal(postedBodies.length, 2);
+  assert.equal(postedBodies[0].workspace_id, 'ws-1');
 });
 
 test('PaperDetailModal, SelectionActionBar, and LiteratureResultsView expose Phase 2 contextual actions', () => {

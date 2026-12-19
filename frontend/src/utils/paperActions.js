@@ -1,4 +1,4 @@
-import { getPaperIdentity } from './researchState.js';
+import { getPaperIdentity, upsertLibraryPaper } from './researchState.js';
 
 export function formatFileSize(bytes) {
   const value = Number(bytes);
@@ -39,6 +39,7 @@ export async function uploadSinglePdf(file, { topic = null, fetchFn = fetch } = 
       ok: true,
       paper: {
         ...data.paper,
+        library_paper_id: data.library_paper_id || data.paper.library_paper_id || data.paper.id,
         markdown_content: data.paper.markdown_content || data.paper.markdown || '',
       },
       error: null,
@@ -91,70 +92,39 @@ export async function uploadMultiplePdfs(
 }
 
 /**
- * Persist papers into the active workspace's SQLite state_json via PATCH /api/v1/workbench/workspaces/{id}.
- * Never fakes success when no active workspace exists or when the API request fails.
+ * Persist papers into the global SQLite Library via POST /api/v1/library/papers (is_saved=true),
+ * optionally linking them to activeWorkspace via WorkspacePaperModel.
+ * Works WITH or WITHOUT an active workspace, and never fakes success on API failure.
  */
 export async function savePapersToWorkspaceLibrary(
   papers,
-  activeWorkspace,
+  activeWorkspace = null,
   { fetchFn = fetch, storage = null } = {}
 ) {
   const toSave = (Array.isArray(papers) ? papers : [papers]).filter(Boolean);
   if (toSave.length === 0) {
     return { ok: false, reason: 'empty', message: 'No papers provided to save.' };
   }
-  if (!activeWorkspace?.id) {
-    return {
-      ok: false,
-      reason: 'no_workspace',
-      message: 'Select an active workspace to save papers to your Library.',
-    };
-  }
 
-  const existingSaved = Array.isArray(activeWorkspace.state_json?.saved_papers)
-    ? activeWorkspace.state_json.saved_papers
-    : [];
-  const merged = [...existingSaved];
-  let addedCount = 0;
-
-  for (const paper of toSave) {
-    const id = getPaperIdentity(paper);
-    if (id && !merged.some((p) => getPaperIdentity(p) === id)) {
-      merged.push({
-        id: paper.id || id,
-        title: paper.title,
-        authors: (paper.authors || []).slice(0, 8),
-        year: paper.year || null,
-        doi: paper.doi || null,
-        arxiv_id: paper.arxiv_id || null,
-        abstract: paper.abstract ? String(paper.abstract).slice(0, 600) : '',
-        url: paper.url || null,
-        pdf_url: paper.pdf_url || null,
-        primary_source: paper.primary_source || paper.source || 'library',
-        citation_count: paper.citation_count || 0,
-      });
-      addedCount += 1;
-    }
-  }
+  const savedPapers = [];
+  const seenIds = new Set();
 
   try {
-    const res = await fetchFn(`/api/v1/workbench/workspaces/${activeWorkspace.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state_json: { saved_papers: merged } }),
-    });
+    for (const paper of toSave) {
+      const id = getPaperIdentity(paper);
+      if (id && seenIds.has(id)) continue;
+      if (id) seenIds.add(id);
 
-    if (!res.ok) {
-      const errText = await res.text();
-      return {
-        ok: false,
-        reason: 'api_error',
-        message: errText || `Failed to save papers (${res.status}).`,
-      };
+      const saved = await upsertLibraryPaper(paper, {
+        workspaceId: activeWorkspace?.id || null,
+        isSaved: true,
+        origin: paper.origin || (String(paper.id || '').startsWith('upload-') ? 'uploaded' : 'imported'),
+        fetchFn,
+      });
+      savedPapers.push(saved);
     }
 
-    const updatedWorkspace = await res.json();
-    if (storage) {
+    if (storage && activeWorkspace?.id) {
       try {
         const wsKey = `rc_ws_${activeWorkspace.id}_search_results`;
         const localExisting = JSON.parse(storage.getItem(wsKey) || '[]');
@@ -183,21 +153,22 @@ export async function savePapersToWorkspaceLibrary(
       }
     }
 
+    const addedCount = savedPapers.length;
     return {
       ok: true,
       addedCount,
-      totalCount: merged.length,
-      workspace: updatedWorkspace,
-      message:
-        addedCount > 0
-          ? `Saved ${addedCount} ${addedCount === 1 ? 'paper' : 'papers'} to "${activeWorkspace.title}".`
-          : `Already saved in "${activeWorkspace.title}".`,
+      totalCount: savedPapers.length,
+      papers: savedPapers,
+      workspace: activeWorkspace || null,
+      message: activeWorkspace?.title
+        ? `Saved ${addedCount} ${addedCount === 1 ? 'paper' : 'papers'} to Library and "${activeWorkspace.title}".`
+        : `Saved ${addedCount} ${addedCount === 1 ? 'paper' : 'papers'} to Library.`,
     };
   } catch (err) {
     return {
       ok: false,
-      reason: 'network_error',
-      message: err?.message || 'Network error while saving papers.',
+      reason: 'api_error',
+      message: err?.message || 'Failed to save papers to Library.',
     };
   }
 }

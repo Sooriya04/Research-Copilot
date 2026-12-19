@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { formatFileSize, uploadSinglePdf, uploadMultiplePdfs } from '../../utils/paperActions';
-import { recordUploadedPapers } from '../../utils/researchState';
+import { upsertLibraryPaper } from '../../utils/researchState';
 
 export default function ImportPaperModal({ isOpen, onClose, onImported }) {
   const navigate = useNavigate();
@@ -96,11 +96,14 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
 
     setUploading(false);
     if (uploadedPapers.length > 0) {
-      recordUploadedPapers(uploadedPapers, typeof localStorage !== 'undefined' ? localStorage : null);
-      setImportedPapers((prev) => [...prev, ...uploadedPapers]);
-      setActiveReaderPaper(uploadedPapers[uploadedPapers.length - 1]);
+      const normalized = uploadedPapers.map((p) => ({
+        ...p,
+        id: p.library_paper_id || p.id,
+      }));
+      setImportedPapers((prev) => [...prev, ...normalized]);
+      setActiveReaderPaper(normalized[normalized.length - 1]);
       if (typeof onImported === 'function') {
-        onImported(uploadedPapers);
+        onImported(normalized);
       }
     }
   };
@@ -122,11 +125,14 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
     );
     setUploading(false);
     if (res.ok && res.paper) {
-      recordUploadedPapers([res.paper], typeof localStorage !== 'undefined' ? localStorage : null);
-      setImportedPapers((prev) => [...prev, res.paper]);
-      setActiveReaderPaper(res.paper);
+      const normalized = {
+        ...res.paper,
+        id: res.paper.library_paper_id || res.paper.id,
+      };
+      setImportedPapers((prev) => [...prev, normalized]);
+      setActiveReaderPaper(normalized);
       if (typeof onImported === 'function') {
-        onImported([res.paper]);
+        onImported([normalized]);
       }
     }
   };
@@ -156,11 +162,21 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
       if (!data?.paper) {
         throw new Error('Server returned an empty paper payload.');
       }
-      setImportedPapers((prev) => [...prev, data.paper]);
-      setActiveReaderPaper(data.paper);
+      let persistedPaper = data.paper;
+      try {
+        const upserted = await upsertLibraryPaper(data.paper, {
+          workspaceId: activeWorkspace?.id || null,
+          origin: 'imported',
+        });
+        persistedPaper = { ...data.paper, ...upserted, id: upserted.id || data.paper.id };
+      } catch {
+        // Non-fatal if library upsert fails; still open imported paper
+      }
+      setImportedPapers((prev) => [...prev, persistedPaper]);
+      setActiveReaderPaper(persistedPaper);
       setImportIdentifier('');
       if (typeof onImported === 'function') {
-        onImported([data.paper]);
+        onImported([persistedPaper]);
       }
     } catch (err) {
       setUrlError(err?.message || 'Failed to import paper URL.');
@@ -171,9 +187,11 @@ export default function ImportPaperModal({ isOpen, onClose, onImported }) {
 
   const handleOpenLastInReader = () => {
     if (importedPapers.length > 0) {
-      setActiveReaderPaper(importedPapers[importedPapers.length - 1]);
+      const last = importedPapers[importedPapers.length - 1];
+      const pid = last.library_paper_id || last.id || '';
+      setActiveReaderPaper(last);
       onClose();
-      navigate('/pdf-inspector');
+      navigate(pid ? `/pdf-inspector?paper=${encodeURIComponent(pid)}` : '/pdf-inspector');
     }
   };
 
