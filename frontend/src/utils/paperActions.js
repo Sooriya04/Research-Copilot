@@ -165,10 +165,13 @@ export async function savePapersToWorkspaceLibrary(
         : `Saved ${addedCount} ${addedCount === 1 ? 'paper' : 'papers'} to Library.`,
     };
   } catch (err) {
+    const partialNote =
+      savedPapers.length > 0 ? ` (${savedPapers.length} saved before failure)` : '';
     return {
       ok: false,
       reason: 'api_error',
-      message: err?.message || 'Failed to save papers to Library.',
+      savedCount: savedPapers.length,
+      message: `${err?.message || 'Failed to save papers to Library.'}${partialNote}`,
     };
   }
 }

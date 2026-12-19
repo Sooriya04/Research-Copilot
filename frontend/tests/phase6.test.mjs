@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { savePapersToWorkspaceLibrary } from '../src/utils/paperActions.js';
+import { getPaperIdentity } from '../src/utils/researchState.js';
 import {
   PRIMARY_NAV_ITEMS,
   PRIMARY_SHORTCUT_ROUTES,
@@ -111,4 +112,27 @@ test('Phase 6: All 21 required routes & aliases are registered in App.jsx and ma
   assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/novelty', '/chat', '/library']);
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector'), ['analysis']);
   assert.ok(COMMAND_PALETTE_ITEMS.length >= 13);
+});
+
+test('Ponytail audit fixes: getPaperIdentity prefers library_paper_id and frontend guards hold', () => {
+  assert.equal(
+    getPaperIdentity({ id: 'upload-slug', library_paper_id: 'upload-sha256' }),
+    'upload-sha256'
+  );
+
+  const chatSrc = fs.readFileSync(path.resolve('src/views/ChatView.jsx'), 'utf8');
+  assert.ok(chatSrc.includes('.filter((m) => !m?.isError)'));
+  assert.ok(chatSrc.includes('messagesAbortRef'));
+  assert.ok(chatSrc.includes('loadedWsKeyRef.current === requestWsKey'));
+  assert.ok(chatSrc.includes('uploadSinglePdf'));
+
+  const libSrc = fs.readFileSync(path.resolve('src/views/LibraryView.jsx'), 'utf8');
+  assert.ok(libSrc.includes('/^https?:\\/\\//i'));
+  assert.ok(libSrc.includes('handleLoadMoreLibrary'));
+
+  const readerSrc = fs.readFileSync(path.resolve('src/views/PaperReaderView.jsx'), 'utf8');
+  assert.ok(readerSrc.includes('isStaleBlob'));
+
+  const overviewSrc = fs.readFileSync(path.resolve('src/views/OverviewView.jsx'), 'utf8');
+  assert.ok(overviewSrc.includes('fetchLibraryPapers'));
 });

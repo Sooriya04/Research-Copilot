@@ -14,10 +14,10 @@ import {
   deleteRemoteChatThread,
   fetchThreadMessages,
   migrateLegacyChatThreadsOnce,
-  recordUploadedPapers,
   normalizeChatCitations,
   getPaperIdentity,
 } from '../utils/researchState';
+import { uploadSinglePdf } from '../utils/paperActions';
 
 const SUGGESTED_ACTIONS = [
   {
@@ -77,6 +77,7 @@ export default function ChatView() {
   const loadedWsKeyRef = useRef(null);
   const migrationRanRef = useRef(false);
   const threadsAbortRef = useRef(null);
+  const messagesAbortRef = useRef(null);
   const abortControllerRef = useRef(null);
 
   const [threads, setThreads] = useState([]);
@@ -100,6 +101,7 @@ export default function ChatView() {
   const [copiedIndex, setCopiedIndex] = useState(null);
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [uploadError, setUploadError] = useState(null);
+  const [uploadNotice, setUploadNotice] = useState(null);
 
   const [researchMode, setResearchMode] = useState('auto');
   const [activeCitation, setActiveCitation] = useState(null);
@@ -141,6 +143,14 @@ export default function ChatView() {
       if (!threadId) return;
       const isOlder = beforeId != null;
 
+      if (!isOlder && messagesAbortRef.current) {
+        messagesAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      if (!isOlder) {
+        messagesAbortRef.current = controller;
+      }
+
       setThreadMessagesMap((prev) => {
         const cur = prev[threadId] || EMPTY_THREAD_META;
         return {
@@ -155,7 +165,13 @@ export default function ChatView() {
       });
 
       try {
-        const page = await fetchThreadMessages(threadId, { limit: 50, beforeId });
+        const page = await fetchThreadMessages(threadId, {
+          limit: 50,
+          beforeId,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
         const normalized = page.messages.map((m) => ({
           ...m,
           citations: normalizeChatCitations(m.citations, activeReaderPaper),
@@ -170,6 +186,11 @@ export default function ChatView() {
             const existingIds = new Set(cur.messages.map((m) => m.id));
             const uniqueOlder = normalized.filter((m) => !existingIds.has(m.id));
             nextMessages = [...uniqueOlder, ...cur.messages];
+          } else if (cur.messages && cur.messages.length > 0) {
+            // Preserve any optimistic local messages sent while the initial fetch was in flight
+            const fetchedIds = new Set(normalized.map((m) => m.id));
+            const optimistic = cur.messages.filter((m) => !fetchedIds.has(m.id));
+            nextMessages = [...normalized, ...optimistic];
           }
           return {
             ...prev,
@@ -186,6 +207,7 @@ export default function ChatView() {
           };
         });
       } catch (err) {
+        if (err?.name === 'AbortError') return;
         setThreadMessagesMap((prev) => {
           const cur = prev[threadId] || EMPTY_THREAD_META;
           return {
@@ -216,9 +238,9 @@ export default function ChatView() {
 
       try {
         if (!migrationRanRef.current) {
-          migrationRanRef.current = true;
           try {
             await migrateLegacyChatThreadsOnce({ storage: getStorage() });
+            migrationRanRef.current = true;
           } catch (migErr) {
             setChatError(migErr?.message || 'Failed to migrate legacy browser chat history.');
           }
@@ -274,6 +296,7 @@ export default function ChatView() {
   useEffect(() => {
     return () => {
       if (threadsAbortRef.current) threadsAbortRef.current.abort();
+      if (messagesAbortRef.current) messagesAbortRef.current.abort();
     };
   }, []);
 
@@ -293,13 +316,16 @@ export default function ChatView() {
   }, []);
 
   const refreshThreadMetadataQuietly = useCallback(async () => {
+    const requestWsKey = activeWsKey;
     try {
       const data = await fetchChatThreads(activeWsId, { limit: 50, offset: 0 });
-      setThreads(data.threads);
+      if (loadedWsKeyRef.current === requestWsKey) {
+        setThreads(data.threads);
+      }
     } catch {
       // Non-fatal metadata refresh after message generation
     }
-  }, [activeWsId]);
+  }, [activeWsId, activeWsKey]);
 
   const handleNewThread = async () => {
     setChatError(null);
@@ -457,16 +483,23 @@ export default function ChatView() {
     setStreaming(false);
     setChatError(null);
 
+    const sanitizedHistory = existingHistory
+      .filter((m) => !m?.isError)
+      .map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
     const assistantId = `assistant-${Date.now()}`;
 
     try {
       if (!primaryPaperId) {
         try {
-          const streamed = await streamMessage(targetThreadId, existingHistory, assistantId, controller.signal);
+          const streamed = await streamMessage(targetThreadId, sanitizedHistory, assistantId, controller.signal);
           if (streamed.trim().length > 0) {
             refreshThreadMetadataQuietly();
             return;
           }
+          updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
         } catch (streamErr) {
           if (streamErr?.name === 'AbortError') return;
           updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
@@ -477,10 +510,7 @@ export default function ChatView() {
 
       const chatPayload = {
         thread_id: targetThreadId,
-        messages: existingHistory.map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
+        messages: sanitizedHistory,
         paper_id: primaryPaperId || null,
         paper_title: activeReaderPaper?.title || null,
         paper_abstract: activeReaderPaper?.abstract || null,
@@ -600,55 +630,21 @@ export default function ChatView() {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
-    if (!file.name.toLowerCase().endsWith('.pdf')) {
-      setUploadError('Only PDF files are supported.');
-      return;
-    }
-
     setUploadingPdf(true);
     setUploadError(null);
+    setUploadNotice(null);
 
-    const formData = new FormData();
-    formData.append('file', file);
-    if (activeWorkspace?.title) {
-      formData.append('topic', activeWorkspace.title);
+    const res = await uploadSinglePdf(file, { topic: activeWorkspace?.title || null });
+    if (res.ok && res.paper) {
+      setActiveReaderPaper(res.paper);
+      setUploadNotice(`Grounded on "${res.paper.title}" (${res.paper.total_pages || 1} pages).`);
+    } else {
+      setUploadError(res.error || 'Upload failed.');
     }
 
-    try {
-      const res = await fetch('/api/v1/paper/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
-      if (!res.ok) {
-        const errTxt = await res.text();
-        throw new Error(errTxt || `PDF parsing failed (${res.status}).`);
-      }
-
-      const data = await res.json();
-      const paper = data.paper;
-      recordUploadedPapers([paper], getStorage());
-      setActiveReaderPaper(paper);
-
-      if (activeThread) {
-        updateThreadMessages(activeThread.id, (prev) => [
-          ...prev,
-          {
-            id: `system-${Date.now()}`,
-            role: 'assistant',
-            content: `**Uploaded:** *${paper.title}* (${paper.total_pages || 1} pages). Context is now grounded on this document.`,
-            paper_referenced: paper.title,
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-      }
-    } catch (err) {
-      setUploadError(err?.message || 'Upload failed.');
-    } finally {
-      setUploadingPdf(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = '';
-      }
+    setUploadingPdf(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
     }
   };
 
@@ -717,6 +713,22 @@ export default function ChatView() {
         {(uploadError || chatError) && (
           <div className="rc-chat-error-banner" role="alert">
             {uploadError || chatError}
+          </div>
+        )}
+        {uploadNotice && !uploadError && (
+          <div
+            style={{
+              margin: '8px auto 0',
+              width: 'min(768px, calc(100% - 32px))',
+              padding: '7px 12px',
+              borderRadius: 8,
+              background: 'rgba(16, 185, 129, 0.1)',
+              color: 'var(--accent-emerald)',
+              fontSize: 12,
+            }}
+            role="status"
+          >
+            {uploadNotice}
           </div>
         )}
 

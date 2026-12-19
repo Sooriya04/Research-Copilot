@@ -18,7 +18,7 @@ import {
   RotateCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getUploadedPapers, getPaperIdentity } from '../utils/researchState';
+import { fetchLibraryPapers, getPaperIdentity } from '../utils/researchState';
 
 export default function OverviewView() {
   const navigate = useNavigate();
@@ -74,7 +74,21 @@ export default function OverviewView() {
     navigate('/search-results');
   };
 
-  // Recent accessed/imported papers derived from real session/storage state
+  const [recentLibraryPapers, setRecentLibraryPapers] = useState([]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchLibraryPapers({ limit: 5, offset: 0, signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted && Array.isArray(data?.papers)) {
+          setRecentLibraryPapers(data.papers);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  // Recent accessed/imported papers derived from real session/DB library state
   const recentPapers = useMemo(() => {
     const list = [];
     const seen = new Set();
@@ -87,13 +101,12 @@ export default function OverviewView() {
     };
 
     if (activeReaderPaper) pushUnique(activeReaderPaper);
-    const uploaded = getUploadedPapers(typeof localStorage !== 'undefined' ? localStorage : null);
-    uploaded.slice(0, 4).forEach(pushUnique);
+    recentLibraryPapers.slice(0, 4).forEach(pushUnique);
     if (Array.isArray(searchResults)) {
       searchResults.slice(0, 4).forEach(pushUnique);
     }
     return list;
-  }, [activeReaderPaper, searchResults]);
+  }, [activeReaderPaper, recentLibraryPapers, searchResults]);
 
   // Recent conversations fetched from server GET /api/v1/chat/threads?limit=5
   const [recentThreads, setRecentThreads] = useState([]);

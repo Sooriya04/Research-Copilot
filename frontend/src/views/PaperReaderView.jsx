@@ -72,17 +72,20 @@ function resolvePaperPdf(paper) {
   if (!paper) return null;
   if (paper.pdf_url) {
     const u = String(paper.pdf_url).trim();
-    if (u.startsWith('blob:') || u.startsWith('data:')) return u;
-    if (u.startsWith('/api/v1/')) return u;
-    if (u.includes('arxiv.org/')) {
-      const aid = extractArxivId(u);
-      if (aid) return buildProxyPdfUrl(`https://arxiv.org/pdf/${aid}.pdf`);
-    }
-    if (u.startsWith('http://') || u.startsWith('https://')) {
-      return buildProxyPdfUrl(u);
+    const isStaleBlob = u.startsWith('blob:') && (paper.origin === 'uploaded' || paper.library_paper_id);
+    if (!isStaleBlob) {
+      if (u.startsWith('blob:') || u.startsWith('data:')) return u;
+      if (u.startsWith('/api/v1/')) return u;
+      if (u.includes('arxiv.org/')) {
+        const aid = extractArxivId(u);
+        if (aid) return buildProxyPdfUrl(`https://arxiv.org/pdf/${aid}.pdf`);
+      }
+      if (u.startsWith('http://') || u.startsWith('https://')) {
+        return buildProxyPdfUrl(u);
+      }
     }
   }
-  if (paper.origin === 'uploaded' && (paper.library_paper_id || paper.id)) {
+  if ((paper.origin === 'uploaded' || paper.library_paper_id) && (paper.library_paper_id || paper.id)) {
     return `/api/v1/library/papers/${encodeURIComponent(paper.library_paper_id || paper.id)}/file`;
   }
   if (paper.arxiv_id) {
@@ -429,7 +432,11 @@ export default function PaperReaderView() {
         .then((data) => {
           if (cancelled || !Array.isArray(data?.papers)) return;
           const match = data.papers.find(
-            (p) => p.id === urlPaperId || p.arxiv_id === urlPaperId || p.doi === urlPaperId
+            (p) =>
+              p.id === urlPaperId ||
+              p.canonical_id === urlPaperId ||
+              p.arxiv_id === urlPaperId ||
+              p.doi === urlPaperId
           );
           if (match) {
             const pdfLink = resolvePaperPdf(match);

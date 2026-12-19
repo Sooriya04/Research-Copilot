@@ -55,6 +55,8 @@ export default function LibraryView() {
   const [sourceFilter, setSourceFilter] = useState('all');
   const [selectedCollectionId, setSelectedCollectionId] = useState(null);
   const [libraryPapers, setLibraryPapers] = useState([]);
+  const [libraryTotal, setLibraryTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [libraryLoading, setLibraryLoading] = useState(true);
   const [libraryError, setLibraryError] = useState(null);
   const [curatedPapers, setCuratedPapers] = useState([]);
@@ -66,24 +68,53 @@ export default function LibraryView() {
   const loadLibrary = useCallback(async () => {
     setLibraryLoading(true);
     setLibraryError(null);
+    let migWarning = null;
     try {
       if (!migratedUploadedRef.current) {
-        migratedUploadedRef.current = true;
         try {
           const storage = typeof localStorage !== 'undefined' ? localStorage : null;
           await migrateUploadedPapersOnce({ storage });
+          migratedUploadedRef.current = true;
         } catch (migErr) {
-          setLibraryError(migErr?.message || 'Failed to migrate legacy uploaded papers.');
+          migWarning = migErr?.message || 'Failed to migrate legacy uploaded papers.';
         }
       }
-      const data = await fetchLibraryPapers({ limit: 200 });
+      const data = await fetchLibraryPapers({ limit: 200, offset: 0 });
       setLibraryPapers(data.papers);
+      setLibraryTotal(Number(data.total || data.papers.length));
+      if (migWarning) {
+        setLibraryError(migWarning);
+      }
     } catch (err) {
       setLibraryError(err?.message || 'Unable to load library papers.');
     } finally {
       setLibraryLoading(false);
     }
   }, []);
+
+  const handleLoadMoreLibrary = async () => {
+    if (loadingMore || libraryPapers.length >= libraryTotal) return;
+    setLoadingMore(true);
+    try {
+      const data = await fetchLibraryPapers({ limit: 200, offset: libraryPapers.length });
+      setLibraryPapers((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        const next = [...prev];
+        for (const p of data.papers) {
+          if (!seen.has(p.id)) {
+            seen.add(p.id);
+            next.push(p);
+          }
+        }
+        return next;
+      });
+      setLibraryTotal(Number(data.total || libraryTotal));
+    } catch (err) {
+      setLibraryError(err?.message || 'Failed to load more papers.');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Load library papers on mount and whenever import modal closes
   useEffect(() => {
@@ -226,7 +257,6 @@ export default function LibraryView() {
 
   const handleToggleSaved = async (paper) => {
     const nextSaved = !paper.is_saved;
-    const prevPapers = libraryPapers;
     setLibraryPapers((prev) =>
       prev.map((p) => (p.id === paper.id ? { ...p, is_saved: nextSaved } : p))
     );
@@ -235,19 +265,21 @@ export default function LibraryView() {
       setLibraryPapers((prev) => prev.map((p) => (p.id === paper.id ? updated : p)));
       showNotice(nextSaved ? `Saved "${paper.title}" to Library.` : `Removed "${paper.title}" from Saved.`);
     } catch (err) {
-      setLibraryPapers(prevPapers);
+      setLibraryPapers((prev) =>
+        prev.map((p) => (p.id === paper.id ? { ...p, is_saved: !nextSaved } : p))
+      );
       setLibraryError(err?.message || 'Failed to update saved status.');
     }
   };
 
   const handleDeletePaper = async (paper) => {
-    const prevPapers = libraryPapers;
     setLibraryPapers((prev) => prev.filter((p) => p.id !== paper.id));
     try {
       await deleteLibraryPaper(paper.id);
+      setLibraryTotal((prev) => Math.max(0, prev - 1));
       showNotice(`Deleted "${paper.title}" from Library.`);
     } catch (err) {
-      setLibraryPapers(prevPapers);
+      setLibraryPapers((prev) => (prev.some((p) => p.id === paper.id) ? prev : [paper, ...prev]));
       setLibraryError(err?.message || 'Failed to delete paper.');
     }
   };
@@ -388,9 +420,9 @@ export default function LibraryView() {
               </>
             )}
           </div>
-          {paper.url && (
+          {paper.url && /^https?:\/\//i.test(String(paper.url).trim()) && (
             <a
-              href={paper.url}
+              href={String(paper.url).trim()}
               target="_blank"
               rel="noreferrer"
               className="btn btn-secondary btn-sm"
@@ -724,6 +756,22 @@ export default function LibraryView() {
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {libraryPapers.length < libraryTotal && (
+        <div style={{ display: 'flex', justifyContent: 'center', marginTop: 14 }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={handleLoadMoreLibrary}
+            disabled={loadingMore}
+            style={{ fontSize: 12 }}
+          >
+            {loadingMore
+              ? 'Loading more...'
+              : `Load more (${libraryPapers.length} of ${libraryTotal})`}
+          </button>
         </div>
       )}
 

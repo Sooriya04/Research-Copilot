@@ -48,7 +48,8 @@ export function getPaperIdentity(paperOrId) {
   if (!paperOrId) return '';
   if (typeof paperOrId === 'string') return paperOrId.trim();
   return String(
-    paperOrId.id ||
+    paperOrId.library_paper_id ||
+      paperOrId.id ||
       paperOrId.canonical_id ||
       paperOrId.arxiv_id ||
       paperOrId.doi ||
