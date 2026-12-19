@@ -44,6 +44,12 @@ class WorkspaceModel(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    workspace_papers = relationship(
+        "WorkspacePaperModel",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 class SessionModel(Base):
     """Research sessions and query states."""
@@ -359,6 +365,53 @@ class ChatMessageModel(Base):
     created_at = Column(DateTime, default=utcnow)
 
     thread = relationship("ChatThreadModel", back_populates="messages")
+
+
+class LibraryPaperModel(Base):
+    """Global canonical library paper record shared across workspaces."""
+    __tablename__ = "library_papers"
+
+    id = Column(String, primary_key=True, index=True)
+    title = Column(String, nullable=False)
+    authors_json = Column(JSON, default=list)
+    year = Column(Integer, nullable=True)
+    doi = Column(String, nullable=True)
+    arxiv_id = Column(String, nullable=True)
+    abstract = Column(Text, default="")
+    url = Column(Text, nullable=True)
+    pdf_url = Column(Text, nullable=True)
+    origin = Column(String, nullable=False, default="imported")  # uploaded | imported | curated
+    is_saved = Column(Boolean, nullable=False, default=False)
+    saved_at = Column(DateTime, nullable=True)
+    total_pages = Column(Integer, default=1)
+    file_hash = Column(String, nullable=True, index=True)
+    file_path = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        Index("ix_library_papers_doi", "doi", unique=True),
+        Index("ix_library_papers_arxiv_id", "arxiv_id", unique=True),
+    )
+
+    workspace_links = relationship(
+        "WorkspacePaperModel",
+        back_populates="paper",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class WorkspacePaperModel(Base):
+    """Many-to-many link associating a global LibraryPaperModel with a WorkspaceModel."""
+    __tablename__ = "workspace_papers"
+
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True)
+    paper_id = Column(String, ForeignKey("library_papers.id", ondelete="CASCADE"), primary_key=True)
+    added_at = Column(DateTime, default=utcnow)
+
+    workspace = relationship("WorkspaceModel", back_populates="workspace_papers")
+    paper = relationship("LibraryPaperModel", back_populates="workspace_links")
 
 
 

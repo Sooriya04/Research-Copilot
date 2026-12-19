@@ -1,9 +1,10 @@
+import hashlib
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
-from sqlalchemy import event
+from typing import Any, AsyncGenerator, Dict, Optional
+from sqlalchemy import event, or_, select
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from src.core.config import settings
-from src.core.models import Base
+from src.core.models import Base, LibraryPaperModel, WorkspaceModel, WorkspacePaperModel, utcnow
 from src.core.logger import logger
 
 engine = create_async_engine(
@@ -61,7 +62,142 @@ async def init_db() -> None:
         await load_system_settings_into_config()
     except Exception as e:
         logger.debug("System settings sync note: %s", e)
+    async with get_db_session() as session:
+        await migrate_workspace_saved_papers(session)
     logger.info("Database initialized successfully at %s", settings.database_url)
+
+
+def _clean_opt_str(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    s = str(value).strip()
+    return s or None
+
+
+def _coerce_year(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        yr = int(value)
+        return yr if 1000 <= yr <= 3000 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _coerce_positive_int(value: Any, default: int = 1) -> int:
+    try:
+        n = int(value)
+        return n if n > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _infer_origin(raw: Dict[str, Any], paper_id: str) -> str:
+    explicit = _clean_opt_str(raw.get("origin"))
+    if explicit in {"uploaded", "imported", "curated"}:
+        return explicit
+    src = (_clean_opt_str(raw.get("primary_source")) or _clean_opt_str(raw.get("source")) or "").lower()
+    if paper_id.startswith("upload-") or src == "upload":
+        return "uploaded"
+    return "imported"
+
+
+async def migrate_workspace_saved_papers(session: AsyncSession) -> int:
+    """Idempotently migrate workspace.state_json.saved_papers into library_papers and workspace_papers.
+
+    Never deletes or mutates workspace.state_json.
+    """
+    workspaces = (await session.execute(select(WorkspaceModel))).scalars().all()
+    migrated_links = 0
+    now = utcnow()
+
+    for ws in workspaces:
+        state = ws.state_json if isinstance(ws.state_json, dict) else {}
+        saved_papers = state.get("saved_papers")
+        if not isinstance(saved_papers, list) or not saved_papers:
+            continue
+
+        for raw in saved_papers:
+            if not isinstance(raw, dict):
+                continue
+
+            doi = _clean_opt_str(raw.get("doi"))
+            arxiv_id = _clean_opt_str(raw.get("arxiv_id"))
+            title = _clean_opt_str(raw.get("title")) or "Untitled Paper"
+            paper_id = _clean_opt_str(raw.get("id")) or _clean_opt_str(raw.get("paper_id"))
+            if not paper_id:
+                if doi:
+                    paper_id = f"doi:{doi}"
+                elif arxiv_id:
+                    paper_id = f"arxiv:{arxiv_id}"
+                else:
+                    paper_id = f"paper-{hashlib.sha256(title.encode('utf-8')).hexdigest()[:16]}"
+
+            # Deduplicate across workspaces by canonical id, doi, or arxiv_id
+            match_clauses = [LibraryPaperModel.id == paper_id]
+            if doi:
+                match_clauses.append(LibraryPaperModel.doi == doi)
+            if arxiv_id:
+                match_clauses.append(LibraryPaperModel.arxiv_id == arxiv_id)
+
+            existing = (
+                await session.execute(select(LibraryPaperModel).where(or_(*match_clauses)).limit(1))
+            ).scalar_one_or_none()
+
+            if existing is not None:
+                paper = existing
+                if not paper.is_saved:
+                    paper.is_saved = True
+                if paper.saved_at is None:
+                    paper.saved_at = now
+                if not paper.doi and doi:
+                    paper.doi = doi
+                if not paper.arxiv_id and arxiv_id:
+                    paper.arxiv_id = arxiv_id
+                if not paper.url and _clean_opt_str(raw.get("url")):
+                    paper.url = _clean_opt_str(raw.get("url"))
+                if not paper.pdf_url and _clean_opt_str(raw.get("pdf_url")):
+                    paper.pdf_url = _clean_opt_str(raw.get("pdf_url"))
+                if not paper.abstract and _clean_opt_str(raw.get("abstract")):
+                    paper.abstract = _clean_opt_str(raw.get("abstract")) or ""
+            else:
+                authors = raw.get("authors") if isinstance(raw.get("authors"), list) else []
+                paper = LibraryPaperModel(
+                    id=paper_id,
+                    title=title,
+                    authors_json=authors,
+                    year=_coerce_year(raw.get("year")),
+                    doi=doi,
+                    arxiv_id=arxiv_id,
+                    abstract=_clean_opt_str(raw.get("abstract")) or "",
+                    url=_clean_opt_str(raw.get("url")),
+                    pdf_url=_clean_opt_str(raw.get("pdf_url")),
+                    origin=_infer_origin(raw, paper_id),
+                    is_saved=True,
+                    saved_at=now,
+                    total_pages=_coerce_positive_int(raw.get("total_pages") or raw.get("page_count"), 1),
+                    file_hash=_clean_opt_str(raw.get("file_hash")),
+                    file_path=_clean_opt_str(raw.get("file_path")),
+                    created_at=now,
+                    updated_at=now,
+                )
+                session.add(paper)
+                await session.flush()
+
+            existing_link = await session.get(WorkspacePaperModel, (ws.id, paper.id))
+            if existing_link is None:
+                session.add(
+                    WorkspacePaperModel(
+                        workspace_id=ws.id,
+                        paper_id=paper.id,
+                        added_at=now,
+                    )
+                )
+                await session.flush()
+                migrated_links += 1
+
+    await session.commit()
+    return migrated_links
 
 @asynccontextmanager
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
