@@ -158,14 +158,26 @@ export async function savePapersToWorkspaceLibrary(
       try {
         const wsKey = `rc_ws_${activeWorkspace.id}_search_results`;
         const localExisting = JSON.parse(storage.getItem(wsKey) || '[]');
-        const localMerged = [...localExisting];
+        const localMerged = Array.isArray(localExisting) ? [...localExisting] : [];
         for (const p of toSave) {
           const id = getPaperIdentity(p);
           if (id && !localMerged.some((lp) => getPaperIdentity(lp) === id)) {
-            localMerged.push(p);
+            localMerged.push({
+              id: p.id || id,
+              title: p.title,
+              authors: (p.authors || []).slice(0, 5),
+              year: p.year || null,
+              doi: p.doi || null,
+              arxiv_id: p.arxiv_id || null,
+              abstract: p.abstract ? String(p.abstract).slice(0, 300) : '',
+              url: p.url || null,
+              pdf_url: p.pdf_url || null,
+              primary_source: p.primary_source || p.source || 'library',
+              citation_count: p.citation_count || 0,
+            });
           }
         }
-        storage.setItem(wsKey, JSON.stringify(localMerged));
+        storage.setItem(wsKey, JSON.stringify(localMerged.slice(0, 30)));
       } catch {
         // Non-fatal local cache sync
       }

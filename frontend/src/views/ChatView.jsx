@@ -190,18 +190,17 @@ export default function ChatView() {
   };
 
   const handleDeleteThread = (threadId) => {
-    setThreads((prev) => {
-      const remaining = deleteChatThread(prev, threadId);
-      if (remaining.length === 0) {
-        const fresh = createChatThread('New conversation', []);
-        setActiveThreadId(fresh.id);
-        return [fresh];
-      }
-      if (activeThreadId === threadId) {
-        setActiveThreadId(remaining[0].id);
-      }
-      return remaining;
-    });
+    const remaining = deleteChatThread(threads, threadId);
+    if (remaining.length === 0) {
+      const fresh = createChatThread('New conversation', []);
+      setThreads([fresh]);
+      setActiveThreadId(fresh.id);
+      return;
+    }
+    setThreads(remaining);
+    if (activeThreadId === threadId) {
+      setActiveThreadId(remaining[0].id);
+    }
   };
 
   const handleStop = () => {

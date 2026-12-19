@@ -312,13 +312,22 @@ export default function PaperReaderView() {
   // Consume pendingCitationTarget dispatched from Research Chat / citation chips
   useEffect(() => {
     if (!pendingCitationTarget || convertedPages.length === 0) return;
+    if (pendingCitationTarget.paperId && currentDoc) {
+      const target = String(pendingCitationTarget.paperId).toLowerCase();
+      const docIds = [currentDoc.id, currentDoc.canonical_id, currentDoc.arxiv_id, currentDoc.doi, currentDoc.title]
+        .filter(Boolean)
+        .map((v) => String(v).toLowerCase());
+      if (docIds.length > 0 && !docIds.some((d) => d === target || d.includes(target) || target.includes(d))) {
+        return;
+      }
+    }
     handleHighlightEvidence({
       page: pendingCitationTarget.page || 1,
       quote: pendingCitationTarget.excerpt || '',
       highlight_rects: pendingCitationTarget.highlight_rects || [],
     });
     clearPendingCitationTarget();
-  }, [pendingCitationTarget, convertedPages.length, clearPendingCitationTarget]);
+  }, [pendingCitationTarget, convertedPages.length, currentDoc, clearPendingCitationTarget]);
 
   const handleExportHtml = () => {
     if (convertedPages.length === 0 || exportingHtml) return;

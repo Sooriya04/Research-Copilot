@@ -635,6 +635,8 @@ export function AppProvider({ children }) {
         'litgraph_data',
         'litgraph_target',
       ].forEach((suffix) => safeStorageRemove(getWsKey(wsId, suffix)));
+      safeStorageRemove(`rc_chat_threads_${wsId}`);
+      safeStorageRemove(`rc_chat_history_${wsId}`);
 
       if (activeWorkspaceIdRef.current === wsId) {
         setActiveWorkspace(null);
