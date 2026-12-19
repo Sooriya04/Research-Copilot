@@ -1,5 +1,6 @@
+import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Integer, Float, Text, Boolean, DateTime, ForeignKey, JSON
+from sqlalchemy import Column, String, Integer, Float, Text, Boolean, DateTime, ForeignKey, JSON, Index
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -33,6 +34,12 @@ class WorkspaceModel(Base):
 
     memories = relationship(
         "WorkspaceMemoryModel",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+    chat_threads = relationship(
+        "ChatThreadModel",
         back_populates="workspace",
         cascade="all, delete-orphan",
         passive_deletes=True,
@@ -309,6 +316,49 @@ class CritiqueSynthesisCacheModel(Base):
     model_info = Column(String, default="")
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ChatThreadModel(Base):
+    """Persistent research chat thread scoped optionally to a workspace."""
+    __tablename__ = "chat_threads"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()), index=True)
+    client_id = Column(String, nullable=True, unique=True)
+    workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True)
+    title = Column(String, nullable=False, default="New Chat")
+    paper_id = Column(String, nullable=True, index=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        Index("ix_chat_threads_workspace_updated", "workspace_id", updated_at.desc()),
+    )
+
+    workspace = relationship("WorkspaceModel", back_populates="chat_threads")
+    messages = relationship(
+        "ChatMessageModel",
+        back_populates="thread",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ChatMessageModel.id",
+    )
+
+
+class ChatMessageModel(Base):
+    """Persistent message belonging to a research chat thread."""
+    __tablename__ = "chat_messages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    thread_id = Column(String, ForeignKey("chat_threads.id", ondelete="CASCADE"), nullable=False, index=True)
+    role = Column(String, nullable=False)
+    content = Column(Text, nullable=False, default="")
+    paper_referenced = Column(String, nullable=True)
+    citations_json = Column(JSON, default=list)
+    web_sources_json = Column(JSON, default=list)
+    mode = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+    thread = relationship("ChatThreadModel", back_populates="messages")
 
 
 
