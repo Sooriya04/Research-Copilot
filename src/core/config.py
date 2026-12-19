@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     
     # SQLite Database configuration
     data_dir: Path = Path("./data")
+    uploads_dir: Path = Path("./data/uploads")
     database_url: str = "sqlite+aiosqlite:///./data/research_copilot.db"
     
     # External API Keys & Endpoints

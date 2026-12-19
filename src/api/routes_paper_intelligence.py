@@ -1,11 +1,19 @@
+import hashlib
+import os
 import re
+import uuid
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.canonical_models import PaperSummarizeRequest, PaperSummarizeResponse
+from src.core.config import settings
 from src.core.database import get_db
 from src.core.logger import logger
+from src.core.models import LibraryPaperModel, utcnow
 from src.engines.canonical_resolver import CanonicalPaperResolver
 from src.engines.paper_intelligence_engine import PaperIntelligenceEngine
 from src.engines.pdf_extractor import PDFExtractor
@@ -42,29 +50,43 @@ async def summarize_paper_endpoint(req: PaperSummarizeRequest, db: AsyncSession 
 async def upload_pdf_endpoint(
     file: UploadFile = File(...),
     topic: Optional[str] = Form(None),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Upload a research PDF file for native browser viewing and research analysis."""
+    """Upload a research PDF file, stream-hash to data/uploads/<sha256>.pdf, and deduplicate in LibraryPaperModel."""
     filename = file.filename or ""
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Only PDF files are supported.")
 
+    uploads_dir = Path(settings.uploads_dir).resolve()
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = uploads_dir / f".tmp-{uuid.uuid4().hex}.pdf"
+
     try:
-        chunks: List[bytes] = []
+        hasher = hashlib.sha256()
         total_bytes = 0
-        while True:
-            chunk = await file.read(UPLOAD_READ_CHUNK_BYTES)
-            if not chunk:
-                break
-            total_bytes += len(chunk)
-            if total_bytes > MAX_UPLOAD_PDF_BYTES:
-                raise HTTPException(
-                    status_code=413,
-                    detail=f"Uploaded PDF exceeds maximum allowed size of {MAX_UPLOAD_PDF_BYTES // (1024 * 1024)} MB.",
-                )
-            chunks.append(chunk)
-        content_bytes = b"".join(chunks)
-        if len(content_bytes) < 100:
+        with open(tmp_path, "wb") as out_f:
+            while True:
+                chunk = await file.read(UPLOAD_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_PDF_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Uploaded PDF exceeds maximum allowed size of {MAX_UPLOAD_PDF_BYTES // (1024 * 1024)} MB.",
+                    )
+                hasher.update(chunk)
+                out_f.write(chunk)
+
+        if total_bytes < 100:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty or corrupted.")
+
+        file_hash = hasher.hexdigest()
+        final_path = (uploads_dir / f"{file_hash}.pdf").resolve()
+        if final_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        else:
+            os.replace(tmp_path, final_path)
 
         title = filename.replace(".pdf", "").replace("_", " ").title()
         total_pages = 1
@@ -72,21 +94,98 @@ async def upload_pdf_endpoint(
         full_text = []
         try:
             import pymupdf as fitz
-            doc = fitz.open(stream=content_bytes, filetype="pdf")
-            total_pages = len(doc)
-            meta_title = doc.metadata.get("title")
-            if meta_title and len(meta_title.strip()) > 3:
-                title = meta_title.strip()
-            for page in doc:
-                full_text.append(page.get_text("text"))
-            if total_pages > 0:
-                p0 = full_text[0] if full_text else ""
-                if "Abstract" in p0:
-                    abs_match = re.search(r"Abstract[:\s\n]+([\s\S]{100,1200}?)(?=\n\s*(?:1\.?|I\.?|Introduction|Index Terms|Keywords))", p0, re.IGNORECASE)
-                    if abs_match:
-                        abstract = re.sub(r"\s+", " ", abs_match.group(1).strip())
+            doc = fitz.open(str(final_path))
+            try:
+                total_pages = len(doc)
+                meta_title = doc.metadata.get("title")
+                if meta_title and len(meta_title.strip()) > 3:
+                    title = meta_title.strip()
+                for page in doc:
+                    full_text.append(page.get_text("text"))
+                if total_pages > 0:
+                    p0 = full_text[0] if full_text else ""
+                    if "Abstract" in p0:
+                        abs_match = re.search(
+                            r"Abstract[:\s\n]+([\s\S]{100,1200}?)(?=\n\s*(?:1\.?|I\.?|Introduction|Index Terms|Keywords))",
+                            p0,
+                            re.IGNORECASE,
+                        )
+                        if abs_match:
+                            abstract = re.sub(r"\s+", " ", abs_match.group(1).strip())
+            finally:
+                doc.close()
         except Exception as doc_err:
             logger.warning("[PaperUpload] Fast metadata extraction note: %s", doc_err)
+
+        library_paper_id = f"upload-{file_hash}"
+        served_pdf_url = f"/api/v1/library/papers/{library_paper_id}/file"
+        stored_rel_path = str(final_path)
+
+        existing = (
+            await db.execute(
+                select(LibraryPaperModel)
+                .where(
+                    or_(
+                        LibraryPaperModel.file_hash == file_hash,
+                        LibraryPaperModel.id == library_paper_id,
+                    )
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        now = utcnow()
+        if existing is not None:
+            library_paper_id = existing.id
+            served_pdf_url = f"/api/v1/library/papers/{library_paper_id}/file"
+            if not existing.file_hash:
+                existing.file_hash = file_hash
+            if not existing.file_path:
+                existing.file_path = stored_rel_path
+            if not existing.pdf_url:
+                existing.pdf_url = served_pdf_url
+            if (existing.total_pages or 1) <= 1 and total_pages > 1:
+                existing.total_pages = total_pages
+            if not (existing.abstract or "").strip() and abstract:
+                existing.abstract = abstract
+            existing.updated_at = now
+            await db.commit()
+        else:
+            lib_paper = LibraryPaperModel(
+                id=library_paper_id,
+                title=title,
+                authors_json=["Uploaded File Author(s)"],
+                year=2024,
+                abstract=abstract,
+                pdf_url=served_pdf_url,
+                origin="uploaded",
+                is_saved=False,
+                total_pages=total_pages,
+                file_hash=file_hash,
+                file_path=stored_rel_path,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(lib_paper)
+            try:
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+                existing = (
+                    await db.execute(
+                        select(LibraryPaperModel)
+                        .where(
+                            or_(
+                                LibraryPaperModel.file_hash == file_hash,
+                                LibraryPaperModel.id == library_paper_id,
+                            )
+                        )
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing is not None:
+                    library_paper_id = existing.id
+                    served_pdf_url = f"/api/v1/library/papers/{library_paper_id}/file"
 
         clean_slug = re.sub(r"[^a-z0-9]+", "-", filename.lower())[:25]
         paper_id = f"upload-{clean_slug}"
@@ -94,8 +193,10 @@ async def upload_pdf_endpoint(
 
         return {
             "status": "success",
+            "library_paper_id": library_paper_id,
             "paper": {
                 "id": paper_id,
+                "library_paper_id": library_paper_id,
                 "title": title,
                 "authors": ["Uploaded File Author(s)"],
                 "affiliations": [],
@@ -103,13 +204,15 @@ async def upload_pdf_endpoint(
                 "abstract": abstract,
                 "total_pages": total_pages,
                 "source": "Uploaded File",
-                "pdf_url": None,
+                "pdf_url": served_pdf_url,
                 "markdown": markdown_content,
-            }
+            },
         }
     except HTTPException:
+        tmp_path.unlink(missing_ok=True)
         raise
     except Exception as e:
+        tmp_path.unlink(missing_ok=True)
         logger.error("[PaperUpload] Upload failed: %s", e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"PDF upload error: {e}")
 

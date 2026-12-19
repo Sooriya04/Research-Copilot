@@ -1,12 +1,15 @@
 import uuid
+from pathlib import Path
 from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from src.core.config import settings
 from src.core.database import get_db
 from src.core.models import LibraryPaperModel, WorkspaceModel, WorkspacePaperModel, utcnow
 
@@ -497,3 +500,46 @@ async def remove_paper_from_workspace(
     await db.delete(link)
     await db.commit()
     return {"status": "unlinked", "paper_id": paper_id, "workspace_id": workspace_id}
+
+
+@router.get("/papers/{paper_id}/file")
+async def get_library_paper_file(
+    paper_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve the persisted PDF for an uploaded library paper, strictly confined to uploads_dir."""
+    paper = await db.get(LibraryPaperModel, paper_id)
+    if not paper:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Library paper '{paper_id}' not found.",
+        )
+
+    uploads_root = Path(settings.uploads_dir).resolve()
+    candidates: List[Path] = []
+    if paper.file_path:
+        candidates.append(Path(paper.file_path))
+    if paper.file_hash and paper.file_hash.isalnum():
+        candidates.append(uploads_root / f"{paper.file_hash}.pdf")
+
+    resolved_target: Optional[Path] = None
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(uploads_root) and resolved.is_file():
+            resolved_target = resolved
+            break
+
+    if resolved_target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"PDF file for library paper '{paper_id}' is not available.",
+        )
+
+    return FileResponse(
+        path=str(resolved_target),
+        media_type="application/pdf",
+        filename=f"{paper.id}.pdf",
+    )
