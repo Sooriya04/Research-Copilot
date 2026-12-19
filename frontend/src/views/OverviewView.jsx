@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -13,9 +13,12 @@ import {
   MessageSquare,
   Library,
   Info,
+  Loader2,
+  AlertCircle,
+  RotateCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { getUploadedPapers, listRecentConversations, getPaperIdentity } from '../utils/researchState';
+import { getUploadedPapers, getPaperIdentity } from '../utils/researchState';
 
 export default function OverviewView() {
   const navigate = useNavigate();
@@ -92,11 +95,38 @@ export default function OverviewView() {
     return list;
   }, [activeReaderPaper, searchResults]);
 
-  // Recent conversations derived from persisted localStorage chat histories
-  const recentConversations = useMemo(
-    () => listRecentConversations(workspaces, typeof localStorage !== 'undefined' ? localStorage : null),
-    [workspaces]
-  );
+  // Recent conversations fetched from server GET /api/v1/chat/threads?limit=5
+  const [recentThreads, setRecentThreads] = useState([]);
+  const [loadingRecentThreads, setLoadingRecentThreads] = useState(true);
+  const [recentThreadsError, setRecentThreadsError] = useState(null);
+
+  const loadRecentThreads = useCallback(async (signal) => {
+    setLoadingRecentThreads(true);
+    setRecentThreadsError(null);
+    try {
+      const res = await fetch('/api/v1/chat/threads?limit=5', { signal });
+      if (!res.ok) {
+        throw new Error(`Failed to load conversations (${res.status})`);
+      }
+      const data = await res.json();
+      if (!signal?.aborted) {
+        setRecentThreads(Array.isArray(data?.threads) ? data.threads : []);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      setRecentThreadsError(err?.message || 'Unable to load recent conversations.');
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingRecentThreads(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadRecentThreads(controller.signal);
+    return () => controller.abort();
+  }, [loadRecentThreads]);
 
   return (
     <div className="view-container" style={{ padding: '28px 32px', maxWidth: 1280, margin: '0 auto' }}>
@@ -380,18 +410,39 @@ export default function OverviewView() {
               <MessageSquare size={14} style={{ color: 'var(--text-muted)' }} />
             </div>
 
-            {recentConversations.length > 0 ? (
+            {loadingRecentThreads ? (
+              <div style={{ padding: '28px 16px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                <Loader2 size={14} className="animate-spin" />
+                <span>Loading conversations…</span>
+              </div>
+            ) : recentThreadsError ? (
+              <div role="alert" style={{ padding: '20px 12px', textAlign: 'center', color: 'var(--accent-red, #dc2626)', fontSize: 12, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <AlertCircle size={14} />
+                  <span>{recentThreadsError}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => loadRecentThreads()}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11 }}
+                >
+                  <RotateCw size={11} />
+                  <span>Retry</span>
+                </button>
+              </div>
+            ) : recentThreads.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {recentConversations.slice(0, 4).map((conv) => (
+                {recentThreads.slice(0, 5).map((thread) => (
                   <div
-                    key={conv.key}
+                    key={thread.id}
                     onClick={() => {
-                      if (conv.workspaceId) {
-                        switchWorkspace(conv.workspaceId);
+                      if (thread.workspace_id) {
+                        switchWorkspace(thread.workspace_id);
                       } else {
                         deactivateWorkspace();
                       }
-                      navigate('/chat');
+                      navigate(`/chat?thread=${encodeURIComponent(thread.id)}`);
                     }}
                     style={{
                       padding: '10px 12px',
@@ -406,14 +457,14 @@ export default function OverviewView() {
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {conv.title}
+                        {thread.title}
                       </span>
                       <span className="badge badge-neutral" style={{ fontSize: 9.5 }}>
-                        {conv.messageCount} msgs
+                        {thread.workspace_id ? 'Workspace' : 'Global'}
                       </span>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {conv.preview || 'Saved research conversation'}
+                      {thread.updated_at ? `Updated ${new Date(thread.updated_at).toLocaleDateString()}` : 'Saved research conversation'}
                     </div>
                   </div>
                 ))}

@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
-import { Plus, MessageSquare, Trash2, Pencil, Check, X } from 'lucide-react';
+import { Plus, MessageSquare, Trash2, Pencil, Check, X, Loader2, AlertCircle, RotateCw } from 'lucide-react';
 
 export default function ChatSidebar({
   threads,
   activeThreadId,
   workspaceLabel,
   isOpen,
+  loadingThreads = false,
+  threadsError = null,
+  onRetryLoadThreads,
   onCloseMobile,
   onNewThread,
   onSelectThread,
@@ -58,7 +61,31 @@ export default function ChatSidebar({
           </div>
 
           <div className="rc-chat-thread-list">
-            {threads.length === 0 ? (
+            {threadsError && (
+              <div className="rc-chat-thread-error" role="alert" style={{ padding: '10px 12px', fontSize: 12, color: 'var(--accent-red, #dc2626)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <AlertCircle size={13} />
+                  <span>{threadsError}</span>
+                </div>
+                {onRetryLoadThreads && (
+                  <button
+                    type="button"
+                    onClick={onRetryLoadThreads}
+                    className="btn btn-secondary btn-sm"
+                    style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11 }}
+                  >
+                    <RotateCw size={11} />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
+            )}
+            {loadingThreads && threads.length === 0 ? (
+              <div className="rc-chat-thread-empty" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                <Loader2 size={13} className="animate-spin" />
+                <span>Loading conversations…</span>
+              </div>
+            ) : !threadsError && threads.length === 0 ? (
               <div className="rc-chat-thread-empty">No conversations yet.</div>
             ) : (
               threads.map((thread) => {
@@ -142,9 +169,9 @@ export default function ChatSidebar({
 
           <div
             className="rc-chat-sidebar-footnote"
-            title="Chat history is saved in this browser's localStorage (not synced to server)"
+            title="Chat threads and messages are persisted on the server"
           >
-            Stored locally in browser
+            Synced with server
           </div>
         </div>
       </aside>

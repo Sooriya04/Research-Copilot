@@ -116,7 +116,7 @@ test('ChatView composes modular chat components with stop, retry, citations, str
   assert.ok(!chatSrc.includes('enrichPaperGrounding'));
 
   const sidebarSrc = fs.readFileSync(path.resolve('src/components/chat/ChatSidebar.jsx'), 'utf8');
-  assert.ok(sidebarSrc.includes('Stored locally in browser'));
+  assert.ok(sidebarSrc.includes('Synced with server'));
   assert.ok(sidebarSrc.includes('New Chat'));
 
   const ctxSrc = fs.readFileSync(path.resolve('src/components/chat/ContextChip.jsx'), 'utf8');

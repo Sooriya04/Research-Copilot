@@ -326,3 +326,242 @@ export function renameChatThread(threads, threadId, newTitle) {
 export function deleteChatThread(threads, threadId) {
   return (Array.isArray(threads) ? threads : []).filter((t) => t.id !== threadId);
 }
+
+// ── Server-backed Chat Threads API & One-Time Migration ──────────────────────
+
+export const THREADS_MIGRATED_FLAG_KEY = 'rc_threads_migrated_v1';
+
+async function readApiError(res, fallbackMessage) {
+  try {
+    const text = await res.text();
+    if (!text) return fallbackMessage;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.detail) {
+        return typeof parsed.detail === 'string' ? parsed.detail : JSON.stringify(parsed.detail);
+      }
+    } catch {
+      // plain text error body
+    }
+    return text;
+  } catch {
+    return fallbackMessage;
+  }
+}
+
+export async function fetchChatThreads(
+  workspaceId = null,
+  { limit = 50, offset = 0, fetchFn = fetch, signal } = {}
+) {
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  params.set('offset', String(offset));
+  if (workspaceId && workspaceId !== 'default') {
+    params.set('workspace_id', workspaceId);
+  }
+  const res = await fetchFn(`/api/v1/chat/threads?${params.toString()}`, { signal });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to load chat threads (${res.status})`));
+  }
+  const data = await res.json();
+  return {
+    threads: Array.isArray(data?.threads) ? data.threads : [],
+    total: Number(data?.total || 0),
+    limit: Number(data?.limit || limit),
+    offset: Number(data?.offset || offset),
+  };
+}
+
+export async function createRemoteChatThread(
+  { workspaceId = null, title = 'New Chat', paperId = null, clientId = null } = {},
+  { fetchFn = fetch } = {}
+) {
+  const payload = { title: String(title || 'New Chat').trim() || 'New Chat' };
+  if (workspaceId && workspaceId !== 'default') {
+    payload.workspace_id = workspaceId;
+  }
+  if (paperId) {
+    payload.paper_id = paperId;
+  }
+  if (clientId) {
+    payload.client_id = clientId;
+  }
+  const res = await fetchFn('/api/v1/chat/threads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to create chat thread (${res.status})`));
+  }
+  return res.json();
+}
+
+export async function renameRemoteChatThread(threadId, newTitle, { fetchFn = fetch } = {}) {
+  const clean = String(newTitle || '').trim();
+  if (!clean) {
+    throw new Error('Thread title cannot be empty.');
+  }
+  const res = await fetchFn(`/api/v1/chat/threads/${encodeURIComponent(threadId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: clean }),
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to rename chat thread (${res.status})`));
+  }
+  return res.json();
+}
+
+export async function deleteRemoteChatThread(threadId, { fetchFn = fetch } = {}) {
+  const res = await fetchFn(`/api/v1/chat/threads/${encodeURIComponent(threadId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to delete chat thread (${res.status})`));
+  }
+  return res.json();
+}
+
+export async function fetchThreadMessages(
+  threadId,
+  { limit = 50, beforeId = null, fetchFn = fetch, signal } = {}
+) {
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  if (beforeId != null) {
+    params.set('before_id', String(beforeId));
+  }
+  const res = await fetchFn(
+    `/api/v1/chat/threads/${encodeURIComponent(threadId)}/messages?${params.toString()}`,
+    { signal }
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Failed to load thread messages (${res.status})`));
+  }
+  const data = await res.json();
+  return {
+    thread_id: data?.thread_id || threadId,
+    messages: Array.isArray(data?.messages) ? data.messages : [],
+    has_more: Boolean(data?.has_more),
+    next_before_id: data?.next_before_id ?? null,
+    limit: Number(data?.limit || limit),
+  };
+}
+
+function collectStorageKeys(storage) {
+  if (!storage) return [];
+  if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+    const keys = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k) keys.push(k);
+    }
+    return keys;
+  }
+  return Object.keys(storage);
+}
+
+/**
+ * Collect legacy localStorage chat threads (`rc_chat_threads_*` and `rc_chat_history_*`).
+ * Never mutates or deletes existing localStorage entries.
+ */
+export function collectLegacyChatThreads(storage) {
+  if (!storage) return [];
+  const keys = collectStorageKeys(storage);
+  const threadsByKey = new Map();
+  const seenClientIds = new Set();
+  const collected = [];
+
+  for (const key of keys) {
+    if (!key.startsWith('rc_chat_threads_')) continue;
+    const wsKey = key.slice('rc_chat_threads_'.length) || 'default';
+    const workspaceId = wsKey === 'default' ? null : wsKey;
+    try {
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) continue;
+      threadsByKey.set(wsKey, parsed.length);
+      for (let i = 0; i < parsed.length; i += 1) {
+        const item = parsed[i];
+        if (!item || typeof item !== 'object') continue;
+        const cid = String(item.client_id || item.id || `legacy-${wsKey}-${i}`).trim();
+        if (!cid || seenClientIds.has(cid)) continue;
+        seenClientIds.add(cid);
+        collected.push({
+          ...item,
+          id: cid,
+          workspace_id: item.workspace_id ?? workspaceId,
+        });
+      }
+    } catch {
+      // Skip malformed legacy payload
+    }
+  }
+
+  for (const key of keys) {
+    if (!key.startsWith('rc_chat_history_')) continue;
+    const wsKey = key.slice('rc_chat_history_'.length) || 'default';
+    if ((threadsByKey.get(wsKey) || 0) > 0) continue;
+    const workspaceId = wsKey === 'default' ? null : wsKey;
+    try {
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      const msgs = JSON.parse(raw);
+      if (!Array.isArray(msgs) || msgs.length === 0) continue;
+      const cid = `legacy-history-${wsKey}`;
+      if (seenClientIds.has(cid)) continue;
+      seenClientIds.add(cid);
+      const firstUser = msgs.find((m) => m?.role === 'user');
+      const title = firstUser?.content
+        ? String(firstUser.content).trim().slice(0, 60)
+        : 'Imported conversation';
+      collected.push({
+        id: cid,
+        workspace_id: workspaceId,
+        title: title || 'Imported conversation',
+        messages: msgs.filter((m) => m && typeof m === 'object' && m.role),
+      });
+    } catch {
+      // Skip malformed legacy history payload
+    }
+  }
+
+  return collected;
+}
+
+/**
+ * One-time migration of legacy localStorage chat threads to POST /api/v1/chat/threads/import.
+ * Sets `rc_threads_migrated_v1` ONLY after a successful response and keeps localStorage intact as backup.
+ */
+export async function migrateLegacyChatThreadsOnce({ storage, fetchFn = fetch } = {}) {
+  if (!storage) return { migrated: false, reason: 'no_storage' };
+  if (storage.getItem(THREADS_MIGRATED_FLAG_KEY) === 'true') {
+    return { migrated: false, reason: 'already_migrated' };
+  }
+
+  const legacyThreads = collectLegacyChatThreads(storage);
+  if (legacyThreads.length === 0) {
+    storage.setItem(THREADS_MIGRATED_FLAG_KEY, 'true');
+    return { migrated: false, reason: 'empty', imported_count: 0, skipped_count: 0 };
+  }
+
+  const res = await fetchFn('/api/v1/chat/threads/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ threads: legacyThreads }),
+  });
+
+  if (!res.ok) {
+    throw new Error(await readApiError(res, `Legacy chat migration failed (${res.status})`));
+  }
+
+  const result = await res.json();
+  storage.setItem(THREADS_MIGRATED_FLAG_KEY, 'true');
+  return {
+    migrated: true,
+    imported_count: Number(result?.imported_count || 0),
+    skipped_count: Number(result?.skipped_count || 0),
+  };
+}

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { EvidenceInspectionPanel, EvidenceDrawer } from '../components/reader/EvidenceDrawer';
 import ModelConfigModal from '../components/modals/ModelConfigModal';
@@ -8,11 +8,12 @@ import ChatHeader from '../components/chat/ChatHeader';
 import ChatMessageList from '../components/chat/ChatMessageList';
 import ChatComposer from '../components/chat/ChatComposer';
 import {
-  createChatThread,
-  loadChatThreads,
-  saveChatThreads,
-  renameChatThread,
-  deleteChatThread,
+  fetchChatThreads,
+  createRemoteChatThread,
+  renameRemoteChatThread,
+  deleteRemoteChatThread,
+  fetchThreadMessages,
+  migrateLegacyChatThreadsOnce,
   recordUploadedPapers,
   normalizeChatCitations,
   getPaperIdentity,
@@ -45,14 +46,19 @@ const RESEARCH_MODES = [
 
 const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
 
-function initThreadsForWorkspace(wsKey) {
-  const loaded = loadChatThreads(wsKey, getStorage());
-  if (loaded.length > 0) return loaded;
-  return [createChatThread('New conversation', [])];
-}
+const EMPTY_THREAD_META = {
+  messages: [],
+  hasMore: false,
+  nextBeforeId: null,
+  loaded: false,
+  loading: false,
+  loadingOlder: false,
+  error: null,
+};
 
 export default function ChatView() {
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     workspaces,
     activeWorkspace,
@@ -66,22 +72,26 @@ export default function ChatView() {
     navigateToCitation,
   } = useApp();
 
-  const activeWsKey = activeWorkspace?.id || 'default';
-  const loadedWsKeyRef = useRef(activeWsKey);
+  const activeWsId = activeWorkspace?.id || null;
+  const activeWsKey = activeWsId || 'default';
+  const loadedWsKeyRef = useRef(null);
+  const migrationRanRef = useRef(false);
+  const threadsAbortRef = useRef(null);
   const abortControllerRef = useRef(null);
 
-  const [threads, setThreads] = useState(() => initThreadsForWorkspace(activeWsKey));
-  const [activeThreadId, setActiveThreadId] = useState(() => {
-    const initial = initThreadsForWorkspace(activeWsKey);
-    return initial[0]?.id || null;
-  });
+  const [threads, setThreads] = useState([]);
+  const [activeThreadId, setActiveThreadId] = useState(null);
+  const [loadingThreads, setLoadingThreads] = useState(true);
+  const [threadsError, setThreadsError] = useState(null);
+  const [threadMessagesMap, setThreadMessagesMap] = useState({});
   const [showThreadSidebar, setShowThreadSidebar] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1100 : true
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0] || null;
-  const messages = activeThread?.messages || [];
+  const activeThread = threads.find((t) => t.id === activeThreadId) || null;
+  const activeThreadState = (activeThreadId && threadMessagesMap[activeThreadId]) || EMPTY_THREAD_META;
+  const messages = activeThreadState.messages || [];
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -126,7 +136,128 @@ export default function ChatView() {
     loadProviders();
   }, []);
 
-  // Reload threads when active workspace changes (before persistence runs)
+  const loadMessagesForThread = useCallback(
+    async (threadId, { beforeId = null } = {}) => {
+      if (!threadId) return;
+      const isOlder = beforeId != null;
+
+      setThreadMessagesMap((prev) => {
+        const cur = prev[threadId] || EMPTY_THREAD_META;
+        return {
+          ...prev,
+          [threadId]: {
+            ...cur,
+            loading: !isOlder,
+            loadingOlder: isOlder,
+            error: null,
+          },
+        };
+      });
+
+      try {
+        const page = await fetchThreadMessages(threadId, { limit: 50, beforeId });
+        const normalized = page.messages.map((m) => ({
+          ...m,
+          citations: normalizeChatCitations(m.citations, activeReaderPaper),
+          web_sources: Array.isArray(m.web_sources) ? m.web_sources : [],
+          timestamp: m.created_at,
+        }));
+
+        setThreadMessagesMap((prev) => {
+          const cur = prev[threadId] || EMPTY_THREAD_META;
+          let nextMessages = normalized;
+          if (isOlder) {
+            const existingIds = new Set(cur.messages.map((m) => m.id));
+            const uniqueOlder = normalized.filter((m) => !existingIds.has(m.id));
+            nextMessages = [...uniqueOlder, ...cur.messages];
+          }
+          return {
+            ...prev,
+            [threadId]: {
+              ...cur,
+              messages: nextMessages,
+              hasMore: page.has_more,
+              nextBeforeId: page.next_before_id,
+              loaded: true,
+              loading: false,
+              loadingOlder: false,
+              error: null,
+            },
+          };
+        });
+      } catch (err) {
+        setThreadMessagesMap((prev) => {
+          const cur = prev[threadId] || EMPTY_THREAD_META;
+          return {
+            ...prev,
+            [threadId]: {
+              ...cur,
+              loading: false,
+              loadingOlder: false,
+              error: err?.message || 'Failed to load conversation messages.',
+            },
+          };
+        });
+      }
+    },
+    [activeReaderPaper]
+  );
+
+  const loadWorkspaceThreads = useCallback(
+    async (preferredThreadId = null) => {
+      if (threadsAbortRef.current) {
+        threadsAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      threadsAbortRef.current = controller;
+
+      setLoadingThreads(true);
+      setThreadsError(null);
+
+      try {
+        if (!migrationRanRef.current) {
+          migrationRanRef.current = true;
+          try {
+            await migrateLegacyChatThreadsOnce({ storage: getStorage() });
+          } catch (migErr) {
+            setChatError(migErr?.message || 'Failed to migrate legacy browser chat history.');
+          }
+        }
+
+        const data = await fetchChatThreads(activeWsId, {
+          limit: 50,
+          offset: 0,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+
+        const list = data.threads;
+        setThreads(list);
+        const requestedId =
+          preferredThreadId ||
+          new URLSearchParams(location.search).get('thread');
+        const targetId =
+          (requestedId && list.some((t) => t.id === requestedId) ? requestedId : null) ||
+          list[0]?.id ||
+          null;
+        setActiveThreadId(targetId);
+
+        if (targetId) {
+          loadMessagesForThread(targetId);
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        setThreadsError(err?.message || 'Failed to load chat threads.');
+      } finally {
+        if (threadsAbortRef.current === controller) {
+          setLoadingThreads(false);
+        }
+      }
+    },
+    [activeWsId, location.search, loadMessagesForThread]
+  );
+
+  // Load server threads on mount and when active workspace changes
   useEffect(() => {
     if (loadedWsKeyRef.current === activeWsKey) return;
     if (abortControllerRef.current) {
@@ -134,65 +265,99 @@ export default function ChatView() {
       abortControllerRef.current = null;
     }
     loadedWsKeyRef.current = activeWsKey;
-    const loaded = initThreadsForWorkspace(activeWsKey);
-    setThreads(loaded);
-    setActiveThreadId(loaded[0]?.id || null);
     setLoading(false);
     setStreaming(false);
     setChatError(null);
-  }, [activeWsKey]);
+    loadWorkspaceThreads();
+  }, [activeWsKey, loadWorkspaceThreads]);
 
-  // Persist threads per active workspace (including global 'default')
   useEffect(() => {
-    if (loadedWsKeyRef.current !== activeWsKey) return;
-    saveChatThreads(activeWsKey, threads, getStorage(), activeThreadId);
-  }, [threads, activeThreadId, activeWsKey]);
-
-  const updateThreadMessages = useCallback((threadId, updater) => {
-    setThreads((prev) =>
-      prev.map((t) => {
-        if (t.id !== threadId) return t;
-        const nextMsgs = typeof updater === 'function' ? updater(t.messages || []) : updater;
-        const firstUser = nextMsgs.find((m) => m?.role === 'user');
-        const nextTitle =
-          t.title === 'New conversation' && firstUser?.content
-            ? String(firstUser.content).trim().slice(0, 42)
-            : t.title;
-        return {
-          ...t,
-          title: nextTitle,
-          messages: nextMsgs,
-          updatedAt: new Date().toISOString(),
-        };
-      })
-    );
+    return () => {
+      if (threadsAbortRef.current) threadsAbortRef.current.abort();
+    };
   }, []);
 
-  const handleNewThread = () => {
-    const fresh = createChatThread('New conversation', []);
-    setThreads((prev) => [fresh, ...prev]);
-    setActiveThreadId(fresh.id);
+  const updateThreadMessages = useCallback((threadId, updater) => {
+    setThreadMessagesMap((prev) => {
+      const cur = prev[threadId] || EMPTY_THREAD_META;
+      const nextMsgs = typeof updater === 'function' ? updater(cur.messages || []) : updater;
+      return {
+        ...prev,
+        [threadId]: {
+          ...cur,
+          messages: nextMsgs,
+          loaded: true,
+        },
+      };
+    });
+  }, []);
+
+  const refreshThreadMetadataQuietly = useCallback(async () => {
+    try {
+      const data = await fetchChatThreads(activeWsId, { limit: 50, offset: 0 });
+      setThreads(data.threads);
+    } catch {
+      // Non-fatal metadata refresh after message generation
+    }
+  }, [activeWsId]);
+
+  const handleNewThread = async () => {
     setChatError(null);
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      setShowThreadSidebar(false);
+    try {
+      const created = await createRemoteChatThread({
+        workspaceId: activeWsId,
+        title: 'New Chat',
+      });
+      setThreads((prev) => [created, ...prev]);
+      setThreadMessagesMap((prev) => ({
+        ...prev,
+        [created.id]: { ...EMPTY_THREAD_META, loaded: true },
+      }));
+      setActiveThreadId(created.id);
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        setShowThreadSidebar(false);
+      }
+    } catch (err) {
+      setChatError(err?.message || 'Failed to create new chat thread.');
     }
   };
 
-  const handleRenameThread = (threadId, newTitle) => {
-    setThreads((prev) => renameChatThread(prev, threadId, newTitle));
+  const handleRenameThread = async (threadId, newTitle) => {
+    const clean = String(newTitle || '').trim();
+    if (!clean) return;
+    const previousThreads = threads;
+    setThreads((prev) =>
+      prev.map((t) => (t.id === threadId ? { ...t, title: clean } : t))
+    );
+    try {
+      const updated = await renameRemoteChatThread(threadId, clean);
+      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+    } catch (err) {
+      setThreads(previousThreads);
+      setChatError(err?.message || 'Failed to rename chat thread.');
+    }
   };
 
-  const handleDeleteThread = (threadId) => {
-    const remaining = deleteChatThread(threads, threadId);
-    if (remaining.length === 0) {
-      const fresh = createChatThread('New conversation', []);
-      setThreads([fresh]);
-      setActiveThreadId(fresh.id);
-      return;
-    }
+  const handleDeleteThread = async (threadId) => {
+    const previousThreads = threads;
+    const previousActiveId = activeThreadId;
+    const remaining = threads.filter((t) => t.id !== threadId);
+
     setThreads(remaining);
     if (activeThreadId === threadId) {
-      setActiveThreadId(remaining[0].id);
+      const nextId = remaining[0]?.id || null;
+      setActiveThreadId(nextId);
+      if (nextId && !threadMessagesMap[nextId]?.loaded) {
+        loadMessagesForThread(nextId);
+      }
+    }
+
+    try {
+      await deleteRemoteChatThread(threadId);
+    } catch (err) {
+      setThreads(previousThreads);
+      setActiveThreadId(previousActiveId);
+      setChatError(err?.message || 'Failed to delete chat thread.');
     }
   };
 
@@ -232,9 +397,12 @@ export default function ChatView() {
       headers: { 'Content-Type': 'application/json' },
       signal,
       body: JSON.stringify({
+        thread_id: targetThreadId,
         messages: newHistory.map((m) => ({ role: m.role, content: m.content })),
         provider: selectedProviderId || undefined,
         model: selectedModel || undefined,
+        paper_referenced: activeReaderPaper?.title || null,
+        mode: researchMode,
       }),
     });
     if (!streamRes.ok || !streamRes.body) {
@@ -279,8 +447,8 @@ export default function ChatView() {
     return accumulated;
   };
 
-  const sendMessageInternal = async (queryText, existingHistory) => {
-    const targetThreadId = activeThread?.id;
+  const sendMessageInternal = async (queryText, existingHistory, explicitThreadId = null) => {
+    const targetThreadId = explicitThreadId || activeThread?.id;
     if (!targetThreadId) return;
 
     const controller = new AbortController();
@@ -296,6 +464,7 @@ export default function ChatView() {
         try {
           const streamed = await streamMessage(targetThreadId, existingHistory, assistantId, controller.signal);
           if (streamed.trim().length > 0) {
+            refreshThreadMetadataQuietly();
             return;
           }
         } catch (streamErr) {
@@ -307,6 +476,7 @@ export default function ChatView() {
       }
 
       const chatPayload = {
+        thread_id: targetThreadId,
         messages: existingHistory.map((m) => ({
           role: m.role,
           content: m.content,
@@ -350,6 +520,7 @@ export default function ChatView() {
           timestamp: new Date().toISOString(),
         },
       ]);
+      refreshThreadMetadataQuietly();
     } catch (err) {
       if (err?.name === 'AbortError') return;
       setChatError(err?.message || 'Unable to reach AI Research engine.');
@@ -374,8 +545,29 @@ export default function ChatView() {
 
   const handleSendMessage = async (textToSend = null) => {
     const query = (textToSend || input).trim();
-    if (!query || loading || !activeThread) return;
+    if (!query || loading) return;
 
+    let targetThreadId = activeThread?.id;
+    if (!targetThreadId) {
+      try {
+        const created = await createRemoteChatThread({
+          workspaceId: activeWsId,
+          title: 'New Chat',
+        });
+        targetThreadId = created.id;
+        setThreads((prev) => [created, ...prev]);
+        setThreadMessagesMap((prev) => ({
+          ...prev,
+          [created.id]: { ...EMPTY_THREAD_META, loaded: true },
+        }));
+        setActiveThreadId(created.id);
+      } catch (err) {
+        setChatError(err?.message || 'Failed to start a chat thread.');
+        return;
+      }
+    }
+
+    const currentMsgs = threadMessagesMap[targetThreadId]?.messages || [];
     const userMsg = {
       id: `user-${Date.now()}`,
       role: 'user',
@@ -383,10 +575,10 @@ export default function ChatView() {
       timestamp: new Date().toISOString(),
     };
 
-    const newHistory = [...messages, userMsg];
-    updateThreadMessages(activeThread.id, newHistory);
+    const newHistory = [...currentMsgs, userMsg];
+    updateThreadMessages(targetThreadId, newHistory);
     setInput('');
-    await sendMessageInternal(query, newHistory);
+    await sendMessageInternal(query, newHistory, targetThreadId);
   };
 
   const handleRetryLast = async () => {
@@ -475,11 +667,17 @@ export default function ChatView() {
         activeThreadId={activeThread?.id}
         workspaceLabel={activeWorkspace?.title || 'Global'}
         isOpen={showThreadSidebar}
+        loadingThreads={loadingThreads}
+        threadsError={threadsError}
+        onRetryLoadThreads={() => loadWorkspaceThreads()}
         onCloseMobile={() => setShowThreadSidebar(false)}
         onNewThread={handleNewThread}
         onSelectThread={(id) => {
           setActiveThreadId(id);
           setChatError(null);
+          if (!threadMessagesMap[id]?.loaded && !threadMessagesMap[id]?.loading) {
+            loadMessagesForThread(id);
+          }
           if (typeof window !== 'undefined' && window.innerWidth < 768) {
             setShowThreadSidebar(false);
           }
@@ -526,11 +724,23 @@ export default function ChatView() {
           messages={messages}
           loading={loading}
           streaming={streaming}
+          loadingMessages={activeThreadState.loading}
+          loadingOlder={activeThreadState.loadingOlder}
+          hasMoreMessages={activeThreadState.hasMore}
+          messagesError={activeThreadState.error}
           copiedIndex={copiedIndex}
           suggestedActions={SUGGESTED_ACTIONS}
           onSendPrompt={handleSendMessage}
           onCopyMessage={handleCopyMessage}
           onRetryLast={handleRetryLast}
+          onLoadOlder={() => {
+            if (activeThreadId && activeThreadState.nextBeforeId != null) {
+              loadMessagesForThread(activeThreadId, { beforeId: activeThreadState.nextBeforeId });
+            }
+          }}
+          onRetryLoadMessages={() => {
+            if (activeThreadId) loadMessagesForThread(activeThreadId);
+          }}
           onOpenCitation={(cit) => setActiveCitation(cit)}
           onOpenCitationInReader={handleOpenCitationInReader}
           onOpenDrawer={(sources) => setDrawerSources(sources)}
