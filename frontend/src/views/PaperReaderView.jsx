@@ -147,7 +147,12 @@ const SAMPLE_PAPERS = [
 
 export default function PaperReaderView() {
   const navigate = useNavigate();
-  const { activeReaderPaper, setActiveReaderPaper } = useApp();
+  const {
+    activeReaderPaper,
+    setActiveReaderPaper,
+    pendingCitationTarget,
+    clearPendingCitationTarget,
+  } = useApp();
 
   const [inputVal, setInputVal] = useState('');
   const [loading, setLoading] = useState(false);
@@ -303,6 +308,17 @@ export default function PaperReaderView() {
       }
     }
   };
+
+  // Consume pendingCitationTarget dispatched from Research Chat / citation chips
+  useEffect(() => {
+    if (!pendingCitationTarget || convertedPages.length === 0) return;
+    handleHighlightEvidence({
+      page: pendingCitationTarget.page || 1,
+      quote: pendingCitationTarget.excerpt || '',
+      highlight_rects: pendingCitationTarget.highlight_rects || [],
+    });
+    clearPendingCitationTarget();
+  }, [pendingCitationTarget, convertedPages.length, clearPendingCitationTarget]);
 
   const handleExportHtml = () => {
     if (convertedPages.length === 0 || exportingHtml) return;

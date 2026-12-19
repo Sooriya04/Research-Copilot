@@ -217,3 +217,35 @@ export function listRecentConversations(workspaces = [], storage) {
     return tb - ta;
   });
 }
+
+/**
+ * Normalize backend citation objects (from /api/v1/chat/message or /api/v1/papers/:id/chat)
+ * into the shape expected by CitationChip, EvidenceInspectionPanel, and EvidenceDrawer.
+ * Never fabricates citations when the backend returns none.
+ */
+export function normalizeChatCitations(citations, paper = null) {
+  if (!Array.isArray(citations) || citations.length === 0) return [];
+  const defaultPaperId = paper ? getPaperIdentity(paper) : null;
+  const defaultPaperTitle = paper?.title || null;
+
+  return citations
+    .filter(Boolean)
+    .map((c, idx) => {
+      const page = Number.parseInt(c.page || c.page_number, 10);
+      const validPage = Number.isFinite(page) && page > 0 ? page : 1;
+      const quote = c.quote || c.excerpt || c.content || '';
+      const section = c.section || '';
+      return {
+        id: c.id || c.chunk_id || `cite-${validPage}-${idx}`,
+        type: c.type || 'text',
+        page: validPage,
+        section,
+        quote,
+        label: c.label || (section ? `p.${validPage} · ${section.slice(0, 22)}` : `p.${validPage}`),
+        score: typeof c.score === 'number' ? c.score : null,
+        highlight_rects: Array.isArray(c.highlight_rects) ? c.highlight_rects : [],
+        paper_id: c.paper_id || defaultPaperId,
+        paper_title: c.paper_title || defaultPaperTitle,
+      };
+    });
+}

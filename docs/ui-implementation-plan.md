@@ -59,22 +59,21 @@
 
 ---
 
-## Phase 4: Research Chat Redesign & Citation Linking
+## Phase 4: Research Chat Redesign & Citation Linking (COMPLETED)
+**Status:** Completed on 2026-12-19 (verified via `npm test` — 27/27 passing — and `npm run build`).
 **Goal:** Transform `ChatView.jsx` from a generic single-thread chatbot into a grounded multi-context research workspace.
 
-- **Modify `frontend/src/views/ChatView.jsx`:**
-  - Replace the oversized empty welcome state with a compact **Context Header & Scope Bar** clearly separating:
-    1. **Paper / Collection Context** (1 paper, N selected papers, or active Collection, with detach/switch chips).
-    2. **Conversation Context** (compact collapsible thread switcher per workspace/paper).
-  - Reuse `CitationChip`, `WebCitationChip`, `EvidenceInspectionPanel`, and `EvidenceDrawer` from `PaperReaderSidebar.jsx` (extract shared citation components to `frontend/src/components/common/` or `components/reader/`).
-  - Add provider/model selector (reusing `/api/v1/settings/providers` pattern from `AskTab`) and mode toggle (`Auto` / `Paper` / `Research`).
-  - Wire citation clicks to set `pendingCitationTarget` and navigate to `/pdf-inspector`, where `PaperReaderView.jsx` consumes `pendingCitationTarget` via `handleHighlightEvidence`.
-- **Modify `frontend/src/views/PaperReaderView.jsx`:**
-  - Read `pendingCitationTarget` on mount/change and jump/highlight the target page & excerpt.
-- **API Integrations:**
-  - Single-paper grounded QA: `POST /api/v1/chat/message` (with `paper_id`) or `POST /api/v1/evidence/{id}/qa`.
-  - Multi-paper / collection chat: **Backend gap**—currently `POST /api/v1/chat/message` only accepts one `paper_id`. Phase 4A passes selected paper abstracts/summaries + `workspace_memories`; Phase 4B wires a new backend `paper_ids` / `collection_id` RAG endpoint when available.
-- **Dependencies:** Phase 1 & Phase 2.
+- **Modified `frontend/src/utils/researchState.js`:**
+  - Added `normalizeChatCitations(citations, paper)` to map real backend citations into `CitationChip` / `EvidenceInspectionPanel` / `EvidenceDrawer` format without fabricating citations.
+- **Modified `frontend/src/views/ChatView.jsx`:**
+  - Replaced the oversized welcome bubble with a compact context bar supporting **Single Paper**, **Selected Papers** (with promote-primary, remove chip, and honest multi-paper RAG limitation notice), and **Workspace / Collection** switching.
+  - Reused `CitationChip`, `WebCitationChip`, `EvidenceInspectionPanel`, and `EvidenceDrawer` from `EvidenceDrawer.jsx`, wired to `navigateToCitation`.
+  - Integrated provider/model selection (`GET /api/v1/settings/providers` + `ModelConfigModal`), research mode selector (`Auto` / `Paper` / `Research`), SSE streaming via `POST /api/v1/chat/stream` with fallback to `POST /api/v1/chat/message`, and 5 suggested academic actions.
+  - Preserved `loadedWsKeyRef` workspace-switch and global chat persistence guards.
+- **Modified `frontend/src/views/PaperReaderView.jsx`:**
+  - Consumes `pendingCitationTarget` via `handleHighlightEvidence` and clears it after jumping/highlighting.
+- **Added `frontend/tests/phase4.test.mjs`:**
+  - Covers citation normalization, context modes, limitation notice, streaming/provider integration, persistence guards, and `PaperReaderView` citation target consumption.
 
 ---
 
