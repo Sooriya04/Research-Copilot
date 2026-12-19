@@ -24,6 +24,7 @@ const LibraryView = lazy(() => import('./views/LibraryView'));
 const SettingsView = lazy(() => import('./views/SettingsView'));
 const NoveltyStudioView = lazy(() => import('./views/NoveltyStudioView'));
 const PaperComparisonView = lazy(() => import('./views/PaperComparisonView'));
+const ResearchAnalysisView = lazy(() => import('./views/ResearchAnalysisView'));
 
 export default function App() {
   const navigate = useNavigate();
@@ -73,7 +74,8 @@ export default function App() {
               <Route path="/compare" element={<PaperComparisonView />} />
               <Route path="/matrix" element={<PaperComparisonView />} />
               <Route path="/paper-comparison" element={<PaperComparisonView />} />
-              <Route path="/novelty" element={<NoveltyStudioView />} />
+              <Route path="/novelty" element={<ResearchAnalysisView />} />
+              <Route path="/analysis" element={<ResearchAnalysisView />} />
               <Route path="/novelty-studio" element={<NoveltyStudioView />} />
               <Route path="/litgraph" element={<LitGraphView />} />
               <Route path="/pdf-inspector" element={<PaperReaderView />} />

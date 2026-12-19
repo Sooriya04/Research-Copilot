@@ -77,19 +77,23 @@
 
 ---
 
-## Phase 5: Research Analysis Hub
-**Goal:** Unify Literature Review, Paper Comparison, Gap Analysis, and Proposal Generation under `/analysis` without duplicating backend logic.
+## Phase 5: Research Analysis Hub (COMPLETED)
+**Status:** Completed on 2026-12-19 (verified via `npm test` — 30/30 passing — and `npm run build`).
+**Goal:** Unify Literature Review, Paper Comparison, Gap Analysis, Knowledge Graph, Benchmarks & Experiment Studio, and Manuscript under `/novelty` and `/analysis` without duplicating existing modules.
 
-- **Create `frontend/src/views/ResearchAnalysisView.jsx`** (route `/analysis`):
-  - Shared top **Context Bar** showing active Collection and `selectedPapers` (with quick picker from Library).
-  - Sub-tabs:
-    1. **Paper Comparison** — embeds `PaperComparisonView` fed by `selectedPapers` + `POST /api/v1/papers/compare`.
-    2. **Research Gaps** — embeds `GapsPanel` / `POST /api/v1/papers/extract-gaps` + `GET /api/v1/graph/gaps`.
-    3. **Proposal Generation** — embeds `NoveltyStudioPage` (`views/novelty/`) fed by `selectedPapers` + `activeWorkspace`.
-    4. **Literature Review** — consumes `POST /api/v1/papers/compare` (`synthesis_summary`, `shared_methods`, `shared_datasets`, `cross_paper_gaps`) and `POST /api/v1/manuscript/draft` for structured review output.
-    5. **Graph & Benchmarks** (secondary sub-tabs/links to `KnowledgeGraphView`, `LitGraphView`, `BenchmarksView`).
-- **Dependencies:** Phase 1–3 (`selectedPapers` and Collection context).
-- **Risks:** `KnowledgeGraphView.jsx` (3,507 lines) is heavy; keep it lazy-loaded as a sub-tab or route link rather than bundling it eagerly into `/analysis`.
+- **Created `frontend/src/views/ResearchAnalysisView.jsx`:**
+  - Compact shared **Selected Paper Context Bar** consuming `AppContext` `selectedPapers` (max 5), with details modal trigger, Paper Reader jump, remove/clear actions, and empty-state links to **Discover** (`/search`) and **Library** (`/library`).
+  - Lazy-loaded module tabs synced with `?tab=...` query params and an `Open Standalone` shortcut to each legacy route:
+    1. **Research Gaps & Novelty** (`NoveltyStudioView`)
+    2. **Paper Comparison** (`PaperComparisonView`)
+    3. **Knowledge Graph** (`KnowledgeGraphView`)
+    4. **Benchmarks & Experiment Studio** (`BenchmarksView`)
+    5. **Manuscript** (`ManuscriptView`, explicitly badged `Placeholder` — UI is currently "Coming Soon" though `POST /api/v1/manuscript/draft` exists on the backend)
+- **Modified `frontend/src/App.jsx`, `TopHeader.jsx`, and `SelectionActionBar.jsx`:**
+  - Registered `ResearchAnalysisView` at `/novelty` and `/analysis` while keeping `/novelty-studio`, `/compare`, `/matrix`, `/paper-comparison`, `/knowledge-graph`, `/experiment-studio`, and `/manuscript` intact.
+  - Updated `SelectionActionBar` `Analyze Selected` to open `/novelty?tab=compare`.
+- **Added `frontend/tests/phase5.test.mjs`:**
+  - Covers hub module reuse, shared paper context, Manuscript placeholder status, and legacy route preservation.
 
 ---
 

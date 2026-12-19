@@ -27,7 +27,7 @@ export default function SelectionActionBar({ onFeedback }) {
   };
 
   const handleAnalyzeSelected = () => {
-    navigate('/compare');
+    navigate('/novelty?tab=compare');
   };
 
   const handleSaveSelected = async () => {
