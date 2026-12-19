@@ -2,7 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeChatCitations } from '../src/utils/researchState.js';
+import {
+  normalizeChatCitations,
+  getChatThreadsKey,
+  createChatThread,
+  loadChatThreads,
+  saveChatThreads,
+  renameChatThread,
+  deleteChatThread,
+  saveChatHistory,
+  loadChatHistory,
+} from '../src/utils/researchState.js';
+
+function createMemoryStorage() {
+  const store = new Map();
+  return {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+}
 
 test('normalizeChatCitations maps real backend citations and never fabricates missing ones', () => {
   assert.deepEqual(normalizeChatCitations([], { id: 'p1', title: 'Paper' }), []);
@@ -40,49 +59,80 @@ test('normalizeChatCitations maps real backend citations and never fabricates mi
   assert.equal(mapped[1].quote, 'Table 2 reports perplexity.');
 });
 
-test('ChatView supports context modes, citations, streaming, provider selection, and persistence', () => {
-  const src = fs.readFileSync(path.resolve('src/views/ChatView.jsx'), 'utf8');
+test('Multi-conversation persistence: create, rename, delete, reload, and isolate per workspace', () => {
+  const storage = createMemoryStorage();
+  const t1 = createChatThread('Thread 1', [{ id: 'u1', role: 'user', content: 'Hello WS A' }]);
+  const t2 = createChatThread('Thread 2', [{ id: 'u2', role: 'user', content: 'Second WS A' }]);
 
-  // Context modes & limitation messaging
-  assert.ok(src.includes('Single Paper'));
-  assert.ok(src.includes('selectedPapers'));
-  assert.ok(src.includes('removeSelectedPaper'));
-  assert.ok(src.includes('multi-paper RAG not yet supported'));
-  assert.ok(src.includes('switchWorkspace'));
-  assert.ok(src.includes('deactivateWorkspace'));
+  saveChatThreads('ws-a', [t1, t2], storage, t2.id);
+  assert.equal(getChatThreadsKey('ws-a'), 'rc_chat_threads_ws-a');
+  // Legacy mirror updated for OverviewView Recent Conversations
+  assert.deepEqual(loadChatHistory('ws-a', storage, () => []), t2.messages);
 
-  // Persistence guards
-  assert.ok(src.includes('loadedWsKeyRef'));
-  assert.ok(src.includes('loadChatHistory'));
-  assert.ok(src.includes('saveChatHistory'));
+  const reloadedA = loadChatThreads('ws-a', storage);
+  assert.equal(reloadedA.length, 2);
+  assert.equal(reloadedA[0].title, 'Thread 1');
 
-  // Citations & evidence drawer reuse (no fake enrichPaperGrounding)
-  assert.ok(src.includes('CitationChip'));
-  assert.ok(src.includes('WebCitationChip'));
-  assert.ok(src.includes('EvidenceInspectionPanel'));
-  assert.ok(src.includes('EvidenceDrawer'));
-  assert.ok(src.includes('navigateToCitation'));
-  assert.ok(!src.includes('enrichPaperGrounding'));
+  const renamed = renameChatThread(reloadedA, t1.id, 'Attention Analysis');
+  assert.equal(renamed.find((t) => t.id === t1.id).title, 'Attention Analysis');
 
-  // Streaming & provider selector
-  assert.ok(src.includes('/api/v1/chat/stream'));
-  assert.ok(src.includes('/api/v1/chat/message'));
-  assert.ok(src.includes('/api/v1/settings/providers'));
-  assert.ok(src.includes('ModelConfigModal'));
+  const afterDelete = deleteChatThread(renamed, t2.id);
+  assert.equal(afterDelete.length, 1);
+  assert.equal(afterDelete[0].id, t1.id);
 
-  // Suggested research actions
-  for (const label of [
-    'Summarize this paper',
-    'Explain methodology',
-    'Identify limitations',
-    'Extract key findings',
-    'Explain an equation or figure',
-  ]) {
-    assert.ok(src.includes(label), `Missing suggested action: ${label}`);
+  // Workspace isolation
+  const wsB = [createChatThread('WS B Thread', [{ id: 'ub', role: 'user', content: 'Only in B' }])];
+  saveChatThreads('ws-b', wsB, storage, wsB[0].id);
+  assert.equal(loadChatThreads('ws-b', storage)[0].messages[0].content, 'Only in B');
+  assert.equal(loadChatThreads('ws-a', storage)[0].messages[0].content, 'Hello WS A');
+});
+
+test('loadChatThreads migrates legacy single-thread rc_chat_history_* seamlessly', () => {
+  const storage = createMemoryStorage();
+  saveChatHistory('legacy-ws', [{ id: 'u1', role: 'user', content: 'Explain FlashAttention' }], storage);
+
+  const migrated = loadChatThreads('legacy-ws', storage);
+  assert.equal(migrated.length, 1);
+  assert.equal(migrated[0].title, 'Explain FlashAttention');
+  assert.equal(migrated[0].messages.length, 1);
+});
+
+test('ChatView composes modular chat components with stop, retry, citations, streaming, and persistence', () => {
+  const chatSrc = fs.readFileSync(path.resolve('src/views/ChatView.jsx'), 'utf8');
+  for (const comp of ['ChatSidebar', 'ChatContextIndicator', 'ChatMessageList', 'ChatComposer']) {
+    assert.ok(chatSrc.includes(comp), `ChatView must compose ${comp}`);
   }
+  assert.ok(chatSrc.includes('AbortController'));
+  assert.ok(chatSrc.includes('handleStop'));
+  assert.ok(chatSrc.includes('handleRetryLast'));
+  assert.ok(chatSrc.includes('loadedWsKeyRef'));
+  assert.ok(chatSrc.includes('/api/v1/chat/stream'));
+  assert.ok(chatSrc.includes('/api/v1/chat/message'));
+  assert.ok(chatSrc.includes('/api/v1/settings/providers'));
+  assert.ok(chatSrc.includes('ModelConfigModal'));
+  assert.ok(chatSrc.includes('EvidenceInspectionPanel'));
+  assert.ok(chatSrc.includes('EvidenceDrawer'));
+  assert.ok(chatSrc.includes('navigateToCitation'));
+  assert.ok(!chatSrc.includes('enrichPaperGrounding'));
 
-  // Dark/light contrast preserved
-  assert.ok(src.includes("isUser ? 'var(--accent-blue, #2563eb)'"));
+  const sidebarSrc = fs.readFileSync(path.resolve('src/components/chat/ChatSidebar.jsx'), 'utf8');
+  assert.ok(sidebarSrc.includes('Stored locally in browser'));
+  assert.ok(sidebarSrc.includes('New Chat'));
+
+  const ctxSrc = fs.readFileSync(path.resolve('src/components/chat/ChatContextIndicator.jsx'), 'utf8');
+  assert.ok(ctxSrc.includes('multi-paper RAG not yet supported'));
+
+  const msgSrc = fs.readFileSync(path.resolve('src/components/chat/ChatMessage.jsx'), 'utf8');
+  assert.ok(msgSrc.includes('CitationChip'));
+  assert.ok(msgSrc.includes('WebCitationChip'));
+  assert.ok(msgSrc.includes("isUser ? 'var(--accent-blue, #2563eb)'"));
+
+  const listSrc = fs.readFileSync(path.resolve('src/components/chat/ChatMessageList.jsx'), 'utf8');
+  assert.ok(listSrc.includes('shouldStickToBottomRef'));
+
+  const composerSrc = fs.readFileSync(path.resolve('src/components/chat/ChatComposer.jsx'), 'utf8');
+  assert.ok(composerSrc.includes('Shift+Enter'));
+  assert.ok(composerSrc.includes('onStop'));
 });
 
 test('PaperReaderView consumes pendingCitationTarget via handleHighlightEvidence', () => {

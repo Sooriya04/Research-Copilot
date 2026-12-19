@@ -2,34 +2,26 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   MessageSquare,
-  Send,
-  Paperclip,
   Upload,
-  Trash2,
-  Copy,
-  Check,
-  Loader2,
-  FileText,
   Brain,
   Settings,
-  X,
-  AlertTriangle,
-  Layers,
-  BookOpen,
+  FileText,
+  PanelLeft,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import MarkdownRenderer from '../components/common/MarkdownRenderer';
-import {
-  CitationChip,
-  WebCitationChip,
-  EvidenceInspectionPanel,
-  EvidenceDrawer,
-} from '../components/reader/EvidenceDrawer';
+import { EvidenceInspectionPanel, EvidenceDrawer } from '../components/reader/EvidenceDrawer';
 import ModelConfigModal from '../components/modals/ModelConfigModal';
+import ChatSidebar from '../components/chat/ChatSidebar';
+import ChatContextIndicator from '../components/chat/ChatContextIndicator';
+import ChatMessageList from '../components/chat/ChatMessageList';
+import ChatComposer from '../components/chat/ChatComposer';
 import {
   MAX_SELECTED_PAPERS,
-  loadChatHistory,
-  saveChatHistory,
+  createChatThread,
+  loadChatThreads,
+  saveChatThreads,
+  renameChatThread,
+  deleteChatThread,
   recordUploadedPapers,
   normalizeChatCitations,
   getPaperIdentity,
@@ -64,6 +56,14 @@ const RESEARCH_MODES = [
   { value: 'research', label: 'Research' },
 ];
 
+const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
+
+function initThreadsForWorkspace(wsKey) {
+  const loaded = loadChatThreads(wsKey, getStorage());
+  if (loaded.length > 0) return loaded;
+  return [createChatThread('New conversation', [])];
+}
+
 export default function ChatView() {
   const navigate = useNavigate();
   const {
@@ -81,10 +81,17 @@ export default function ChatView() {
 
   const activeWsKey = activeWorkspace?.id || 'default';
   const loadedWsKeyRef = useRef(activeWsKey);
+  const abortControllerRef = useRef(null);
 
-  const [messages, setMessages] = useState(() =>
-    loadChatHistory(activeWsKey, typeof localStorage !== 'undefined' ? localStorage : null, () => [])
-  );
+  const [threads, setThreads] = useState(() => initThreadsForWorkspace(activeWsKey));
+  const [activeThreadId, setActiveThreadId] = useState(() => {
+    const initial = initThreadsForWorkspace(activeWsKey);
+    return initial[0]?.id || null;
+  });
+  const [showThreadSidebar, setShowThreadSidebar] = useState(true);
+
+  const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0] || null;
+  const messages = activeThread?.messages || [];
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -94,18 +101,15 @@ export default function ChatView() {
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [uploadError, setUploadError] = useState(null);
 
-  // Research mode, citations & evidence drawer
   const [researchMode, setResearchMode] = useState('auto');
   const [activeCitation, setActiveCitation] = useState(null);
   const [drawerSources, setDrawerSources] = useState(null);
 
-  // Provider & model selection (reuses /api/v1/settings/providers & ModelConfigModal)
   const [providers, setProviders] = useState([]);
   const [selectedProviderId, setSelectedProviderId] = useState('');
   const [selectedModel, setSelectedModel] = useState('');
   const [configModalOpen, setConfigModalOpen] = useState(false);
 
-  const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
 
   const loadProviders = useCallback(async () => {
@@ -124,7 +128,7 @@ export default function ChatView() {
         if (!selectedModel && preferred.model) setSelectedModel(preferred.model);
       }
     } catch {
-      // Non-fatal: backend falls back to default configured provider
+      // Backend falls back to default configured provider
     }
   }, [selectedProviderId, selectedModel]);
 
@@ -132,32 +136,82 @@ export default function ChatView() {
     loadProviders();
   }, []);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, loading]);
-
-  // Reload chat history when active workspace changes (before persistence runs)
+  // Reload threads when active workspace changes (before persistence runs)
   useEffect(() => {
     if (loadedWsKeyRef.current === activeWsKey) return;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
     loadedWsKeyRef.current = activeWsKey;
-    const loaded = loadChatHistory(
-      activeWsKey,
-      typeof localStorage !== 'undefined' ? localStorage : null,
-      () => []
-    );
-    setMessages(loaded);
+    const loaded = initThreadsForWorkspace(activeWsKey);
+    setThreads(loaded);
+    setActiveThreadId(loaded[0]?.id || null);
+    setLoading(false);
+    setStreaming(false);
     setChatError(null);
   }, [activeWsKey]);
 
-  // Persist chat per active workspace (including global 'default')
+  // Persist threads per active workspace (including global 'default')
   useEffect(() => {
     if (loadedWsKeyRef.current !== activeWsKey) return;
-    saveChatHistory(
-      activeWsKey,
-      messages,
-      typeof localStorage !== 'undefined' ? localStorage : null
+    saveChatThreads(activeWsKey, threads, getStorage(), activeThreadId);
+  }, [threads, activeThreadId, activeWsKey]);
+
+  const updateThreadMessages = useCallback((threadId, updater) => {
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== threadId) return t;
+        const nextMsgs = typeof updater === 'function' ? updater(t.messages || []) : updater;
+        const firstUser = nextMsgs.find((m) => m?.role === 'user');
+        const nextTitle =
+          t.title === 'New conversation' && firstUser?.content
+            ? String(firstUser.content).trim().slice(0, 42)
+            : t.title;
+        return {
+          ...t,
+          title: nextTitle,
+          messages: nextMsgs,
+          updatedAt: new Date().toISOString(),
+        };
+      })
     );
-  }, [messages, activeWsKey]);
+  }, []);
+
+  const handleNewThread = () => {
+    const fresh = createChatThread('New conversation', []);
+    setThreads((prev) => [fresh, ...prev]);
+    setActiveThreadId(fresh.id);
+    setChatError(null);
+  };
+
+  const handleRenameThread = (threadId, newTitle) => {
+    setThreads((prev) => renameChatThread(prev, threadId, newTitle));
+  };
+
+  const handleDeleteThread = (threadId) => {
+    setThreads((prev) => {
+      const remaining = deleteChatThread(prev, threadId);
+      if (remaining.length === 0) {
+        const fresh = createChatThread('New conversation', []);
+        setActiveThreadId(fresh.id);
+        return [fresh];
+      }
+      if (activeThreadId === threadId) {
+        setActiveThreadId(remaining[0].id);
+      }
+      return remaining;
+    });
+  };
+
+  const handleStop = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+    setStreaming(false);
+  };
 
   const primaryPaperId = activeReaderPaper ? getPaperIdentity(activeReaderPaper) : null;
   const hasMultipleSelected = Array.isArray(selectedPapers) && selectedPapers.length > 1;
@@ -188,10 +242,11 @@ export default function ChatView() {
     navigate(targetPaperId ? `/pdf-inspector?paper=${encodeURIComponent(targetPaperId)}` : '/pdf-inspector');
   };
 
-  const streamFallbackMessage = async (newHistory, assistantId) => {
+  const streamMessage = async (targetThreadId, newHistory, assistantId, signal) => {
     const streamRes = await fetch('/api/v1/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         messages: newHistory.map((m) => ({ role: m.role, content: m.content })),
         provider: selectedProviderId || undefined,
@@ -203,7 +258,7 @@ export default function ChatView() {
     }
 
     setStreaming(true);
-    setMessages((prev) => [
+    updateThreadMessages(targetThreadId, (prev) => [
       ...prev,
       { id: assistantId, role: 'assistant', content: '', timestamp: new Date().toISOString() },
     ]);
@@ -228,32 +283,24 @@ export default function ChatView() {
           const evt = JSON.parse(jsonText);
           if (evt?.content) {
             accumulated += evt.content;
-            setMessages((prev) =>
+            updateThreadMessages(targetThreadId, (prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
             );
           }
         } catch {
-          // Ignore non-JSON SSE keepalive lines
+          // Ignore non-JSON keepalive lines
         }
       }
     }
     return accumulated;
   };
 
-  const handleSendMessage = async (textToSend = null) => {
-    const query = (textToSend || input).trim();
-    if (!query || loading) return;
+  const sendMessageInternal = async (queryText, existingHistory) => {
+    const targetThreadId = activeThread?.id;
+    if (!targetThreadId) return;
 
-    const userMsg = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      content: query,
-      timestamp: new Date().toISOString(),
-    };
-
-    const newHistory = [...messages, userMsg];
-    setMessages(newHistory);
-    setInput('');
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setLoading(true);
     setStreaming(false);
     setChatError(null);
@@ -262,23 +309,23 @@ export default function ChatView() {
 
     try {
       // Single-paper RAG uses /api/v1/chat/message so backend returns real citations & web_sources.
-      // General/workspace chat tries SSE streaming via /api/v1/chat/stream when no paper_id is set.
+      // General/workspace chat streams via /api/v1/chat/stream when no paper_id is set.
       if (!primaryPaperId) {
         try {
-          const streamed = await streamFallbackMessage(newHistory, assistantId);
+          const streamed = await streamMessage(targetThreadId, existingHistory, assistantId, controller.signal);
           if (streamed.trim().length > 0) {
             return;
           }
-        } catch {
-          // Remove empty streaming placeholder before falling back to /api/v1/chat/message
-          setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+        } catch (streamErr) {
+          if (streamErr?.name === 'AbortError') return;
+          updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
         } finally {
           setStreaming(false);
         }
       }
 
       const chatPayload = {
-        messages: newHistory.map((m) => ({
+        messages: existingHistory.map((m) => ({
           role: m.role,
           content: m.content,
         })),
@@ -297,6 +344,7 @@ export default function ChatView() {
       const res = await fetch('/api/v1/chat/message', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify(chatPayload),
       });
 
@@ -307,20 +355,23 @@ export default function ChatView() {
 
       const data = await res.json();
       const normalizedCitations = normalizeChatCitations(data.citations, activeReaderPaper);
-      const botMsg = {
-        id: assistantId,
-        role: 'assistant',
-        content: data.response || '',
-        paper_referenced: data.paper_referenced || activeReaderPaper?.title || null,
-        citations: normalizedCitations,
-        web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
-        mode: data.mode || researchMode,
-        timestamp: new Date().toISOString(),
-      };
-      setMessages((prev) => [...prev, botMsg]);
+      updateThreadMessages(targetThreadId, (prev) => [
+        ...prev,
+        {
+          id: assistantId,
+          role: 'assistant',
+          content: data.response || '',
+          paper_referenced: data.paper_referenced || activeReaderPaper?.title || null,
+          citations: normalizedCitations,
+          web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
+          mode: data.mode || researchMode,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
     } catch (err) {
+      if (err?.name === 'AbortError') return;
       setChatError(err?.message || 'Unable to reach AI Research engine.');
-      setMessages((prev) => [
+      updateThreadMessages(targetThreadId, (prev) => [
         ...prev,
         {
           id: assistantId,
@@ -331,22 +382,44 @@ export default function ChatView() {
         },
       ]);
     } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
       setLoading(false);
       setStreaming(false);
     }
+  };
+
+  const handleSendMessage = async (textToSend = null) => {
+    const query = (textToSend || input).trim();
+    if (!query || loading || !activeThread) return;
+
+    const userMsg = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content: query,
+      timestamp: new Date().toISOString(),
+    };
+
+    const newHistory = [...messages, userMsg];
+    updateThreadMessages(activeThread.id, newHistory);
+    setInput('');
+    await sendMessageInternal(query, newHistory);
+  };
+
+  const handleRetryLast = async () => {
+    if (loading || !activeThread) return;
+    const withoutError = messages.filter((m, idx) => !(idx === messages.length - 1 && m.isError));
+    const lastUser = [...withoutError].reverse().find((m) => m.role === 'user');
+    if (!lastUser) return;
+    updateThreadMessages(activeThread.id, withoutError);
+    await sendMessageInternal(lastUser.content, withoutError);
   };
 
   const handleCopyMessage = (content, index) => {
     navigator.clipboard.writeText(content);
     setCopiedIndex(index);
     setTimeout(() => setCopiedIndex(null), 2000);
-  };
-
-  const handleClearChat = () => {
-    if (confirm('Clear this research chat history?')) {
-      setMessages([]);
-      setChatError(null);
-    }
   };
 
   const handlePdfUpload = async (e) => {
@@ -380,19 +453,21 @@ export default function ChatView() {
 
       const data = await res.json();
       const paper = data.paper;
-      recordUploadedPapers([paper], typeof localStorage !== 'undefined' ? localStorage : null);
+      recordUploadedPapers([paper], getStorage());
       setActiveReaderPaper(paper);
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `system-${Date.now()}`,
-          role: 'assistant',
-          content: `**Uploaded:** *${paper.title}* (${paper.total_pages || 1} pages). Context is now grounded on this document.`,
-          paper_referenced: paper.title,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
+      if (activeThread) {
+        updateThreadMessages(activeThread.id, (prev) => [
+          ...prev,
+          {
+            id: `system-${Date.now()}`,
+            role: 'assistant',
+            content: `**Uploaded:** *${paper.title}* (${paper.total_pages || 1} pages). Context is now grounded on this document.`,
+            paper_referenced: paper.title,
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+      }
     } catch (err) {
       setUploadError(err?.message || 'Upload failed.');
     } finally {
@@ -417,102 +492,74 @@ export default function ChatView() {
     <section
       id="view-chat"
       className="view-panel active"
-      style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 76px)', gap: 10 }}
+      style={{ display: 'flex', gap: 10, height: 'calc(100vh - 76px)' }}
     >
-      {/* ── Header: Title, Workspace Picker, Provider/Model & Actions ── */}
-      <div
-        style={{
-          padding: '10px 14px',
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-subtle)',
-          borderRadius: 'var(--radius-md)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: 10,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-            <MessageSquare size={16} style={{ color: 'var(--accent-blue, #2563eb)' }} />
-            <h1 style={{ fontSize: 15, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
-              Research Chat
-            </h1>
-          </div>
+      {showThreadSidebar && (
+        <ChatSidebar
+          threads={threads}
+          activeThreadId={activeThread?.id}
+          workspaceLabel={activeWorkspace?.title || 'Global'}
+          onNewThread={handleNewThread}
+          onSelectThread={(id) => {
+            setActiveThreadId(id);
+            setChatError(null);
+          }}
+          onRenameThread={handleRenameThread}
+          onDeleteThread={handleDeleteThread}
+        />
+      )}
 
-          <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>
-            {contextMode === 'single'
-              ? 'Single Paper'
-              : contextMode === 'selected'
-              ? `Selected (${selectedPapers.length}/${MAX_SELECTED_PAPERS})`
-              : contextMode === 'workspace'
-              ? 'Workspace'
-              : 'General'}
-          </span>
+      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* ── Header ── */}
+        <div
+          style={{
+            padding: '10px 14px',
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border-subtle)',
+            borderRadius: 'var(--radius-md)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowThreadSidebar((v) => !v)}
+              title={showThreadSidebar ? 'Hide conversations' : 'Show conversations'}
+              aria-label="Toggle conversations sidebar"
+              style={{ padding: '4px 7px' }}
+            >
+              <PanelLeft size={13} />
+            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <MessageSquare size={15} style={{ color: 'var(--accent-blue, #2563eb)' }} />
+              <h1 style={{ fontSize: 15, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                Research Chat
+              </h1>
+            </div>
 
-          {/* Workspace / Collection selector */}
-          <select
-            aria-label="Select workspace context"
-            value={activeWorkspace?.id || ''}
-            onChange={(e) => {
-              const id = e.target.value;
-              if (id) switchWorkspace(id);
-              else deactivateWorkspace();
-            }}
-            style={{
-              padding: '4px 8px',
-              fontSize: 11.5,
-              borderRadius: 'var(--radius-sm, 6px)',
-              border: '1px solid var(--border-subtle)',
-              background: 'var(--bg-input)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <option value="">Global Chat</option>
-            {(workspaces || []).map((ws) => (
-              <option key={ws.id} value={ws.id}>
-                {ws.title}
-              </option>
-            ))}
-          </select>
-
-          {workspaceMemories && workspaceMemories.length > 0 && (
-            <span className="badge badge-purple" style={{ fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <Brain size={11} />
-              <span>{workspaceMemories.length} memories</span>
+            <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>
+              {contextMode === 'single'
+                ? 'Single Paper'
+                : contextMode === 'selected'
+                ? `Selected (${selectedPapers.length}/${MAX_SELECTED_PAPERS})`
+                : contextMode === 'workspace'
+                ? 'Workspace'
+                : 'General'}
             </span>
-          )}
-        </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          {/* Research mode */}
-          <select
-            aria-label="Research mode"
-            value={researchMode}
-            onChange={(e) => setResearchMode(e.target.value)}
-            style={{
-              padding: '4px 8px',
-              fontSize: 11.5,
-              borderRadius: 'var(--radius-sm, 6px)',
-              border: '1px solid var(--border-subtle)',
-              background: 'var(--bg-input)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            {RESEARCH_MODES.map((m) => (
-              <option key={m.value} value={m.value}>
-                Mode: {m.label}
-              </option>
-            ))}
-          </select>
-
-          {/* Provider selector */}
-          {providers.length > 0 && (
             <select
-              aria-label="Select LLM provider"
-              value={selectedProviderId}
-              onChange={(e) => handleProviderChange(e.target.value)}
+              aria-label="Select workspace context"
+              value={activeWorkspace?.id || ''}
+              onChange={(e) => {
+                const id = e.target.value;
+                if (id) switchWorkspace(id);
+                else deactivateWorkspace();
+              }}
               style={{
                 padding: '4px 8px',
                 fontSize: 11.5,
@@ -522,441 +569,167 @@ export default function ChatView() {
                 color: 'var(--text-primary)',
               }}
             >
-              {providers.map((p) => (
-                <option key={p.provider_id} value={p.provider_id}>
-                  {p.provider_id}{p.has_key ? '' : ' (no key)'}
+              <option value="">Global Chat</option>
+              {(workspaces || []).map((ws) => (
+                <option key={ws.id} value={ws.id}>
+                  {ws.title}
                 </option>
               ))}
             </select>
-          )}
 
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setConfigModalOpen(true)}
-            title="Configure AI Provider & Model"
-            aria-label="Configure AI Provider"
-            style={{ padding: '4px 8px' }}
-          >
-            <Settings size={13} />
-          </button>
-
-          {activeReaderPaper && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)}
-              style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
-            >
-              <FileText size={13} />
-              <span>Reader</span>
-            </button>
-          )}
-
-          <label
-            className="btn btn-secondary btn-sm"
-            style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
-          >
-            <Upload size={13} />
-            <span>{uploadingPdf ? 'Parsing...' : 'Attach PDF'}</span>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/pdf"
-              onChange={handlePdfUpload}
-              disabled={uploadingPdf}
-              style={{ display: 'none' }}
-            />
-          </label>
-
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={handleClearChat}
-            title="Clear Chat History"
-            aria-label="Clear Chat History"
-            style={{ color: 'var(--text-muted)', padding: '4px 8px' }}
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
-      </div>
-
-      {/* ── Compact Active Research Context Bar ── */}
-      {(activeReaderPaper || (selectedPapers && selectedPapers.length > 0)) && (
-        <div
-          style={{
-            padding: '8px 12px',
-            background: 'var(--bg-subtle)',
-            border: '1px solid var(--border-subtle)',
-            borderRadius: 'var(--radius-sm, 6px)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-            fontSize: 12,
-          }}
-        >
-          {activeReaderPaper && (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                <BookOpen size={13} style={{ color: 'var(--accent-blue, #2563eb)', flexShrink: 0 }} />
-                <span style={{ color: 'var(--text-muted)', fontWeight: 600, flexShrink: 0 }}>Active Paper:</span>
-                <span style={{ color: 'var(--text-primary)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {activeReaderPaper.title}
-                </span>
-                {activeReaderPaper.year && (
-                  <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>({activeReaderPaper.year})</span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveReaderPaper(null)}
-                title="Detach active paper"
-                aria-label="Detach active paper"
-                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 2 }}
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
-
-          {hasMultipleSelected && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <Layers size={12} style={{ color: 'var(--text-muted)' }} />
-                <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
-                  Selected ({selectedPapers.length}/{MAX_SELECTED_PAPERS}):
-                </span>
-                {selectedPapers.map((p) => {
-                  const pId = getPaperIdentity(p);
-                  const isPrimary = primaryPaperId && pId === primaryPaperId;
-                  return (
-                    <span
-                      key={pId}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '2px 7px',
-                        borderRadius: 'var(--radius-pill)',
-                        fontSize: 11,
-                        background: isPrimary ? 'var(--bg-accent-subtle)' : 'var(--bg-card)',
-                        border: `1px solid ${isPrimary ? 'var(--accent-blue, #2563eb)' : 'var(--border-subtle)'}`,
-                        color: 'var(--text-primary)',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setActiveReaderPaper(p)}
-                        title="Use as primary grounding paper"
-                        style={{ background: 'none', border: 'none', color: 'inherit', fontSize: 11, cursor: 'pointer', padding: 0, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                      >
-                        {p.title}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeSelectedPaper(pId)}
-                        title="Remove from selection"
-                        aria-label={`Remove ${p.title}`}
-                        style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
-                      >
-                        <X size={11} />
-                      </button>
-                    </span>
-                  );
-                })}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--accent-amber)' }}>
-                <AlertTriangle size={12} />
-                <span>
-                  {selectedPapers.length} papers selected — grounded on primary paper; multi-paper RAG not yet supported by the backend.
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {(uploadError || chatError) && (
-        <div style={{ padding: '7px 12px', borderRadius: 6, background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.25)', color: 'var(--accent-rose)', fontSize: 12 }}>
-          {uploadError || chatError}
-        </div>
-      )}
-
-      {/* ── Main Conversation Thread ── */}
-      <div
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          padding: '16px 20px',
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-subtle)',
-          borderRadius: 'var(--radius-md)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 14,
-        }}
-      >
-        {!hasUserMessages && messages.length === 0 ? (
-          <div style={{ margin: 'auto', maxWidth: 640, width: '100%', padding: '20px 8px' }}>
-            <h2 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)', margin: '0 0 4px' }}>
-              {activeReaderPaper
-                ? `Ask about "${activeReaderPaper.title}"`
-                : activeWorkspace
-                ? `Research session: ${activeWorkspace.title}`
-                : 'Start a research conversation'}
-            </h2>
-            <p style={{ fontSize: 12.5, color: 'var(--text-muted)', margin: '0 0 14px' }}>
-              {activeReaderPaper
-                ? 'Responses use single-paper RAG when indexed and show verifiable source citations.'
-                : 'Attach a PDF, pick a workspace context, or choose a suggested research prompt below.'}
-            </p>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8 }}>
-              {SUGGESTED_ACTIONS.map((action) => (
-                <button
-                  key={action.title}
-                  type="button"
-                  onClick={() => handleSendMessage(action.prompt)}
-                  disabled={loading}
-                  style={{
-                    textAlign: 'left',
-                    padding: '9px 12px',
-                    borderRadius: 'var(--radius-sm, 6px)',
-                    border: '1px solid var(--border-subtle)',
-                    background: 'var(--bg-subtle)',
-                    color: 'var(--text-primary)',
-                    fontSize: 12,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {action.title}
-                </button>
-              ))}
-            </div>
+            {workspaceMemories && workspaceMemories.length > 0 && (
+              <span className="badge badge-purple" style={{ fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Brain size={11} />
+                <span>{workspaceMemories.length} memories</span>
+              </span>
+            )}
           </div>
-        ) : (
-          messages.map((msg, idx) => {
-            const isUser = msg.role === 'user';
-            const hasCitations = Array.isArray(msg.citations) && msg.citations.length > 0;
-            const hasWebSources = Array.isArray(msg.web_sources) && msg.web_sources.length > 0;
 
-            return (
-              <div
-                key={msg.id || idx}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <select
+              aria-label="Research mode"
+              value={researchMode}
+              onChange={(e) => setResearchMode(e.target.value)}
+              style={{
+                padding: '4px 8px',
+                fontSize: 11.5,
+                borderRadius: 'var(--radius-sm, 6px)',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-input)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {RESEARCH_MODES.map((m) => (
+                <option key={m.value} value={m.value}>
+                  Mode: {m.label}
+                </option>
+              ))}
+            </select>
+
+            {providers.length > 0 && (
+              <select
+                aria-label="Select LLM provider"
+                value={selectedProviderId}
+                onChange={(e) => handleProviderChange(e.target.value)}
                 style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: isUser ? 'flex-end' : 'flex-start',
-                  width: '100%',
+                  padding: '4px 8px',
+                  fontSize: 11.5,
+                  borderRadius: 'var(--radius-sm, 6px)',
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-input)',
+                  color: 'var(--text-primary)',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3, fontSize: 11, color: 'var(--text-muted)' }}>
-                  <span>{isUser ? 'You' : 'Research Copilot'}</span>
-                  {msg.paper_referenced && !isUser && (
-                    <>
-                      <span>·</span>
-                      <span style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {msg.paper_referenced}
-                      </span>
-                    </>
-                  )}
-                  <span>·</span>
-                  <span>{new Date(msg.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                </div>
+                {providers.map((p) => (
+                  <option key={p.provider_id} value={p.provider_id}>
+                    {p.provider_id}{p.has_key ? '' : ' (no key)'}
+                  </option>
+                ))}
+              </select>
+            )}
 
-                <div
-                  className={`chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-bot'}`}
-                  style={{
-                    maxWidth: isUser ? '78%' : '96%',
-                    padding: isUser ? '10px 14px' : '14px 18px',
-                    borderRadius: isUser ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
-                    background: isUser ? 'var(--accent-blue, #2563eb)' : 'var(--bg-subtle)',
-                    color: isUser ? '#ffffff' : 'var(--text-primary)',
-                    border: isUser ? 'none' : `1px solid ${msg.isError ? 'rgba(244, 63, 94, 0.35)' : 'var(--border-subtle)'}`,
-                    lineHeight: 1.55,
-                  }}
-                >
-                  {isUser ? (
-                    <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5 }}>{msg.content}</div>
-                  ) : (
-                    <div>
-                      <MarkdownRenderer content={msg.content || (streaming ? '…' : '')} />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setConfigModalOpen(true)}
+              title="Configure AI Provider & Model"
+              aria-label="Configure AI Provider"
+              style={{ padding: '4px 8px' }}
+            >
+              <Settings size={13} />
+            </button>
 
-                      {/* Grounded Citations & Web Sources (only rendered when returned by backend) */}
-                      {(hasCitations || hasWebSources) && (
-                        <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)', display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-                          {hasCitations &&
-                            msg.citations.map((c) => (
-                              <CitationChip
-                                key={c.id}
-                                citation={c}
-                                onOpenEvidence={(cit) => setActiveCitation(cit)}
-                                onOpenPaper={handleOpenCitationInReader}
-                              />
-                            ))}
-                          {hasWebSources &&
-                            msg.web_sources.map((src, sIdx) => (
-                              <WebCitationChip key={src.url || sIdx} source={src} />
-                            ))}
-                          {hasCitations && (
-                            <button
-                              type="button"
-                              onClick={() => setDrawerSources(msg.citations)}
-                              style={{
-                                background: 'none',
-                                border: 'none',
-                                color: 'var(--accent-blue, #2563eb)',
-                                fontSize: 11,
-                                cursor: 'pointer',
-                                padding: '2px 4px',
-                                fontWeight: 600,
-                              }}
-                            >
-                              View all ({msg.citations.length})
-                            </button>
-                          )}
-                        </div>
-                      )}
+            {activeReaderPaper && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)}
+                style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <FileText size={13} />
+                <span>Reader</span>
+              </button>
+            )}
 
-                      <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end' }}>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyMessage(msg.content, idx)}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            color: 'var(--text-muted)',
-                            fontSize: 11,
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
-                        >
-                          {copiedIndex === idx ? <Check size={12} style={{ color: 'var(--accent-emerald)' }} /> : <Copy size={12} />}
-                          <span>{copiedIndex === idx ? 'Copied' : 'Copy'}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })
-        )}
+            <label
+              className="btn btn-secondary btn-sm"
+              style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
+            >
+              <Upload size={13} />
+              <span>{uploadingPdf ? 'Parsing...' : 'Attach PDF'}</span>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="application/pdf"
+                onChange={handlePdfUpload}
+                disabled={uploadingPdf}
+                style={{ display: 'none' }}
+              />
+            </label>
+          </div>
+        </div>
 
-        {loading && !streaming && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 14px', background: 'var(--bg-subtle)', borderRadius: 8, width: 'fit-content', border: '1px solid var(--border-subtle)' }}>
-            <Loader2 size={14} className="animate-spin" style={{ color: 'var(--accent-blue, #2563eb)' }} />
-            <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-              Generating grounded research response...
-            </span>
+        <ChatContextIndicator
+          activeReaderPaper={activeReaderPaper}
+          selectedPapers={selectedPapers}
+          primaryPaperId={primaryPaperId}
+          onSetPrimaryPaper={(p) => setActiveReaderPaper(p)}
+          onDetachPrimaryPaper={() => setActiveReaderPaper(null)}
+          onRemoveSelectedPaper={removeSelectedPaper}
+        />
+
+        {(uploadError || chatError) && (
+          <div style={{ padding: '7px 12px', borderRadius: 6, background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.25)', color: 'var(--accent-rose)', fontSize: 12 }}>
+            {uploadError || chatError}
           </div>
         )}
 
-        <div ref={messagesEndRef} />
-      </div>
-
-      {/* ── Compact Suggested Actions Strip (shown during active conversation) ── */}
-      {hasUserMessages && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto' }}>
-          {SUGGESTED_ACTIONS.map((action) => (
-            <button
-              key={action.title}
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => handleSendMessage(action.prompt)}
-              disabled={loading}
-              style={{ fontSize: 11, padding: '3px 10px', borderRadius: 'var(--radius-pill)', whiteSpace: 'nowrap' }}
-            >
-              {action.title}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* ── Composer ── */}
-      <div
-        style={{
-          padding: '8px 12px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          borderRadius: 'var(--radius-md)',
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-subtle)',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          title="Attach PDF file"
-          aria-label="Attach PDF file"
-          style={{
-            background: 'none',
-            border: 'none',
-            color: 'var(--text-muted)',
-            cursor: 'pointer',
-            padding: 6,
-            borderRadius: 6,
-            display: 'flex',
-            alignItems: 'center',
-          }}
-        >
-          <Paperclip size={16} />
-        </button>
-
-        <textarea
-          rows={1}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              handleSendMessage();
-            }
-          }}
-          placeholder={
-            activeReaderPaper
-              ? `Ask about "${activeReaderPaper.title}"...`
-              : activeWorkspace
-              ? `Ask a question in "${activeWorkspace.title}"...`
-              : 'Ask a research question...'
-          }
-          style={{
-            flex: 1,
-            background: 'transparent',
-            border: 'none',
-            outline: 'none',
-            color: 'var(--text-primary)',
-            fontSize: 13.5,
-            fontFamily: 'inherit',
-            resize: 'none',
-            padding: '6px 0',
-          }}
+        <ChatMessageList
+          messages={messages}
+          loading={loading}
+          streaming={streaming}
+          copiedIndex={copiedIndex}
+          activeReaderPaper={activeReaderPaper}
+          activeWorkspace={activeWorkspace}
+          suggestedActions={SUGGESTED_ACTIONS}
+          onSendPrompt={handleSendMessage}
+          onCopyMessage={handleCopyMessage}
+          onRetryLast={handleRetryLast}
+          onOpenCitation={(cit) => setActiveCitation(cit)}
+          onOpenCitationInReader={handleOpenCitationInReader}
+          onOpenDrawer={(sources) => setDrawerSources(sources)}
         />
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => handleSendMessage()}
-          disabled={loading || !input.trim()}
-          style={{
-            padding: '7px 14px',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            fontWeight: 600,
-            fontSize: 12.5,
-          }}
-        >
-          <span>{streaming ? 'Streaming...' : 'Send'}</span>
-          <Send size={13} />
-        </button>
+        {hasUserMessages && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto' }}>
+            {SUGGESTED_ACTIONS.map((action) => (
+              <button
+                key={action.title}
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => handleSendMessage(action.prompt)}
+                disabled={loading}
+                style={{ fontSize: 11, padding: '3px 10px', borderRadius: 'var(--radius-pill)', whiteSpace: 'nowrap' }}
+              >
+                {action.title}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <ChatComposer
+          input={input}
+          loading={loading}
+          streaming={streaming}
+          activeReaderPaper={activeReaderPaper}
+          activeWorkspace={activeWorkspace}
+          onInputChange={setInput}
+          onSend={() => handleSendMessage()}
+          onStop={handleStop}
+          onAttachClick={() => fileInputRef.current?.click()}
+        />
       </div>
 
-      {/* Evidence Inspection Panel & Drawer */}
       {activeCitation && (
         <EvidenceInspectionPanel
           citation={activeCitation}
@@ -978,7 +751,6 @@ export default function ChatView() {
         />
       )}
 
-      {/* Existing Provider / Model Config Modal */}
       {configModalOpen && (
         <ModelConfigModal
           isOpen={configModalOpen}

@@ -47,8 +47,8 @@ test('Chat persistence: saves and loads global workspace chat under default key'
 });
 
 test('ChatView dark-mode user message contrast uses accent-blue instead of accent-primary', () => {
-  const chatViewPath = path.resolve('src/views/ChatView.jsx');
-  const source = fs.readFileSync(chatViewPath, 'utf8');
+  const msgPath = path.resolve('src/components/chat/ChatMessage.jsx');
+  const source = fs.readFileSync(msgPath, 'utf8');
   assert.ok(source.includes("isUser ? 'var(--accent-blue, #2563eb)'"), 'User bubble must use --accent-blue for dark/light contrast');
   assert.equal(source.includes("isUser ? 'var(--accent-primary"), false, 'User bubble must not use --accent-primary (#fafafa in dark mode)');
 });

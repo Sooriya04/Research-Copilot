@@ -249,3 +249,80 @@ export function normalizeChatCitations(citations, paper = null) {
       };
     });
 }
+
+/**
+ * Multi-conversation localStorage helpers (scoped per workspace + global 'default').
+ * Note: Backend does not provide DB-backed chat threads; all storage is browser-local.
+ */
+export function getChatThreadsKey(workspaceId) {
+  return `rc_chat_threads_${workspaceId || 'default'}`;
+}
+
+export function createChatThread(title = 'New conversation', messages = []) {
+  const now = new Date().toISOString();
+  return {
+    id: `thread-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: String(title || 'New conversation').trim() || 'New conversation',
+    messages: Array.isArray(messages) ? messages : [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function loadChatThreads(workspaceId, storage) {
+  if (!storage) return [];
+  const key = getChatThreadsKey(workspaceId);
+  try {
+    const raw = storage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore malformed thread payload
+  }
+
+  // Seamless one-time migration from legacy single-history key
+  const legacy = loadChatHistory(workspaceId, storage, () => []);
+  if (Array.isArray(legacy) && legacy.length > 0) {
+    const firstUser = legacy.find((m) => m?.role === 'user');
+    const title = firstUser?.content
+      ? String(firstUser.content).trim().slice(0, 42)
+      : 'Imported conversation';
+    return [createChatThread(title, legacy)];
+  }
+  return [];
+}
+
+export function saveChatThreads(workspaceId, threads, storage, activeThreadId = null) {
+  if (!storage || !Array.isArray(threads)) return false;
+  const key = getChatThreadsKey(workspaceId);
+  try {
+    storage.setItem(key, JSON.stringify(threads));
+    // Mirror active thread into legacy key so OverviewView Recent Conversations stays compatible
+    const active =
+      threads.find((t) => t.id === activeThreadId) ||
+      threads[0] ||
+      null;
+    if (active && Array.isArray(active.messages)) {
+      saveChatHistory(workspaceId, active.messages, storage);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function renameChatThread(threads, threadId, newTitle) {
+  const clean = String(newTitle || '').trim();
+  if (!clean) return Array.isArray(threads) ? threads : [];
+  return (Array.isArray(threads) ? threads : []).map((t) =>
+    t.id === threadId ? { ...t, title: clean, updatedAt: new Date().toISOString() } : t
+  );
+}
+
+export function deleteChatThread(threads, threadId) {
+  return (Array.isArray(threads) ? threads : []).filter((t) => t.id !== threadId);
+}
