@@ -46,6 +46,7 @@ export const PRIMARY_NAV_ITEMS = [
       '/knowledge-graph',
       '/experiment-studio',
       '/manuscript',
+      '/pdf-inspector',
       '/analysis',
     ],
     children: [
@@ -79,6 +80,12 @@ export const PRIMARY_NAV_ITEMS = [
         label: 'Manuscript',
         matchPaths: ['/manuscript'],
       },
+      {
+        key: 'pdf-inspector',
+        to: '/pdf-inspector',
+        label: 'Paper Reader',
+        matchPaths: ['/pdf-inspector'],
+      },
     ],
   },
   {
@@ -91,7 +98,7 @@ export const PRIMARY_NAV_ITEMS = [
     key: 'library',
     to: '/library',
     label: 'Library',
-    matchPaths: ['/library', '/workspaces', '/create', '/pdf-inspector'],
+    matchPaths: ['/library', '/workspaces', '/create'],
     children: [
       {
         key: 'library-home',
@@ -110,12 +117,6 @@ export const PRIMARY_NAV_ITEMS = [
         to: '/create',
         label: 'Import Papers',
         matchPaths: ['/create'],
-      },
-      {
-        key: 'pdf-inspector',
-        to: '/pdf-inspector',
-        label: 'Paper Reader',
-        matchPaths: ['/pdf-inspector'],
       },
     ],
   },

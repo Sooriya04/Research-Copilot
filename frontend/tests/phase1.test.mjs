@@ -126,7 +126,7 @@ test('Sidebar navigation exposes 5 primary destinations and preserves legacy rou
 
   assert.equal(isNavItemActive(byKey.library, '/workspaces'), true);
   assert.equal(isNavItemActive(byKey.library, '/create'), true);
-  assert.equal(isNavItemActive(byKey.library, '/pdf-inspector/arxiv-123'), true);
+  assert.equal(isNavItemActive(byKey.analysis, '/pdf-inspector/arxiv-123'), true);
 
   assert.equal(isNavItemActive(byKey.chat, '/chat'), true);
 
