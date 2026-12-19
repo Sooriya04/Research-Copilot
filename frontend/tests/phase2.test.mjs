@@ -191,6 +191,6 @@ test('ImportPaperModal, CreateView, and ChatView expose retry, quick-import trig
   const createSrc = fs.readFileSync(path.resolve('src/views/CreateView.jsx'), 'utf8');
   assert.ok(createSrc.includes('openImportModal'));
 
-  const chatCtxSrc = fs.readFileSync(path.resolve('src/components/chat/ChatContextIndicator.jsx'), 'utf8');
+  const chatCtxSrc = fs.readFileSync(path.resolve('src/components/chat/ContextChip.jsx'), 'utf8');
   assert.ok(chatCtxSrc.includes('multi-paper RAG not yet supported'));
 });

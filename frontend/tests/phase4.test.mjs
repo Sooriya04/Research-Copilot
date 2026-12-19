@@ -99,7 +99,7 @@ test('loadChatThreads migrates legacy single-thread rc_chat_history_* seamlessly
 
 test('ChatView composes modular chat components with stop, retry, citations, streaming, and persistence', () => {
   const chatSrc = fs.readFileSync(path.resolve('src/views/ChatView.jsx'), 'utf8');
-  for (const comp of ['ChatSidebar', 'ChatContextIndicator', 'ChatMessageList', 'ChatComposer']) {
+  for (const comp of ['ChatSidebar', 'ChatHeader', 'ChatMessageList', 'ChatComposer']) {
     assert.ok(chatSrc.includes(comp), `ChatView must compose ${comp}`);
   }
   assert.ok(chatSrc.includes('AbortController'));
@@ -119,7 +119,7 @@ test('ChatView composes modular chat components with stop, retry, citations, str
   assert.ok(sidebarSrc.includes('Stored locally in browser'));
   assert.ok(sidebarSrc.includes('New Chat'));
 
-  const ctxSrc = fs.readFileSync(path.resolve('src/components/chat/ChatContextIndicator.jsx'), 'utf8');
+  const ctxSrc = fs.readFileSync(path.resolve('src/components/chat/ContextChip.jsx'), 'utf8');
   assert.ok(ctxSrc.includes('multi-paper RAG not yet supported'));
 
   const msgSrc = fs.readFileSync(path.resolve('src/components/chat/ChatMessage.jsx'), 'utf8');

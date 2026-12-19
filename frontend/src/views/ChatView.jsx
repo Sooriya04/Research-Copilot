@@ -1,22 +1,13 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  MessageSquare,
-  Upload,
-  Brain,
-  Settings,
-  FileText,
-  PanelLeft,
-} from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { EvidenceInspectionPanel, EvidenceDrawer } from '../components/reader/EvidenceDrawer';
 import ModelConfigModal from '../components/modals/ModelConfigModal';
 import ChatSidebar from '../components/chat/ChatSidebar';
-import ChatContextIndicator from '../components/chat/ChatContextIndicator';
+import ChatHeader from '../components/chat/ChatHeader';
 import ChatMessageList from '../components/chat/ChatMessageList';
 import ChatComposer from '../components/chat/ChatComposer';
 import {
-  MAX_SELECTED_PAPERS,
   createChatThread,
   loadChatThreads,
   saveChatThreads,
@@ -43,10 +34,6 @@ const SUGGESTED_ACTIONS = [
   {
     title: 'Extract key findings',
     prompt: 'Extract the main empirical findings, reported metrics, datasets, and baseline comparisons.',
-  },
-  {
-    title: 'Explain an equation or figure',
-    prompt: 'Walk through the central mathematical equations and key figures step-by-step using KaTeX notation.',
   },
 ];
 
@@ -88,7 +75,10 @@ export default function ChatView() {
     const initial = initThreadsForWorkspace(activeWsKey);
     return initial[0]?.id || null;
   });
-  const [showThreadSidebar, setShowThreadSidebar] = useState(true);
+  const [showThreadSidebar, setShowThreadSidebar] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1100 : true
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || threads[0] || null;
   const messages = activeThread?.messages || [];
@@ -183,6 +173,9 @@ export default function ChatView() {
     setThreads((prev) => [fresh, ...prev]);
     setActiveThreadId(fresh.id);
     setChatError(null);
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setShowThreadSidebar(false);
+    }
   };
 
   const handleRenameThread = (threadId, newTitle) => {
@@ -213,14 +206,6 @@ export default function ChatView() {
   };
 
   const primaryPaperId = activeReaderPaper ? getPaperIdentity(activeReaderPaper) : null;
-  const hasMultipleSelected = Array.isArray(selectedPapers) && selectedPapers.length > 1;
-  const contextMode = hasMultipleSelected
-    ? 'selected'
-    : activeReaderPaper
-    ? 'single'
-    : activeWorkspace
-    ? 'workspace'
-    : 'general';
 
   const handleOpenCitationInReader = (citation) => {
     const paperToOpen = activeReaderPaper || (selectedPapers && selectedPapers[0]) || null;
@@ -307,8 +292,6 @@ export default function ChatView() {
     const assistantId = `assistant-${Date.now()}`;
 
     try {
-      // Single-paper RAG uses /api/v1/chat/message so backend returns real citations & web_sources.
-      // General/workspace chat streams via /api/v1/chat/stream when no paper_id is set.
       if (!primaryPaperId) {
         try {
           const streamed = await streamMessage(targetThreadId, existingHistory, assistantId, controller.signal);
@@ -485,200 +468,56 @@ export default function ChatView() {
     }
   };
 
-  const hasUserMessages = messages.some((m) => m.role === 'user');
-
   return (
-    <section
-      id="view-chat"
-      className="view-panel active"
-      style={{ display: 'flex', gap: 10, height: 'calc(100vh - 76px)' }}
-    >
-      {showThreadSidebar && (
-        <ChatSidebar
-          threads={threads}
-          activeThreadId={activeThread?.id}
-          workspaceLabel={activeWorkspace?.title || 'Global'}
-          onNewThread={handleNewThread}
-          onSelectThread={(id) => {
-            setActiveThreadId(id);
-            setChatError(null);
-          }}
-          onRenameThread={handleRenameThread}
-          onDeleteThread={handleDeleteThread}
-        />
-      )}
+    <section id="view-chat" className="rc-chat-shell">
+      <ChatSidebar
+        threads={threads}
+        activeThreadId={activeThread?.id}
+        workspaceLabel={activeWorkspace?.title || 'Global'}
+        isOpen={showThreadSidebar}
+        onCloseMobile={() => setShowThreadSidebar(false)}
+        onNewThread={handleNewThread}
+        onSelectThread={(id) => {
+          setActiveThreadId(id);
+          setChatError(null);
+          if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            setShowThreadSidebar(false);
+          }
+        }}
+        onRenameThread={handleRenameThread}
+        onDeleteThread={handleDeleteThread}
+      />
 
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {/* ── Header ── */}
-        <div
-          style={{
-            padding: '10px 14px',
-            background: 'var(--bg-card)',
-            border: '1px solid var(--border-subtle)',
-            borderRadius: 'var(--radius-md)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: 10,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowThreadSidebar((v) => !v)}
-              title={showThreadSidebar ? 'Hide conversations' : 'Show conversations'}
-              aria-label="Toggle conversations sidebar"
-              style={{ padding: '4px 7px' }}
-            >
-              <PanelLeft size={13} />
-            </button>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <MessageSquare size={15} style={{ color: 'var(--accent-blue, #2563eb)' }} />
-              <h1 style={{ fontSize: 15, fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
-                Research Chat
-              </h1>
-            </div>
-
-            <span className="badge badge-neutral" style={{ fontSize: 10.5 }}>
-              {contextMode === 'single'
-                ? 'Single Paper'
-                : contextMode === 'selected'
-                ? `Selected (${selectedPapers.length}/${MAX_SELECTED_PAPERS})`
-                : contextMode === 'workspace'
-                ? 'Workspace'
-                : 'General'}
-            </span>
-
-            <select
-              aria-label="Select workspace context"
-              value={activeWorkspace?.id || ''}
-              onChange={(e) => {
-                const id = e.target.value;
-                if (id) switchWorkspace(id);
-                else deactivateWorkspace();
-              }}
-              style={{
-                padding: '4px 8px',
-                fontSize: 11.5,
-                borderRadius: 'var(--radius-sm, 6px)',
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-input)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <option value="">Global Chat</option>
-              {(workspaces || []).map((ws) => (
-                <option key={ws.id} value={ws.id}>
-                  {ws.title}
-                </option>
-              ))}
-            </select>
-
-            {workspaceMemories && workspaceMemories.length > 0 && (
-              <span className="badge badge-purple" style={{ fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Brain size={11} />
-                <span>{workspaceMemories.length} memories</span>
-              </span>
-            )}
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <select
-              aria-label="Research mode"
-              value={researchMode}
-              onChange={(e) => setResearchMode(e.target.value)}
-              style={{
-                padding: '4px 8px',
-                fontSize: 11.5,
-                borderRadius: 'var(--radius-sm, 6px)',
-                border: '1px solid var(--border-subtle)',
-                background: 'var(--bg-input)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {RESEARCH_MODES.map((m) => (
-                <option key={m.value} value={m.value}>
-                  Mode: {m.label}
-                </option>
-              ))}
-            </select>
-
-            {providers.length > 0 && (
-              <select
-                aria-label="Select LLM provider"
-                value={selectedProviderId}
-                onChange={(e) => handleProviderChange(e.target.value)}
-                style={{
-                  padding: '4px 8px',
-                  fontSize: 11.5,
-                  borderRadius: 'var(--radius-sm, 6px)',
-                  border: '1px solid var(--border-subtle)',
-                  background: 'var(--bg-input)',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                {providers.map((p) => (
-                  <option key={p.provider_id} value={p.provider_id}>
-                    {p.provider_id}{p.has_key ? '' : ' (no key)'}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setConfigModalOpen(true)}
-              title="Configure AI Provider & Model"
-              aria-label="Configure AI Provider"
-              style={{ padding: '4px 8px' }}
-            >
-              <Settings size={13} />
-            </button>
-
-            {activeReaderPaper && (
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)}
-                style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}
-              >
-                <FileText size={13} />
-                <span>Reader</span>
-              </button>
-            )}
-
-            <label
-              className="btn btn-secondary btn-sm"
-              style={{ fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
-            >
-              <Upload size={13} />
-              <span>{uploadingPdf ? 'Parsing...' : 'Attach PDF'}</span>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/pdf"
-                onChange={handlePdfUpload}
-                disabled={uploadingPdf}
-                style={{ display: 'none' }}
-              />
-            </label>
-          </div>
-        </div>
-
-        <ChatContextIndicator
+      <div className="rc-chat-main">
+        <ChatHeader
+          showThreadSidebar={showThreadSidebar}
+          onToggleSidebar={() => setShowThreadSidebar((v) => !v)}
           activeReaderPaper={activeReaderPaper}
+          activeWorkspace={activeWorkspace}
+          workspaces={workspaces}
+          workspaceMemories={workspaceMemories}
           selectedPapers={selectedPapers}
           primaryPaperId={primaryPaperId}
+          onSelectWorkspace={switchWorkspace}
+          onDeactivateWorkspace={deactivateWorkspace}
           onSetPrimaryPaper={(p) => setActiveReaderPaper(p)}
           onDetachPrimaryPaper={() => setActiveReaderPaper(null)}
           onRemoveSelectedPaper={removeSelectedPaper}
+          onOpenReader={() => navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)}
+          settingsOpen={settingsOpen}
+          onToggleSettings={() => setSettingsOpen((v) => !v)}
+          onCloseSettings={() => setSettingsOpen(false)}
+          researchMode={researchMode}
+          researchModes={RESEARCH_MODES}
+          onChangeMode={setResearchMode}
+          providers={providers}
+          selectedProviderId={selectedProviderId}
+          onChangeProvider={handleProviderChange}
+          onOpenConfigModal={() => setConfigModalOpen(true)}
         />
 
         {(uploadError || chatError) && (
-          <div style={{ padding: '7px 12px', borderRadius: 6, background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.25)', color: 'var(--accent-rose)', fontSize: 12 }}>
+          <div className="rc-chat-error-banner" role="alert">
             {uploadError || chatError}
           </div>
         )}
@@ -688,8 +527,6 @@ export default function ChatView() {
           loading={loading}
           streaming={streaming}
           copiedIndex={copiedIndex}
-          activeReaderPaper={activeReaderPaper}
-          activeWorkspace={activeWorkspace}
           suggestedActions={SUGGESTED_ACTIONS}
           onSendPrompt={handleSendMessage}
           onCopyMessage={handleCopyMessage}
@@ -699,33 +536,24 @@ export default function ChatView() {
           onOpenDrawer={(sources) => setDrawerSources(sources)}
         />
 
-        {hasUserMessages && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflowX: 'auto' }}>
-            {SUGGESTED_ACTIONS.map((action) => (
-              <button
-                key={action.title}
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={() => handleSendMessage(action.prompt)}
-                disabled={loading}
-                style={{ fontSize: 11, padding: '3px 10px', borderRadius: 'var(--radius-pill)', whiteSpace: 'nowrap' }}
-              >
-                {action.title}
-              </button>
-            ))}
-          </div>
-        )}
-
         <ChatComposer
           input={input}
           loading={loading}
           streaming={streaming}
-          activeReaderPaper={activeReaderPaper}
-          activeWorkspace={activeWorkspace}
+          uploadingPdf={uploadingPdf}
           onInputChange={setInput}
           onSend={() => handleSendMessage()}
           onStop={handleStop}
           onAttachClick={() => fileInputRef.current?.click()}
+        />
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf"
+          onChange={handlePdfUpload}
+          disabled={uploadingPdf}
+          style={{ display: 'none' }}
         />
       </div>
 

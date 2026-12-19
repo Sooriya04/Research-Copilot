@@ -18,48 +18,37 @@ export default function ChatMessage({
   const hasWebSources = Array.isArray(msg.web_sources) && msg.web_sources.length > 0;
 
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: isUser ? 'flex-end' : 'flex-start',
-        width: '100%',
-      }}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3, fontSize: 11, color: 'var(--text-muted)' }}>
+    <div className={`rc-chat-msg ${isUser ? 'user' : 'assistant'}`}>
+      <div className="rc-chat-msg-meta">
         <span>{isUser ? 'You' : 'Research Copilot'}</span>
-        {msg.paper_referenced && !isUser && (
-          <>
-            <span>·</span>
-            <span style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {msg.paper_referenced}
-            </span>
-          </>
-        )}
         <span>·</span>
-        <span>{new Date(msg.timestamp || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+        <span>
+          {new Date(msg.timestamp || Date.now()).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+        </span>
       </div>
 
       <div
-        className={`chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-bot'}`}
-        style={{
-          maxWidth: isUser ? '78%' : '96%',
-          padding: isUser ? '10px 14px' : '14px 18px',
-          borderRadius: isUser ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
-          background: isUser ? 'var(--accent-blue, #2563eb)' : 'var(--bg-subtle)',
-          color: isUser ? '#ffffff' : 'var(--text-primary)',
-          border: isUser ? 'none' : `1px solid ${msg.isError ? 'rgba(244, 63, 94, 0.35)' : 'var(--border-subtle)'}`,
-          lineHeight: 1.55,
-        }}
+        className={`chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-bot'} rc-chat-msg-body ${msg.isError ? 'error' : ''}`}
+        style={
+          isUser
+            ? {
+                background: isUser ? 'var(--accent-blue, #2563eb)' : undefined,
+                color: '#ffffff',
+              }
+            : undefined
+        }
       >
         {isUser ? (
-          <div style={{ whiteSpace: 'pre-wrap', fontSize: 13.5 }}>{msg.content}</div>
+          <div className="rc-chat-user-text">{msg.content}</div>
         ) : (
           <div>
             <MarkdownRenderer content={msg.content || (isStreamingLast ? '…' : '')} />
 
             {(hasCitations || hasWebSources) && (
-              <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)', display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+              <div className="rc-chat-citations">
                 {hasCitations &&
                   msg.citations.map((c) => (
                     <CitationChip
@@ -76,16 +65,8 @@ export default function ChatMessage({
                 {hasCitations && (
                   <button
                     type="button"
+                    className="rc-chat-view-all-btn"
                     onClick={() => onOpenDrawer(msg.citations)}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'var(--accent-blue, #2563eb)',
-                      fontSize: 11,
-                      cursor: 'pointer',
-                      padding: '2px 4px',
-                      fontWeight: 600,
-                    }}
                   >
                     View all ({msg.citations.length})
                   </button>
@@ -93,42 +74,19 @@ export default function ChatMessage({
               </div>
             )}
 
-            <div style={{ marginTop: 8, display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+            <div className="rc-chat-msg-actions">
               {msg.isError && onRetry && (
-                <button
-                  type="button"
-                  onClick={onRetry}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--accent-blue, #2563eb)',
-                    fontSize: 11,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    fontWeight: 600,
-                  }}
-                >
+                <button type="button" className="rc-chat-msg-action retry" onClick={onRetry}>
                   <RefreshCw size={11} />
                   <span>Retry</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={onCopy}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--text-muted)',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                {isCopied ? <Check size={12} style={{ color: 'var(--accent-emerald)' }} /> : <Copy size={12} />}
+              <button type="button" className="rc-chat-msg-action" onClick={onCopy}>
+                {isCopied ? (
+                  <Check size={12} style={{ color: 'var(--accent-emerald)' }} />
+                ) : (
+                  <Copy size={12} />
+                )}
                 <span>{isCopied ? 'Copied' : 'Copy'}</span>
               </button>
             </div>
