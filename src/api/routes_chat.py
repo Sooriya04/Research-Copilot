@@ -322,7 +322,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                 status="fallback",
             )
 
-    if persisted_thread_id is not None:
+    if persisted_thread_id is not None and response_obj.status != "fallback":
         try:
             await _persist_assistant_message(
                 db,

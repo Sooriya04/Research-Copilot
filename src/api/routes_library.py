@@ -427,15 +427,43 @@ async def delete_library_paper(
     paper_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete a global library paper and cascade-delete its workspace memberships."""
+    """Delete a global library paper, cascade-delete workspace memberships, and unlink unreferenced PDF file."""
     paper = await db.get(LibraryPaperModel, paper_id)
     if not paper:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Library paper '{paper_id}' not found.",
         )
+    file_hash = paper.file_hash
+    file_path = paper.file_path
     await db.delete(paper)
     await db.commit()
+
+    if file_hash or file_path:
+        still_referenced = False
+        if file_hash:
+            ref_row = (
+                await db.execute(
+                    select(LibraryPaperModel.id).where(LibraryPaperModel.file_hash == file_hash).limit(1)
+                )
+            ).scalar_one_or_none()
+            still_referenced = ref_row is not None
+        if not still_referenced:
+            uploads_root = Path(settings.uploads_dir).resolve()
+            candidates: List[Path] = []
+            if file_path:
+                candidates.append(Path(file_path))
+            if file_hash and file_hash.isalnum():
+                candidates.append(uploads_root / f"{file_hash}.pdf")
+            for cand in candidates:
+                try:
+                    resolved = cand.resolve()
+                except OSError:
+                    continue
+                if resolved.is_relative_to(uploads_root) and resolved.is_file():
+                    resolved.unlink(missing_ok=True)
+                    break
+
     return {"status": "deleted", "id": paper_id}
 
 

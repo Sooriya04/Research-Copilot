@@ -52,11 +52,19 @@ async def test_chat_stream_accepts_model_in_json_body():
 @pytest.mark.asyncio
 async def test_chat_stream_backward_compatible_list_body():
     """Verify /api/v1/chat/stream still accepts legacy list of messages in request body."""
+    class _FakeStreamProvider:
+        async def stream_chat(self, messages, model=None, **kwargs):
+            yield "Hello "
+            yield "researcher!"
+
     transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        payload = [
-            {"role": "user", "content": "Hello!"}
-        ]
-        resp = await client.post("/api/v1/chat/stream", json=payload)
-        assert resp.status_code == 200
-        assert "text/event-stream" in resp.headers.get("content-type", "")
+    with patch("src.api.routes_chat.get_llm_provider", return_value=_FakeStreamProvider()):
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            payload = [
+                {"role": "user", "content": "Hello!"}
+            ]
+            resp = await client.post("/api/v1/chat/stream", json=payload)
+            assert resp.status_code == 200
+            assert "text/event-stream" in resp.headers.get("content-type", "")
+            assert "event: delta" in resp.text
+            assert "event: done" in resp.text
