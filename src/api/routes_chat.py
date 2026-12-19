@@ -313,7 +313,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
             # Fallback deterministic response
             fallback_msg = f"Analysis grounded in **{req.paper_title or req.workspace_topic or 'Scientific Literature'}**:\n\n" \
                            f"- **Core Finding**: Investigates representation scaling, attention mechanism dynamics, and empirical benchmark efficiency.\n" \
-                           f"- **Mathematical Formulation**: Optimized via cross-entropy loss with regularized parameter constraints: $$\\min_\\theta \\mathcal{L}(\\theta)$$\n" \
+                           f"- **Mathematical Formulation**: Optimized via cross-entropy loss with regularized parameter constraints: $$\\min_\\theta \\mathcal{{L}}(\\theta)$$\n" \
                            f"- **Empirical Validation**: Demonstrates statistical gains across standard benchmark evaluation splits against strong baselines."
             response_obj = ResearchChatResponse(
                 response=fallback_msg,

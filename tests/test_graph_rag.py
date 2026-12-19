@@ -6,6 +6,7 @@ fake_aioredis = pytest.importorskip("fakeredis.aioredis")
 from httpx import ASGITransport, AsyncClient
 from src.api.app import app
 from src.core.database import get_db_session
+from src.core.models import PaperDocumentModel
 from src.rag.active_cache import ActivePaperCache
 from src.rag.chunker import DocumentChunk
 from src.rag.graph_extractor import EntityNormalizer, PaperGraphExtractor
@@ -131,6 +132,9 @@ async def test_graph_store_sqlite_and_redis():
     )
 
     async with get_db_session() as db:
+        if not await db.get(PaperDocumentModel, paper_id):
+            db.add(PaperDocumentModel(id=paper_id, title="GraphNet Study"))
+            await db.flush()
         # Save to SQLite and Redis
         await store.save_graph(paper_id, entities, relationships, db)
 
@@ -183,6 +187,9 @@ async def test_graph_retriever_subgraph():
     )
 
     async with get_db_session() as db:
+        if not await db.get(PaperDocumentModel, paper_id):
+            db.add(PaperDocumentModel(id=paper_id, title="FastAttn Paper"))
+            await db.flush()
         await store.save_graph(paper_id, entities, relationships, db)
 
         # Query: "What dataset did FastAttn evaluate on?"
