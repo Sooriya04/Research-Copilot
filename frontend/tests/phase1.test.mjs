@@ -111,7 +111,7 @@ test('Citation navigation state normalizes paperId, page, excerpt, and highlight
 test('Sidebar navigation exposes 5 primary destinations and preserves legacy route compatibility', () => {
   assert.deepEqual(
     PRIMARY_NAV_ITEMS.map((item) => item.label),
-    ['Home', 'Discover', 'Library', 'Research Chat', 'Research Analysis']
+    ['Home', 'Discover', 'Research Analysis', 'Research Chat', 'Library']
   );
 
   const byKey = Object.fromEntries(PRIMARY_NAV_ITEMS.map((i) => [i.key, i]));

@@ -14,7 +14,7 @@ import {
 test('Primary navigation preserves 5 destinations and required secondary children', () => {
   assert.deepEqual(
     PRIMARY_NAV_ITEMS.map((i) => i.label),
-    ['Home', 'Discover', 'Library', 'Research Chat', 'Research Analysis']
+    ['Home', 'Discover', 'Research Analysis', 'Research Chat', 'Library']
   );
 
   const byKey = Object.fromEntries(PRIMARY_NAV_ITEMS.map((i) => [i.key, i]));
@@ -57,7 +57,7 @@ test('Auto-expansion and active highlighting work for nested and legacy routes',
 });
 
 test('Keyboard shortcuts 1-5 align with the 5 primary destinations', () => {
-  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/library', '/chat', '/novelty']);
+  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/novelty', '/chat', '/library']);
   const appSrc = fs.readFileSync(path.resolve('src/App.jsx'), 'utf8');
   assert.ok(appSrc.includes('PRIMARY_SHORTCUT_ROUTES'));
   assert.ok(appSrc.includes("['1', '2', '3', '4', '5']"));
