@@ -31,32 +31,41 @@ AsyncSessionLocal = async_sessionmaker(
     autoflush=False,
 )
 
+def migrate_sqlite_columns(sync_conn):
+    """Idempotently add missing columns to existing SQLite tables."""
+    try:
+        cursor = sync_conn.connection.cursor()
+        cursor.execute("PRAGMA table_info(benchmarks)")
+        cols = {row[1] for row in cursor.fetchall()}
+        if cols and "rank" not in cols:
+            cursor.execute("ALTER TABLE benchmarks ADD COLUMN rank VARCHAR")
+        if cols and "methodology" not in cols:
+            cursor.execute("ALTER TABLE benchmarks ADD COLUMN methodology TEXT")
+        if cols and "methods_json" not in cols:
+            cursor.execute("ALTER TABLE benchmarks ADD COLUMN methods_json JSON")
+        cursor.execute("PRAGMA table_info(paper_evidence)")
+        pe_cols = {row[1] for row in cursor.fetchall()}
+        if pe_cols and "reproduction_map_json" not in pe_cols:
+            cursor.execute("ALTER TABLE paper_evidence ADD COLUMN reproduction_map_json JSON")
+        cursor.execute("PRAGMA table_info(workspace_memories)")
+        wm_cols = {row[1] for row in cursor.fetchall()}
+        if wm_cols and "provenance_source" not in wm_cols:
+            cursor.execute("ALTER TABLE workspace_memories ADD COLUMN provenance_source VARCHAR")
+        cursor.execute("PRAGMA table_info(chat_messages)")
+        cm_cols = {row[1] for row in cursor.fetchall()}
+        if cm_cols and "feedback" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN feedback SMALLINT")
+        if cm_cols and "feedback_comment" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN feedback_comment TEXT")
+    except Exception as e:
+        logger.debug("Column migration note: %s", e)
+
+
 async def init_db() -> None:
     """Initialize database tables asynchronously and migrate missing columns if needed."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        def _migrate_columns(sync_conn):
-            try:
-                cursor = sync_conn.connection.cursor()
-                cursor.execute("PRAGMA table_info(benchmarks)")
-                cols = {row[1] for row in cursor.fetchall()}
-                if cols and "rank" not in cols:
-                    cursor.execute("ALTER TABLE benchmarks ADD COLUMN rank VARCHAR")
-                if cols and "methodology" not in cols:
-                    cursor.execute("ALTER TABLE benchmarks ADD COLUMN methodology TEXT")
-                if cols and "methods_json" not in cols:
-                    cursor.execute("ALTER TABLE benchmarks ADD COLUMN methods_json JSON")
-                cursor.execute("PRAGMA table_info(paper_evidence)")
-                pe_cols = {row[1] for row in cursor.fetchall()}
-                if pe_cols and "reproduction_map_json" not in pe_cols:
-                    cursor.execute("ALTER TABLE paper_evidence ADD COLUMN reproduction_map_json JSON")
-                cursor.execute("PRAGMA table_info(workspace_memories)")
-                wm_cols = {row[1] for row in cursor.fetchall()}
-                if wm_cols and "provenance_source" not in wm_cols:
-                    cursor.execute("ALTER TABLE workspace_memories ADD COLUMN provenance_source VARCHAR")
-            except Exception as e:
-                logger.debug("Column migration note: %s", e)
-        await conn.run_sync(_migrate_columns)
+        await conn.run_sync(migrate_sqlite_columns)
     try:
         from src.core.system_settings import load_system_settings_into_config
         await load_system_settings_into_config()

@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Integer, Float, Text, Boolean, DateTime, ForeignKey, JSON, Index
+from sqlalchemy import Column, String, Integer, SmallInteger, Float, Text, Boolean, DateTime, ForeignKey, JSON, Index
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -362,6 +362,8 @@ class ChatMessageModel(Base):
     citations_json = Column(JSON, default=list)
     web_sources_json = Column(JSON, default=list)
     mode = Column(String, nullable=True)
+    feedback = Column(SmallInteger, nullable=True)
+    feedback_comment = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
     thread = relationship("ChatThreadModel", back_populates="messages")

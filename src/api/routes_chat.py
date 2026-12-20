@@ -1,10 +1,14 @@
 """
 src/api/routes_chat.py
-File use: FastAPI router for Research Chat (/api/v1/chat/*): synchronous RAG/LLM messaging, SSE streaming, and SQLite thread/message CRUD.
-- _resolve_chat_provider_id: Selects provider ID from explicit request field, model name hint, or global default.
+File use: FastAPI router for Research Chat (/api/v1/chat/*): synchronous RAG/LLM messaging, SSE streaming, regenerate/edit/feedback, and SQLite thread/message CRUD.
+- _resolve_chat_provider_id / _resolve_chat_provider: Resolves provider credentials once asynchronously per request.
 - _derive_thread_title / _validate_and_persist_user_message / _persist_assistant_message: Persist chat turns and auto-title new threads.
-- chat_message_endpoint (POST /api/v1/chat/message): Runs PaperRAGService or LLM completion, returning structured ChatError JSON on failure and no_relevant_information guard in paper mode.
-- chat_stream_endpoint (POST /api/v1/chat/stream): Streams SSE delta/done events and emits structured error + done events on provider/credential failures without leaking exceptions.
+- stream_chat_turn: Shared SSE async generator for /stream, /regenerate, and /messages/{id} edit (supports Paper RAG, plain streaming, partial save, and error events).
+- chat_message_endpoint (POST /api/v1/chat/message): Runs PaperRAGService or LLM completion, returning structured ChatError JSON on failure.
+- chat_stream_endpoint (POST /api/v1/chat/stream): Streams SSE turns via stream_chat_turn.
+- regenerate_chat_thread (POST /api/v1/chat/threads/{thread_id}/regenerate): Re-runs last user turn via SSE with deferred old-assistant deletion and busy lock.
+- edit_chat_message (PUT /api/v1/chat/messages/{message_id}): Atomically updates a user message, truncates later turns, updates auto-title if applicable, and streams via SSE.
+- submit_message_feedback (POST /api/v1/chat/messages/{message_id}/feedback): Stores thumbs up/down/clear and optional comment on assistant messages.
 - list_chat_threads / create_chat_thread / import_chat_threads / rename_chat_thread / delete_chat_thread / list_chat_thread_messages: Manage persistent threads and paginated messages.
 """
 
@@ -12,11 +16,11 @@ import asyncio
 import json
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sse_starlette.sse import EventSourceResponse
@@ -34,6 +38,7 @@ _DEFAULT_GET_LLM_PROVIDER = get_llm_provider
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Workbench Chat & Streaming"])
 rag_service = PaperRAGService()
+_ACTIVE_THREAD_GENERATIONS: set[str] = set()
 
 
 def _resolve_chat_provider_id(provider: Optional[str], model: Optional[str]) -> str:
@@ -409,74 +414,34 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
     return response_obj
 
 
-@router.post("/stream")
-async def chat_stream_endpoint(
-    req: Union[ChatStreamRequest, List[ChatMessage]],
-    model: Optional[str] = None,
-    thread_id: Optional[str] = None,
-    db: AsyncSession = Depends(get_db),
+async def stream_chat_turn(
+    *,
+    messages: List[ChatMessage],
+    db: AsyncSession,
+    stream_session_factory: Optional[async_sessionmaker],
+    persisted_thread_id: Optional[str],
+    provider: Any,
+    resolved_provider_id: str,
+    active_model: str,
+    preflight_error: Optional[ChatError] = None,
+    target_paper_id: Optional[str] = None,
+    paper_referenced: Optional[str] = None,
+    citations: Optional[List[Dict[str, Any]]] = None,
+    web_sources: Optional[List[Dict[str, Any]]] = None,
+    mode: Optional[str] = None,
+    on_before_save: Optional[Callable[[], Awaitable[None]]] = None,
+    busy_thread_id: Optional[str] = None,
 ):
-    """Stream LLM responses using Server-Sent Events (SSE). Accepts ChatStreamRequest JSON body or ChatMessage list."""
-    if isinstance(req, list):
-        messages = req
-        model_name = model or ""
-        provider_name = None
-        req_thread_id = thread_id
-        target_paper_id = None
-        paper_referenced = None
-        citations = None
-        web_sources = None
-        mode = "auto"
-    else:
-        messages = req.messages
-        model_name = req.model or model or ""
-        provider_name = req.provider
-        req_thread_id = req.thread_id or thread_id
-        raw_paper_ids = [p.strip() for p in (req.paper_ids or []) if p and p.strip()]
-        if len(raw_paper_ids) > 1:
-            logger.warning("[ChatStream] Multiple paper_ids provided (%d); using primary paper_id='%s' (multi-paper RAG not yet enabled)", len(raw_paper_ids), raw_paper_ids[0])
-        target_paper_id = _normalize_optional_str(req.paper_id) or (raw_paper_ids[0] if raw_paper_ids else None)
-        paper_referenced = req.paper_referenced
-        citations = req.citations
-        web_sources = req.web_sources
-        mode = req.mode if req.mode is not None else ("auto" if target_paper_id else None)
+    """Shared SSE generator for /chat/stream, /regenerate, and /messages/{id} edit."""
+    before_save_ran = False
 
-    persisted_thread_id = await _validate_and_persist_user_message(
-        db,
-        req_thread_id,
-        messages,
-        paper_referenced=paper_referenced,
-        mode=mode,
-    )
-    stream_session_factory = (
-        async_sessionmaker(bind=db.bind, class_=AsyncSession, expire_on_commit=False, autoflush=False)
-        if persisted_thread_id is not None and db.bind is not None
-        else None
-    )
+    async def _run_before_save_once() -> None:
+        nonlocal before_save_ran
+        if not before_save_ran and on_before_save is not None:
+            before_save_ran = True
+            await on_before_save()
 
-    resolved_provider_id = _resolve_chat_provider_id(provider_name, model_name)
-    preflight_error: Optional[ChatError] = None
-    provider = None
-    active_model = model_name or ""
-
-    if mode not in (None, "auto", "paper", "research"):
-        preflight_error = ChatError(
-            ChatErrorCode.invalid_request,
-            f"Invalid chat mode '{mode}'. Must be one of: auto, paper, research.",
-            provider=resolved_provider_id,
-            retryable=False,
-            http_status=400,
-        )
-
-    if preflight_error is None:
-        try:
-            resolved_provider_id, active_model, provider = await _resolve_chat_provider(
-                provider_name, model_name
-            )
-        except Exception as exc:
-            preflight_error = classify_provider_exception(exc, resolved_provider_id)
-
-    async def event_generator():
+    try:
         if preflight_error is not None:
             yield {
                 "event": "error",
@@ -576,6 +541,7 @@ async def chat_stream_endpoint(
                     }),
                 }
                 guard_text = "I couldn't find enough information about this in the paper."
+                await _run_before_save_once()
                 yield {"event": "delta", "data": json.dumps({"content": guard_text})}
                 saved_id = None
                 if persisted_thread_id is not None:
@@ -636,6 +602,8 @@ async def chat_stream_endpoint(
                     mode=effective_mode,
                     is_partial=False,
                 )
+            # Delete old assistant row (on regenerate) after the new row is persisted so IDs never collide and pre-delta errors preserve old output.
+            await _run_before_save_once()
 
             yield {
                 "event": "done",
@@ -661,6 +629,8 @@ async def chat_stream_endpoint(
                         is_partial=True,
                     )
                 )
+                if chunks:
+                    await asyncio.shield(_run_before_save_once())
             raise
         except Exception as exc:
             logger.error("[ChatStream] Stream interrupted for thread %s: %s", persisted_thread_id, exc)
@@ -677,6 +647,7 @@ async def chat_stream_endpoint(
                     mode=effective_mode,
                     is_partial=True,
                 )
+                await _run_before_save_once()
             chat_err = classify_provider_exception(exc, resolved_provider_id)
             yield {
                 "event": "error",
@@ -686,8 +657,95 @@ async def chat_stream_endpoint(
                 "event": "done",
                 "data": json.dumps({"status": "partial" if has_partial else "error"}),
             }
+    finally:
+        if busy_thread_id:
+            _ACTIVE_THREAD_GENERATIONS.discard(busy_thread_id)
 
-    return EventSourceResponse(event_generator())
+
+@router.post("/stream")
+async def chat_stream_endpoint(
+    req: Union[ChatStreamRequest, List[ChatMessage]],
+    model: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Stream LLM responses using Server-Sent Events (SSE). Accepts ChatStreamRequest JSON body or ChatMessage list."""
+    if isinstance(req, list):
+        messages = req
+        model_name = model or ""
+        provider_name = None
+        req_thread_id = thread_id
+        target_paper_id = None
+        paper_referenced = None
+        citations = None
+        web_sources = None
+        mode = None
+    else:
+        messages = req.messages
+        model_name = req.model or model or ""
+        provider_name = req.provider
+        req_thread_id = req.thread_id or thread_id
+        raw_paper_ids = [p.strip() for p in (req.paper_ids or []) if p and p.strip()]
+        if len(raw_paper_ids) > 1:
+            logger.warning("[ChatStream] Multiple paper_ids provided (%d); using primary paper_id='%s' (multi-paper RAG not yet enabled)", len(raw_paper_ids), raw_paper_ids[0])
+        target_paper_id = _normalize_optional_str(req.paper_id) or (raw_paper_ids[0] if raw_paper_ids else None)
+        paper_referenced = req.paper_referenced
+        citations = req.citations
+        web_sources = req.web_sources
+        mode = req.mode if req.mode is not None else ("auto" if target_paper_id else None)
+
+    persisted_thread_id = await _validate_and_persist_user_message(
+        db,
+        req_thread_id,
+        messages,
+        paper_referenced=paper_referenced,
+        mode=mode,
+    )
+    stream_session_factory = (
+        async_sessionmaker(bind=db.bind, class_=AsyncSession, expire_on_commit=False, autoflush=False)
+        if persisted_thread_id is not None and db.bind is not None
+        else None
+    )
+
+    resolved_provider_id = _resolve_chat_provider_id(provider_name, model_name)
+    preflight_error: Optional[ChatError] = None
+    provider = None
+    active_model = model_name or ""
+
+    if mode not in (None, "auto", "paper", "research"):
+        preflight_error = ChatError(
+            ChatErrorCode.invalid_request,
+            f"Invalid chat mode '{mode}'. Must be one of: auto, paper, research.",
+            provider=resolved_provider_id,
+            retryable=False,
+            http_status=400,
+        )
+
+    if preflight_error is None:
+        try:
+            resolved_provider_id, active_model, provider = await _resolve_chat_provider(
+                provider_name, model_name
+            )
+        except Exception as exc:
+            preflight_error = classify_provider_exception(exc, resolved_provider_id)
+
+    return EventSourceResponse(
+        stream_chat_turn(
+            messages=messages,
+            db=db,
+            stream_session_factory=stream_session_factory,
+            persisted_thread_id=persisted_thread_id,
+            provider=provider,
+            resolved_provider_id=resolved_provider_id,
+            active_model=active_model,
+            preflight_error=preflight_error,
+            target_paper_id=target_paper_id,
+            paper_referenced=paper_referenced,
+            citations=citations,
+            web_sources=web_sources,
+            mode=mode,
+        )
+    )
 
 
 # ── Persistent Chat Threads & Messages API ───────────────────────────────────
@@ -727,6 +785,7 @@ def _message_to_out(msg: ChatMessageModel) -> "ChatMessageOut":
         web_sources=list(msg.web_sources_json or []),
         mode=mode_val,
         is_partial=is_partial,
+        feedback=msg.feedback,
         created_at=msg.created_at.isoformat() if msg.created_at else "",
     )
 
@@ -805,6 +864,7 @@ class ChatMessageOut(BaseModel):
     web_sources: List[Dict[str, Any]] = Field(default_factory=list)
     mode: Optional[str] = None
     is_partial: bool = False
+    feedback: Optional[int] = None
     created_at: str
 
 
@@ -1115,4 +1175,316 @@ async def list_chat_thread_messages(
         next_before_id=next_before_id,
         limit=limit,
     )
+
+
+class RegenerateRequest(BaseModel):
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    mode: Optional[str] = None
+    paper_id: Optional[str] = None
+    paper_ids: Optional[List[str]] = None
+
+
+class EditMessageRequest(BaseModel):
+    content: str
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    mode: Optional[str] = None
+    paper_id: Optional[str] = None
+    paper_ids: Optional[List[str]] = None
+
+
+class MessageFeedbackRequest(BaseModel):
+    value: int
+    comment: Optional[str] = None
+
+
+def _acquire_thread_busy(thread_id: str) -> Optional[JSONResponse]:
+    if thread_id in _ACTIVE_THREAD_GENERATIONS:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"error": {"code": "busy", "message": "A generation is already in progress for this thread."}},
+        )
+    _ACTIVE_THREAD_GENERATIONS.add(thread_id)
+    return None
+
+
+@router.post("/threads/{thread_id}/regenerate")
+async def regenerate_chat_thread(
+    thread_id: str,
+    req: Optional[RegenerateRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Re-run the last user turn in a thread via SSE, replacing the trailing assistant reply only after new output begins."""
+    thread = await db.get(ChatThreadModel, thread_id)
+    if not thread:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"error": {"code": "not_found", "message": f"Chat thread '{thread_id}' not found."}},
+        )
+
+    rows = (
+        await db.execute(
+            select(ChatMessageModel)
+            .where(ChatMessageModel.thread_id == thread_id)
+            .order_by(ChatMessageModel.id.asc())
+        )
+    ).scalars().all()
+
+    last_user_idx = -1
+    for i in range(len(rows) - 1, -1, -1):
+        if rows[i].role == "user":
+            last_user_idx = i
+            break
+
+    if last_user_idx == -1:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"error": {"code": "invalid_request", "message": "Nothing to regenerate"}},
+        )
+
+    busy_resp = _acquire_thread_busy(thread_id)
+    if busy_resp is not None:
+        return busy_resp
+
+    body = req or RegenerateRequest()
+    trailing_rows = rows[last_user_idx + 1 :]
+    old_assistant_ids = [m.id for m in trailing_rows if m.role == "assistant"]
+    last_assistant = next((m for m in reversed(trailing_rows) if m.role == "assistant"), None)
+
+    stored_mode = None
+    if last_assistant and last_assistant.mode:
+        candidate_mode = last_assistant.mode.split(":")[0]
+        if candidate_mode in ("auto", "paper", "research"):
+            stored_mode = candidate_mode
+
+    raw_paper_ids = [p.strip() for p in (body.paper_ids or []) if p and p.strip()]
+    target_paper_id = (
+        _normalize_optional_str(body.paper_id)
+        or (raw_paper_ids[0] if raw_paper_ids else None)
+        or _normalize_optional_str(thread.paper_id)
+    )
+    effective_mode = body.mode if body.mode is not None else (stored_mode or ("auto" if target_paper_id else None))
+
+    if effective_mode not in (None, "auto", "paper", "research"):
+        _ACTIVE_THREAD_GENERATIONS.discard(thread_id)
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": f"Invalid chat mode '{effective_mode}'."}},
+        )
+
+    history_messages = [
+        ChatMessage(role=m.role, content=m.content or "")
+        for m in rows[: last_user_idx + 1]
+    ]
+
+    stream_session_factory = (
+        async_sessionmaker(bind=db.bind, class_=AsyncSession, expire_on_commit=False, autoflush=False)
+        if db.bind is not None
+        else None
+    )
+
+    resolved_provider_id = _resolve_chat_provider_id(body.provider, body.model)
+    preflight_error: Optional[ChatError] = None
+    provider = None
+    active_model = body.model or ""
+
+    try:
+        resolved_provider_id, active_model, provider = await _resolve_chat_provider(
+            body.provider, body.model
+        )
+    except Exception as exc:
+        preflight_error = classify_provider_exception(exc, resolved_provider_id)
+
+    # Defer deleting the old assistant message until the new generation produces at least
+    # one delta (or finishes) so a pre-token failure never leaves the thread without a reply.
+    async def _delete_old_assistants() -> None:
+        if not old_assistant_ids or stream_session_factory is None:
+            return
+        async with stream_session_factory() as del_session:
+            await del_session.execute(
+                delete(ChatMessageModel).where(ChatMessageModel.id.in_(old_assistant_ids))
+            )
+            await del_session.commit()
+
+    return EventSourceResponse(
+        stream_chat_turn(
+            messages=history_messages,
+            db=db,
+            stream_session_factory=stream_session_factory,
+            persisted_thread_id=thread_id,
+            provider=provider,
+            resolved_provider_id=resolved_provider_id,
+            active_model=active_model,
+            preflight_error=preflight_error,
+            target_paper_id=target_paper_id,
+            paper_referenced=last_assistant.paper_referenced if last_assistant else None,
+            mode=effective_mode,
+            on_before_save=_delete_old_assistants,
+            busy_thread_id=thread_id,
+        )
+    )
+
+
+@router.put("/messages/{message_id}")
+async def edit_chat_message(
+    message_id: int,
+    req: EditMessageRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Atomically edit a user message, truncate later turns, update auto-derived title if applicable, and stream SSE."""
+    cleaned_content = (req.content or "").strip()
+    if not cleaned_content or len(cleaned_content) > 20000:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": "Message content must be 1 to 20000 characters."}},
+        )
+
+    msg = await db.get(ChatMessageModel, message_id)
+    if not msg:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"error": {"code": "not_found", "message": f"Chat message '{message_id}' not found."}},
+        )
+    if msg.role != "user":
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": "Only user messages can be edited."}},
+        )
+
+    thread = await db.get(ChatThreadModel, msg.thread_id)
+    if not thread:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"error": {"code": "not_found", "message": f"Chat thread '{msg.thread_id}' not found."}},
+        )
+
+    busy_resp = _acquire_thread_busy(thread.id)
+    if busy_resp is not None:
+        return busy_resp
+
+    raw_paper_ids = [p.strip() for p in (req.paper_ids or []) if p and p.strip()]
+    target_paper_id = (
+        _normalize_optional_str(req.paper_id)
+        or (raw_paper_ids[0] if raw_paper_ids else None)
+        or _normalize_optional_str(thread.paper_id)
+    )
+    effective_mode = req.mode if req.mode is not None else ("auto" if target_paper_id else None)
+    if effective_mode not in (None, "auto", "paper", "research"):
+        _ACTIVE_THREAD_GENERATIONS.discard(thread.id)
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": f"Invalid chat mode '{effective_mode}'."}},
+        )
+
+    rows = (
+        await db.execute(
+            select(ChatMessageModel)
+            .where(ChatMessageModel.thread_id == thread.id)
+            .order_by(ChatMessageModel.id.asc())
+        )
+    ).scalars().all()
+
+    first_user_id = next((m.id for m in rows if m.role == "user"), None)
+    old_content = msg.content or ""
+    prior_messages = [
+        ChatMessage(role=m.role, content=m.content or "")
+        for m in rows
+        if m.id < msg.id
+    ]
+    history_messages = [*prior_messages, ChatMessage(role="user", content=cleaned_content)]
+
+    # Atomically update message, delete later messages, and re-derive auto title if applicable
+    msg.content = cleaned_content
+    await db.execute(
+        delete(ChatMessageModel).where(
+            ChatMessageModel.thread_id == thread.id,
+            ChatMessageModel.id > msg.id,
+        )
+    )
+    if first_user_id == msg.id:
+        cur_title = (thread.title or "").strip()
+        if cur_title.lower() in DEFAULT_THREAD_TITLES or cur_title == _derive_thread_title(old_content):
+            thread.title = _derive_thread_title(cleaned_content)
+    thread.updated_at = utcnow()
+    await db.commit()
+
+    stream_session_factory = (
+        async_sessionmaker(bind=db.bind, class_=AsyncSession, expire_on_commit=False, autoflush=False)
+        if db.bind is not None
+        else None
+    )
+
+    resolved_provider_id = _resolve_chat_provider_id(req.provider, req.model)
+    preflight_error: Optional[ChatError] = None
+    provider = None
+    active_model = req.model or ""
+
+    try:
+        resolved_provider_id, active_model, provider = await _resolve_chat_provider(
+            req.provider, req.model
+        )
+    except Exception as exc:
+        preflight_error = classify_provider_exception(exc, resolved_provider_id)
+
+    return EventSourceResponse(
+        stream_chat_turn(
+            messages=history_messages,
+            db=db,
+            stream_session_factory=stream_session_factory,
+            persisted_thread_id=thread.id,
+            provider=provider,
+            resolved_provider_id=resolved_provider_id,
+            active_model=active_model,
+            preflight_error=preflight_error,
+            target_paper_id=target_paper_id,
+            mode=effective_mode,
+            busy_thread_id=thread.id,
+        )
+    )
+
+
+@router.post("/messages/{message_id}/feedback")
+async def submit_message_feedback(
+    message_id: int,
+    req: MessageFeedbackRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Store or clear thumbs up/down feedback (1 | -1 | 0) and optional comment on an assistant message."""
+    if req.value not in (-1, 0, 1):
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": "Feedback value must be 1, -1, or 0."}},
+        )
+    if req.comment is not None and len(req.comment) > 1000:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": "Comment cannot exceed 1000 characters."}},
+        )
+
+    msg = await db.get(ChatMessageModel, message_id)
+    if not msg:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={"error": {"code": "not_found", "message": f"Chat message '{message_id}' not found."}},
+        )
+    if msg.role != "assistant":
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": "Feedback is only supported on assistant messages."}},
+        )
+
+    if req.value == 0:
+        msg.feedback = None
+        msg.feedback_comment = None
+    else:
+        msg.feedback = req.value
+        msg.feedback_comment = req.comment.strip() if (req.comment and req.comment.strip()) else None
+
+    await db.commit()
+    return {
+        "id": msg.id,
+        "feedback": msg.feedback,
+        "comment": msg.feedback_comment,
+    }
 
