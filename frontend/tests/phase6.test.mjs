@@ -121,9 +121,9 @@ test('Ponytail audit fixes: getPaperIdentity prefers library_paper_id and fronte
   );
 
   const chatSrc = fs.readFileSync(path.resolve('src/views/ChatView.jsx'), 'utf8');
-  assert.ok(chatSrc.includes('.filter((m) => !m?.isError)'));
+  assert.ok(chatSrc.includes('.filter((m) => !m?.errorInfo)'));
   assert.ok(chatSrc.includes('messagesAbortRef'));
-  assert.ok(chatSrc.includes('loadedWsKeyRef.current === requestWsKey'));
+  assert.ok(chatSrc.includes('loadedWsKeyRef.current !== requestWsKey') || chatSrc.includes('loadedWsKeyRef.current === requestWsKey'));
   assert.ok(chatSrc.includes('uploadSinglePdf'));
 
   const libSrc = fs.readFileSync(path.resolve('src/views/LibraryView.jsx'), 'utf8');

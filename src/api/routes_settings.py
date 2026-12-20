@@ -16,6 +16,7 @@ from src.core.logger import logger
 from src.core.config import settings
 from src.core.provider_settings import (
     resolve_provider_credentials,
+    invalidate_provider_credentials_cache,
     mask_api_key,
     DEFAULT_PROVIDER_MODELS,
 )
@@ -128,6 +129,7 @@ async def save_provider(config: ProviderConfig, db: AsyncSession = Depends(get_d
         )
         db.add(row)
     await db.commit()
+    invalidate_provider_credentials_cache(p_id)
     logger.info("Saved settings for provider: %s (model: %s)", p_id, row.model)
     return {"ok": True, "provider_id": p_id, "model": row.model}
 
@@ -142,6 +144,7 @@ async def delete_provider(provider_id: str, db: AsyncSession = Depends(get_db)):
         )
     )
     await db.commit()
+    invalidate_provider_credentials_cache(p_id)
     logger.info("Deleted settings for provider: %s", p_id)
     return {"ok": True}
 

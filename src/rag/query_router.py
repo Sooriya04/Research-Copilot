@@ -1,5 +1,14 @@
+"""
+src/rag/query_router.py
+File use: Deterministic intent router for PaperRAGService deciding between Hybrid RAG, GraphRAG, and external Searqon web search.
+- QueryRouter.route_query: Classifies a question into 'hybrid', 'graph', or 'both'.
+- QueryRouter.decide_external_search: Returns (should_search_web, router_reason) for auto/paper/research modes.
+- QueryRouter.should_search_external: Backward-compatible boolean wrapper around decide_external_search.
+- QueryRouter.generate_search_query: Builds a focused web search query from the user question and paper metadata.
+"""
+
 import re
-from typing import Any, Dict, Literal, Optional
+from typing import Any, Dict, Literal, Optional, Tuple
 
 RetrievalStrategy = Literal["hybrid", "graph", "both"]
 
@@ -59,39 +68,55 @@ class QueryRouter:
         r"\b(?:202[5-9]|203\d)\b",
     ]
 
-    def should_search_external(
+    def decide_external_search(
         self,
         query: str,
         mode: str = "auto",
-        paper_chunks_found: bool = True,
-    ) -> bool:
-        """Determine whether Searqon external web research should be triggered."""
+        paper_chunks_found: Any = True,
+    ) -> Tuple[bool, str]:
+        """Determine whether Searqon external web research should run, returning (should_search, reason)."""
         clean_mode = (mode or "auto").strip().lower()
 
         # 1. Explicit Paper-only mode: NEVER search web
         if clean_mode in ("paper", "paper_only"):
-            return False
+            return False, "mode: paper"
 
         # 2. Explicit Research mode: ALWAYS search web
         if clean_mode in ("research", "research_mode", "web"):
-            return True
+            return True, "mode: research"
 
         # 3. Auto mode: check deterministic query intent patterns
         q_lower = query.strip().lower()
         for pat in self.EXTERNAL_RESEARCH_PATTERNS:
-            if re.search(pat, q_lower):
-                return True
+            m = re.search(pat, q_lower)
+            if m:
+                return True, f"matched external pattern '{m.group(0)}'"
 
-        # 4. Auto mode fallback: if paper had 0 relevant chunks and query is not asking for specific internal paper structure
+        # 4. Auto mode fallback: if paper had 0 relevant chunks and query is not asking for internal structure
         if not paper_chunks_found:
             internal_only = [
                 r"\b(?:section|page|table|figure|equation|abstract|appendix)\b",
                 r"\b(?:in\s+the\s+paper|in\s+this\s+paper|the\s+authors\s+state)\b",
             ]
             if not any(re.search(p, q_lower) for p in internal_only):
-                return True
+                return True, "no paper chunks found"
+            return False, "paper-structure query"
 
-        return False
+        return False, "grounded in paper chunks"
+
+    def should_search_external(
+        self,
+        query: str,
+        mode: str = "auto",
+        paper_chunks_found: Any = True,
+    ) -> bool:
+        """Determine whether Searqon external web research should be triggered."""
+        should_search, _ = self.decide_external_search(
+            query=query,
+            mode=mode,
+            paper_chunks_found=paper_chunks_found,
+        )
+        return should_search
 
     def generate_search_query(
         self,

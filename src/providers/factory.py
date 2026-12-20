@@ -1,3 +1,11 @@
+"""
+src/providers/factory.py
+File use: LLM provider factory supporting both synchronous and async non-blocking credential resolution.
+- instantiate_llm_provider: Instantiates a BaseLLMProvider from already-resolved credentials.
+- get_llm_provider: Synchronous factory using resolve_provider_credentials_sync.
+- get_llm_provider_async: Async non-blocking factory using resolve_provider_credentials_async (safe on FastAPI event loop).
+"""
+
 from src.core.config import settings
 from src.providers.base import BaseLLMProvider
 from src.providers.llm import LocalOllamaProvider, OpenRouterProvider
@@ -66,6 +74,40 @@ def get_llm_provider(
 
     # Resolve from SQLite user settings (Settings UI) with fallback to env
     creds = resolve_provider_credentials_sync(name, explicit_key=api_key, explicit_model=model, explicit_base_url=base_url)
+    return instantiate_llm_provider(
+        name,
+        api_key=creds.get("api_key") or "",
+        model=creds.get("model") or model or "",
+        base_url=creds.get("base_url") or base_url or "",
+    )
+
+
+async def get_llm_provider_async(
+    provider_name: str = "",
+    model: str = "",
+    api_key: str = "",
+    base_url: str = "",
+) -> BaseLLMProvider:
+    """Async non-blocking LLM provider factory using SQLAlchemy async session + 30s credential cache."""
+    from src.core.provider_settings import resolve_provider_credentials_async
+
+    if not provider_name and model:
+        m_lower = model.lower()
+        if "deepseek" in m_lower and "/" not in m_lower:
+            creds = await resolve_provider_credentials_async("deepseek", explicit_key=api_key, explicit_model=model, explicit_base_url=base_url)
+            return instantiate_llm_provider("deepseek", api_key=creds.get("api_key") or "", model=creds.get("model") or model, base_url=creds.get("base_url") or "")
+
+    name = (provider_name or settings.default_llm_provider or "gemini").lower()
+    if not provider_name and model:
+        m_lower = model.lower()
+        if "hydrogen" in m_lower or name in ("agy", "antigravity"):
+            name = "agy"
+        elif "gemini" in m_lower:
+            name = "gemini"
+        elif "deepseek" in m_lower and "/" not in m_lower:
+            name = "deepseek"
+
+    creds = await resolve_provider_credentials_async(name, explicit_key=api_key, explicit_model=model, explicit_base_url=base_url)
     return instantiate_llm_provider(
         name,
         api_key=creds.get("api_key") or "",

@@ -104,28 +104,27 @@ test('ChatView composes modular chat components with stop, retry, citations, str
   }
   assert.ok(chatSrc.includes('AbortController'));
   assert.ok(chatSrc.includes('handleStop'));
-  assert.ok(chatSrc.includes('handleRetryLast'));
+  assert.ok(chatSrc.includes('handleRegenerate'));
   assert.ok(chatSrc.includes('loadedWsKeyRef'));
   assert.ok(chatSrc.includes('/api/v1/chat/stream'));
   assert.ok(chatSrc.includes('/api/v1/chat/message'));
   assert.ok(chatSrc.includes('/api/v1/settings/providers'));
   assert.ok(chatSrc.includes('ModelConfigModal'));
   assert.ok(chatSrc.includes('EvidenceInspectionPanel'));
-  assert.ok(chatSrc.includes('EvidenceDrawer'));
   assert.ok(chatSrc.includes('navigateToCitation'));
   assert.ok(!chatSrc.includes('enrichPaperGrounding'));
 
   const sidebarSrc = fs.readFileSync(path.resolve('src/components/chat/ChatSidebar.jsx'), 'utf8');
-  assert.ok(sidebarSrc.includes('Synced with server'));
-  assert.ok(sidebarSrc.includes('New Chat'));
+  assert.ok(sidebarSrc.includes('Today'));
+  assert.ok(sidebarSrc.includes('New chat'));
 
   const ctxSrc = fs.readFileSync(path.resolve('src/components/chat/ContextChip.jsx'), 'utf8');
   assert.ok(ctxSrc.includes('multi-paper RAG not yet supported'));
 
   const msgSrc = fs.readFileSync(path.resolve('src/components/chat/ChatMessage.jsx'), 'utf8');
-  assert.ok(msgSrc.includes('CitationChip'));
-  assert.ok(msgSrc.includes('WebCitationChip'));
-  assert.ok(msgSrc.includes("isUser ? 'var(--accent-blue, #2563eb)'"));
+  assert.ok(msgSrc.includes('rc-chat-sources-toggle'));
+  assert.ok(msgSrc.includes('onPaperCitationClick'));
+  assert.ok(msgSrc.includes('rc-chat-user-bubble'));
 
   const listSrc = fs.readFileSync(path.resolve('src/components/chat/ChatMessageList.jsx'), 'utf8');
   assert.ok(listSrc.includes('shouldStickToBottomRef'));

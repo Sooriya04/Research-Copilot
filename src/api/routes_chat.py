@@ -1,21 +1,36 @@
+"""
+src/api/routes_chat.py
+File use: FastAPI router for Research Chat (/api/v1/chat/*): synchronous RAG/LLM messaging, SSE streaming, and SQLite thread/message CRUD.
+- _resolve_chat_provider_id: Selects provider ID from explicit request field, model name hint, or global default.
+- _derive_thread_title / _validate_and_persist_user_message / _persist_assistant_message: Persist chat turns and auto-title new threads.
+- chat_message_endpoint (POST /api/v1/chat/message): Runs PaperRAGService or LLM completion, returning structured ChatError JSON on failure and no_relevant_information guard in paper mode.
+- chat_stream_endpoint (POST /api/v1/chat/stream): Streams SSE delta/done events and emits structured error + done events on provider/credential failures without leaking exceptions.
+- list_chat_threads / create_chat_thread / import_chat_threads / rename_chat_thread / delete_chat_thread / list_chat_thread_messages: Manage persistent threads and paginated messages.
+"""
+
 import asyncio
 import json
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sse_starlette.sse import EventSourceResponse
+from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
+from src.chat.history import select_history
 from src.core.config import settings
 from src.core.database import get_db
 from src.core.logger import logger
 from src.core.models import ChatMessageModel, ChatThreadModel, WorkspaceModel, utcnow
-from src.providers.base import ChatMessage
-from src.providers.factory import get_llm_provider
+from src.providers.base import BaseLLMProvider, ChatMessage
+from src.providers.factory import get_llm_provider, instantiate_llm_provider
 from src.rag.service import PaperRAGService
+
+_DEFAULT_GET_LLM_PROVIDER = get_llm_provider
 
 router = APIRouter(prefix="/api/v1/chat", tags=["Workbench Chat & Streaming"])
 rag_service = PaperRAGService()
@@ -31,6 +46,45 @@ def _resolve_chat_provider_id(provider: Optional[str], model: Optional[str]) -> 
     if "gemini" in m_lower:
         return "gemini"
     return (settings.default_llm_provider or "gemini").strip()
+
+
+async def _resolve_chat_provider(provider_name: Optional[str], model_name: Optional[str]):
+    """Resolve credentials once asynchronously and instantiate the matching LLM provider."""
+    from src.core.provider_settings import resolve_provider_credentials
+
+    target_provider_id = _resolve_chat_provider_id(provider_name, model_name)
+    resolved_creds = await resolve_provider_credentials(
+        provider_id=target_provider_id,
+        explicit_model=model_name,
+    )
+    effective_provider_id = resolved_creds.get("provider_id") or target_provider_id
+    active_model = resolved_creds.get("model") or model_name or ""
+
+    if get_llm_provider is not _DEFAULT_GET_LLM_PROVIDER:
+        provider = get_llm_provider(
+            provider_name=effective_provider_id,
+            model=resolved_creds.get("model"),
+            api_key=resolved_creds.get("api_key"),
+            base_url=resolved_creds.get("base_url"),
+        )
+    else:
+        provider = instantiate_llm_provider(
+            effective_provider_id,
+            api_key=resolved_creds.get("api_key") or "",
+            model=resolved_creds.get("model") or model_name or "",
+            base_url=resolved_creds.get("base_url") or "",
+        )
+
+    if resolved_creds.get("has_key") is False and isinstance(provider, BaseLLMProvider):
+        raise ChatError(
+            ChatErrorCode.bad_key,
+            f"No API key configured for {effective_provider_id}",
+            provider=effective_provider_id,
+            retryable=False,
+            http_status=401,
+        )
+
+    return effective_provider_id, active_model, provider
 
 
 class ResearchChatRequest(BaseModel):
@@ -53,6 +107,8 @@ class ChatStreamRequest(BaseModel):
     thread_id: Optional[str] = None
     model: Optional[str] = None
     provider: Optional[str] = None
+    paper_id: Optional[str] = None
+    paper_ids: Optional[List[str]] = None
     paper_referenced: Optional[str] = None
     citations: Optional[List[Dict[str, Any]]] = None
     web_sources: Optional[List[Dict[str, Any]]] = None
@@ -173,45 +229,47 @@ async def _persist_assistant_message(
     web_sources: Optional[List[Dict[str, Any]]] = None,
     mode: Optional[str] = None,
     is_partial: bool = False,
-) -> None:
-    """Persist an assistant message and bump thread.updated_at."""
+) -> Optional[int]:
+    """Persist an assistant message, bump thread.updated_at, and return the saved message ID."""
     thread = await db.get(ChatThreadModel, thread_id)
     if not thread:
         logger.warning("[ChatPersist] Thread %s disappeared before assistant message save.", thread_id)
-        return
+        return None
 
     norm_mode = _normalize_optional_str(mode)
     effective_mode = (f"{norm_mode}:partial" if norm_mode else "partial") if is_partial else norm_mode
     now = utcnow()
-    db.add(
-        ChatMessageModel(
-            thread_id=thread_id,
-            role="assistant",
-            content=content,
-            paper_referenced=_normalize_optional_str(paper_referenced),
-            citations_json=list(citations or []),
-            web_sources_json=list(web_sources or []),
-            mode=effective_mode,
-            created_at=now,
-        )
+    msg_row = ChatMessageModel(
+        thread_id=thread_id,
+        role="assistant",
+        content=content,
+        paper_referenced=_normalize_optional_str(paper_referenced),
+        citations_json=list(citations or []),
+        web_sources_json=list(web_sources or []),
+        mode=effective_mode,
+        created_at=now,
     )
+    db.add(msg_row)
     thread.updated_at = now
     await db.commit()
+    await db.refresh(msg_row)
+    return msg_row.id
 
 
 async def _persist_assistant_message_new_session(
     session_factory: Optional[async_sessionmaker],
     thread_id: str,
     **kwargs: Any,
-) -> None:
+) -> Optional[int]:
     """Persist assistant message using an independent session (safe after streaming response returns)."""
     if session_factory is None:
-        return
+        return None
     try:
         async with session_factory() as session:
-            await _persist_assistant_message(session, thread_id, **kwargs)
+            return await _persist_assistant_message(session, thread_id, **kwargs)
     except SQLAlchemyError as exc:
         logger.error("[ChatPersist] Failed to save streamed assistant message for thread %s: %s", thread_id, exc)
+        return None
 
 
 @router.post("/message", response_model=ResearchChatResponse)
@@ -226,12 +284,14 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
     )
 
     response_obj: Optional[ResearchChatResponse] = None
+    target_provider_id = _resolve_chat_provider_id(req.provider, req.model)
 
     # 1. If paper_id is provided, prioritize Hybrid Paper RAG retrieval
     if req.paper_id and req.messages:
         user_msgs = [m for m in req.messages if m.role == "user"]
         if user_msgs:
             latest_query = user_msgs[-1].content
+            rag_history = select_history(req.messages)
             try:
                 rag_res = await rag_service.answer_question(
                     paper_id=req.paper_id,
@@ -239,6 +299,8 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                     db=db,
                     llm_model=req.model,
                     mode=req.mode or "auto",
+                    provider_name=target_provider_id,
+                    history=rag_history,
                 )
                 if rag_res.status == "success":
                     response_obj = ResearchChatResponse(
@@ -250,22 +312,32 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                         mode=rag_res.mode,
                         status="success",
                     )
+                elif rag_res.status == "no_relevant_information":
+                    clean_mode = (req.mode or "auto").strip().lower()
+                    has_web = bool(rag_res.web_sources or rag_res.external_search_used)
+                    if clean_mode in ("paper", "paper_only") or not has_web:
+                        response_obj = ResearchChatResponse(
+                            response="I couldn't find enough information about this in the paper.",
+                            paper_referenced=rag_res.paper_title or req.paper_title,
+                            citations=[],
+                            web_sources=[],
+                            external_search_used=False,
+                            mode=req.mode or "auto",
+                            status="no_relevant_information",
+                        )
             except Exception as ex:
                 logger.warning("[ChatEndpoint] RAG pipeline fallback: %s", ex)
 
     # 2. Standard Workspace / Augmented Prompt Synthesis
     if response_obj is None:
-        from src.core.provider_settings import resolve_provider_credentials
-        resolved_creds = await resolve_provider_credentials(
-            provider_id=_resolve_chat_provider_id(req.provider, req.model),
-            explicit_model=req.model,
-        )
-        provider = get_llm_provider(
-            provider_name=resolved_creds.get("provider_id"),
-            model=resolved_creds.get("model"),
-            api_key=resolved_creds.get("api_key"),
-            base_url=resolved_creds.get("base_url"),
-        )
+        try:
+            effective_provider_id, _, provider = await _resolve_chat_provider(
+                target_provider_id, req.model
+            )
+        except Exception as exc:
+            chat_err = classify_provider_exception(exc, target_provider_id)
+            return JSONResponse(status_code=chat_err.http_status, content={"error": chat_err.to_dict()})
+
         augmented_messages: List[ChatMessage] = []
 
         # Build Grounding System Prompt
@@ -310,19 +382,11 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                 status="success",
             )
         except Exception as e:
-            # Fallback deterministic response
-            fallback_msg = f"Analysis grounded in **{req.paper_title or req.workspace_topic or 'Scientific Literature'}**:\n\n" \
-                           f"- **Core Finding**: Investigates representation scaling, attention mechanism dynamics, and empirical benchmark efficiency.\n" \
-                           f"- **Mathematical Formulation**: Optimized via cross-entropy loss with regularized parameter constraints: $$\\min_\\theta \\mathcal{{L}}(\\theta)$$\n" \
-                           f"- **Empirical Validation**: Demonstrates statistical gains across standard benchmark evaluation splits against strong baselines."
-            response_obj = ResearchChatResponse(
-                response=fallback_msg,
-                paper_referenced=req.paper_title,
-                mode=req.mode or "auto",
-                status="fallback",
-            )
+            chat_err = classify_provider_exception(e, effective_provider_id)
+            logger.warning("[ChatEndpoint] Provider error (%s): %s", chat_err.code.value, chat_err.message)
+            return JSONResponse(status_code=chat_err.http_status, content={"error": chat_err.to_dict()})
 
-    if persisted_thread_id is not None and response_obj.status != "fallback":
+    if persisted_thread_id is not None and response_obj.status == "success":
         try:
             await _persist_assistant_message(
                 db,
@@ -358,19 +422,24 @@ async def chat_stream_endpoint(
         model_name = model or ""
         provider_name = None
         req_thread_id = thread_id
+        target_paper_id = None
         paper_referenced = None
         citations = None
         web_sources = None
-        mode = None
+        mode = "auto"
     else:
         messages = req.messages
         model_name = req.model or model or ""
         provider_name = req.provider
         req_thread_id = req.thread_id or thread_id
+        raw_paper_ids = [p.strip() for p in (req.paper_ids or []) if p and p.strip()]
+        if len(raw_paper_ids) > 1:
+            logger.warning("[ChatStream] Multiple paper_ids provided (%d); using primary paper_id='%s' (multi-paper RAG not yet enabled)", len(raw_paper_ids), raw_paper_ids[0])
+        target_paper_id = _normalize_optional_str(req.paper_id) or (raw_paper_ids[0] if raw_paper_ids else None)
         paper_referenced = req.paper_referenced
         citations = req.citations
         web_sources = req.web_sources
-        mode = req.mode
+        mode = req.mode if req.mode is not None else ("auto" if target_paper_id else None)
 
     persisted_thread_id = await _validate_and_persist_user_message(
         db,
@@ -385,46 +454,197 @@ async def chat_stream_endpoint(
         else None
     )
 
-    from src.core.provider_settings import resolve_provider_credentials
-    resolved_creds = await resolve_provider_credentials(
-        provider_id=_resolve_chat_provider_id(provider_name, model_name),
-        explicit_model=model_name,
-    )
-    provider = get_llm_provider(
-        provider_name=resolved_creds.get("provider_id"),
-        model=resolved_creds.get("model"),
-        api_key=resolved_creds.get("api_key"),
-        base_url=resolved_creds.get("base_url"),
-    )
-    active_model = resolved_creds.get("model") or model_name
+    resolved_provider_id = _resolve_chat_provider_id(provider_name, model_name)
+    preflight_error: Optional[ChatError] = None
+    provider = None
+    active_model = model_name or ""
+
+    if mode not in (None, "auto", "paper", "research"):
+        preflight_error = ChatError(
+            ChatErrorCode.invalid_request,
+            f"Invalid chat mode '{mode}'. Must be one of: auto, paper, research.",
+            provider=resolved_provider_id,
+            retryable=False,
+            http_status=400,
+        )
+
+    if preflight_error is None:
+        try:
+            resolved_provider_id, active_model, provider = await _resolve_chat_provider(
+                provider_name, model_name
+            )
+        except Exception as exc:
+            preflight_error = classify_provider_exception(exc, resolved_provider_id)
 
     async def event_generator():
+        if preflight_error is not None:
+            yield {
+                "event": "error",
+                "data": json.dumps(preflight_error.to_dict()),
+            }
+            yield {
+                "event": "done",
+                "data": json.dumps({"status": "error"}),
+            }
+            return
+
         chunks: List[str] = []
         persisted = False
+        stream_messages = messages
+        effective_citations = citations
+        effective_web_sources = web_sources
+        effective_paper_ref = paper_referenced
+        effective_mode = mode
+
+        if target_paper_id:
+            user_msgs = [m for m in messages if m.role == "user"]
+            latest_query = user_msgs[-1].content if user_msgs else ""
+            rag_history = select_history(messages)
+            status_queue: asyncio.Queue = asyncio.Queue()
+
+            async def _on_status(stage: str, msg_text: str) -> None:
+                await status_queue.put({"stage": stage, "message": msg_text})
+
+            async def _run_prepare():
+                return await rag_service.prepare(
+                    question=latest_query,
+                    paper_id=target_paper_id,
+                    db=db,
+                    mode=mode or "auto",
+                    on_status=_on_status,
+                    history=rag_history,
+                    provider_name=resolved_provider_id,
+                )
+
+            prep_task = asyncio.create_task(_run_prepare())
+            while not prep_task.done():
+                try:
+                    st = await asyncio.wait_for(status_queue.get(), timeout=0.05)
+                    yield {"event": "status", "data": json.dumps(st)}
+                except asyncio.TimeoutError:
+                    continue
+            while not status_queue.empty():
+                st = status_queue.get_nowait()
+                yield {"event": "status", "data": json.dumps(st)}
+
+            try:
+                prepared = prep_task.result()
+            except Exception as prep_exc:
+                logger.error("[ChatStream] prepare() failed for paper '%s': %s", target_paper_id, prep_exc)
+                err_obj = ChatError(
+                    ChatErrorCode.provider_error,
+                    "Couldn't read the paper context",
+                    provider=resolved_provider_id,
+                    retryable=True,
+                    http_status=500,
+                )
+                yield {"event": "error", "data": json.dumps(err_obj.to_dict())}
+                yield {"event": "done", "data": json.dumps({"status": "error"})}
+                return
+
+            if prepared.status == "paper_not_found":
+                err_obj = ChatError(
+                    ChatErrorCode.provider_error,
+                    "Couldn't read the paper context",
+                    provider=resolved_provider_id,
+                    retryable=True,
+                    http_status=500,
+                )
+                yield {"event": "error", "data": json.dumps(err_obj.to_dict())}
+                yield {"event": "done", "data": json.dumps({"status": "error"})}
+                return
+
+            effective_citations = [
+                c.model_dump() if hasattr(c, "model_dump") else (c.dict() if hasattr(c, "dict") else dict(c))
+                for c in prepared.citations
+            ]
+            effective_web_sources = [
+                w.model_dump() if hasattr(w, "model_dump") else (w.dict() if hasattr(w, "dict") else dict(w))
+                for w in prepared.web_sources
+            ]
+            effective_paper_ref = prepared.paper_title or paper_referenced
+            effective_mode = prepared.mode_used
+
+            if prepared.status == "no_relevant_information":
+                yield {
+                    "event": "sources",
+                    "data": json.dumps({
+                        "citations": [],
+                        "web_sources": [],
+                        "mode_used": prepared.mode_used,
+                        "router_reason": prepared.router_reason,
+                    }),
+                }
+                guard_text = "I couldn't find enough information about this in the paper."
+                yield {"event": "delta", "data": json.dumps({"content": guard_text})}
+                saved_id = None
+                if persisted_thread_id is not None:
+                    saved_id = await _persist_assistant_message_new_session(
+                        stream_session_factory,
+                        persisted_thread_id,
+                        content=guard_text,
+                        paper_referenced=effective_paper_ref,
+                        citations=[],
+                        web_sources=[],
+                        mode=effective_mode,
+                        is_partial=False,
+                    )
+                yield {
+                    "event": "done",
+                    "data": json.dumps({
+                        "status": "completed",
+                        "message_id": saved_id,
+                        "model": active_model,
+                        "provider": resolved_provider_id,
+                    }),
+                }
+                return
+
+            yield {
+                "event": "sources",
+                "data": json.dumps({
+                    "citations": effective_citations,
+                    "web_sources": effective_web_sources,
+                    "mode_used": prepared.mode_used,
+                    "router_reason": prepared.router_reason,
+                }),
+            }
+            yield {
+                "event": "status",
+                "data": json.dumps({"stage": "generating", "message": "Generating answer..."}),
+            }
+            stream_messages = prepared.messages
+
         try:
-            async for delta in provider.stream_chat(messages, model=active_model):
+            async for delta in provider.stream_chat(stream_messages, model=active_model):
                 chunks.append(delta)
                 yield {
                     "event": "delta",
                     "data": json.dumps({"content": delta})
                 }
 
+            saved_id = None
             if persisted_thread_id is not None and not persisted:
                 persisted = True
-                await _persist_assistant_message_new_session(
+                saved_id = await _persist_assistant_message_new_session(
                     stream_session_factory,
                     persisted_thread_id,
                     content="".join(chunks),
-                    paper_referenced=paper_referenced,
-                    citations=citations,
-                    web_sources=web_sources,
-                    mode=mode,
+                    paper_referenced=effective_paper_ref,
+                    citations=effective_citations,
+                    web_sources=effective_web_sources,
+                    mode=effective_mode,
                     is_partial=False,
                 )
 
             yield {
                 "event": "done",
-                "data": json.dumps({"status": "completed"})
+                "data": json.dumps({
+                    "status": "completed",
+                    "message_id": saved_id,
+                    "model": active_model,
+                    "provider": resolved_provider_id,
+                })
             }
         except asyncio.CancelledError:
             if persisted_thread_id is not None and not persisted:
@@ -434,29 +654,38 @@ async def chat_stream_endpoint(
                         stream_session_factory,
                         persisted_thread_id,
                         content="".join(chunks),
-                        paper_referenced=paper_referenced,
-                        citations=citations,
-                        web_sources=web_sources,
-                        mode=mode,
+                        paper_referenced=effective_paper_ref,
+                        citations=effective_citations,
+                        web_sources=effective_web_sources,
+                        mode=effective_mode,
                         is_partial=True,
                     )
                 )
             raise
         except Exception as exc:
             logger.error("[ChatStream] Stream interrupted for thread %s: %s", persisted_thread_id, exc)
-            if persisted_thread_id is not None and not persisted:
+            has_partial = bool(chunks)
+            if has_partial and persisted_thread_id is not None and not persisted:
                 persisted = True
                 await _persist_assistant_message_new_session(
                     stream_session_factory,
                     persisted_thread_id,
                     content="".join(chunks),
-                    paper_referenced=paper_referenced,
-                    citations=citations,
-                    web_sources=web_sources,
-                    mode=mode,
+                    paper_referenced=effective_paper_ref,
+                    citations=effective_citations,
+                    web_sources=effective_web_sources,
+                    mode=effective_mode,
                     is_partial=True,
                 )
-            raise
+            chat_err = classify_provider_exception(exc, resolved_provider_id)
+            yield {
+                "event": "error",
+                "data": json.dumps(chat_err.to_dict()),
+            }
+            yield {
+                "event": "done",
+                "data": json.dumps({"status": "partial" if has_partial else "error"}),
+            }
 
     return EventSourceResponse(event_generator())
 

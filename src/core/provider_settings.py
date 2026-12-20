@@ -1,13 +1,33 @@
 """
-Provider Settings Helper - Persistent storage and resolution of LLM API keys in SQLite.
+src/core/provider_settings.py
+File use: Persistent storage, caching, and hierarchical resolution of LLM provider API keys, base URLs, and models.
+- mask_api_key: Masks an API key for safe display.
+- invalidate_provider_credentials_cache: Clears the 30s TTL credential cache (all or per provider_id).
+- get_saved_provider_config / get_saved_provider_config_sync: Reads provider settings from SQLite user_settings.
+- save_provider_config / delete_provider_config: Persists or removes provider settings and invalidates cache.
+- resolve_provider_credentials / resolve_provider_credentials_async / resolve_provider_credentials_sync: Resolves credentials (explicit -> cached SQLite -> env).
 """
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
+import time
 from sqlalchemy import select, delete
 from src.core.database import get_db_session
 from src.core.models import UserSettingsModel
 from src.core.config import settings
 from src.core.logger import logger
 import os
+
+CREDENTIAL_CACHE_TTL_SECONDS = 30.0
+_CREDENTIAL_CACHE: Dict[Tuple[str, str, str, str], Tuple[float, Dict[str, Any]]] = {}
+
+
+def invalidate_provider_credentials_cache(provider_id: Optional[str] = None) -> None:
+    """Invalidate cached resolved provider credentials (all entries or matching provider_id)."""
+    if provider_id is None:
+        _CREDENTIAL_CACHE.clear()
+        return
+    target = provider_id.lower().strip()
+    for k in [key for key in list(_CREDENTIAL_CACHE.keys()) if key[0] == target]:
+        _CREDENTIAL_CACHE.pop(k, None)
 
 
 def mask_api_key(key: Optional[str]) -> Optional[str]:
@@ -126,6 +146,7 @@ async def save_provider_config(
                 )
                 session.add(row)
             await session.commit()
+            invalidate_provider_credentials_cache(p_id)
             logger.info("✅ [ProviderSettings] Successfully saved settings for '%s' to SQLite DB (model: %s)", p_id, row.model)
             return {
                 "success": True,
@@ -151,6 +172,7 @@ async def delete_provider_config(provider_id: str) -> bool:
             )
             await session.execute(stmt)
             await session.commit()
+            invalidate_provider_credentials_cache(p_id)
             logger.info("🗑️ [ProviderSettings] Deleted settings for '%s' from SQLite DB", p_id)
             return True
     except Exception as e:
@@ -171,6 +193,17 @@ async def resolve_provider_credentials(
     3. Environment variables / settings config
     """
     p_id = (provider_id or "gemini").lower().strip()
+    cache_key = (
+        p_id,
+        (explicit_key or "").strip(),
+        (explicit_model or "").strip(),
+        (explicit_base_url or "").strip(),
+    )
+    now = time.monotonic()
+    cached = _CREDENTIAL_CACHE.get(cache_key)
+    if cached and (now - cached[0]) < CREDENTIAL_CACHE_TTL_SECONDS:
+        return dict(cached[1])
+
     db_config = await get_saved_provider_config(p_id) or {}
 
     # 1. Resolve API Key
@@ -221,7 +254,7 @@ async def resolve_provider_credentials(
     if not resolved_model and db_config.get("model"):
         resolved_model = db_config["model"]
 
-    return {
+    result_dict = {
         "provider_id": p_id,
         "api_key": resolved_key,
         "key_source": key_source if resolved_key else "none",
@@ -231,6 +264,23 @@ async def resolve_provider_credentials(
         "model": resolved_model,
         "stored_in_db": bool(db_config.get("api_key") or db_config.get("base_url") or db_config.get("model")),
     }
+    _CREDENTIAL_CACHE[cache_key] = (time.monotonic(), dict(result_dict))
+    return result_dict
+
+
+async def resolve_provider_credentials_async(
+    provider_id: str,
+    explicit_key: Optional[str] = None,
+    explicit_model: Optional[str] = None,
+    explicit_base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Explicitly named async credential resolver (non-blocking, 30s TTL cached)."""
+    return await resolve_provider_credentials(
+        provider_id=provider_id,
+        explicit_key=explicit_key,
+        explicit_model=explicit_model,
+        explicit_base_url=explicit_base_url,
+    )
 
 
 def resolve_provider_credentials_sync(
@@ -297,7 +347,7 @@ def resolve_provider_credentials_sync(
     if not resolved_model and db_config.get("model"):
         resolved_model = db_config["model"]
 
-    return {
+    result_dict = {
         "provider_id": p_id,
         "api_key": resolved_key,
         "key_source": key_source if resolved_key else "none",
@@ -307,3 +357,20 @@ def resolve_provider_credentials_sync(
         "model": resolved_model,
         "stored_in_db": bool(db_config.get("api_key") or db_config.get("base_url") or db_config.get("model")),
     }
+    _CREDENTIAL_CACHE[cache_key] = (time.monotonic(), dict(result_dict))
+    return result_dict
+
+
+async def resolve_provider_credentials_async(
+    provider_id: str,
+    explicit_key: Optional[str] = None,
+    explicit_model: Optional[str] = None,
+    explicit_base_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Explicitly named async credential resolver (non-blocking, 30s TTL cached)."""
+    return await resolve_provider_credentials(
+        provider_id=provider_id,
+        explicit_key=explicit_key,
+        explicit_model=explicit_model,
+        explicit_base_url=explicit_base_url,
+    )

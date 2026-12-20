@@ -1,98 +1,374 @@
-import React from 'react';
-import { Copy, Check, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect, memo } from 'react';
+import {
+  Copy,
+  Check,
+  RefreshCw,
+  ThumbsUp,
+  ThumbsDown,
+  Pencil,
+  ChevronDown,
+  ChevronUp,
+  Globe,
+  FileText,
+  AlertCircle,
+  Settings,
+} from 'lucide-react';
 import MarkdownRenderer from '../common/MarkdownRenderer';
-import { CitationChip, WebCitationChip } from '../reader/EvidenceDrawer';
 
-export default function ChatMessage({
+function formatErrorCopy(errObj) {
+  if (!errObj) return 'Request failed.';
+  const code = errObj.code || 'provider_error';
+  const provider = errObj.provider || 'provider';
+  if (code === 'bad_key') {
+    return `API key rejected for ${provider}`;
+  }
+  if (code === 'rate_limited') {
+    return 'Rate limited — please wait a moment and retry';
+  }
+  if (code === 'timeout') {
+    return 'Request timed out';
+  }
+  return errObj.message || 'Provider request failed';
+}
+
+function ChatMessage({
   msg,
+  isLastAssistant,
   isCopied,
   isStreamingLast,
+  feedbackValue,
   onCopy,
-  onRetry,
+  onRegenerate,
+  onEditSave,
+  onFeedback,
   onOpenCitation,
   onOpenCitationInReader,
-  onOpenDrawer,
+  onOpenConfigModal,
 }) {
   const isUser = msg.role === 'user';
-  const hasCitations = Array.isArray(msg.citations) && msg.citations.length > 0;
-  const hasWebSources = Array.isArray(msg.web_sources) && msg.web_sources.length > 0;
+  const [editing, setEditing] = useState(false);
+  const [draftText, setDraftText] = useState(msg.content || '');
+  const [sourcesExpanded, setSourcesExpanded] = useState(false);
 
-  return (
-    <div className={`rc-chat-msg ${isUser ? 'user' : 'assistant'}`}>
-      <div className="rc-chat-msg-meta">
-        <span>{isUser ? 'You' : 'Research Copilot'}</span>
-        <span>·</span>
-        <span>
-          {new Date(msg.timestamp || Date.now()).toLocaleTimeString([], {
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
-        </span>
-      </div>
+  // Debounce markdown re-renders during streaming with requestAnimationFrame
+  const [renderedContent, setRenderedContent] = useState(msg.content || '');
+  useEffect(() => {
+    if (!isStreamingLast) {
+      setRenderedContent(msg.content || '');
+      return undefined;
+    }
+    const rafId = requestAnimationFrame(() => {
+      setRenderedContent(msg.content || '');
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [msg.content, isStreamingLast]);
 
-      <div
-        className={`chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-bot'} rc-chat-msg-body ${msg.isError ? 'error' : ''}`}
-        style={
-          isUser
-            ? {
-                background: isUser ? 'var(--accent-blue, #2563eb)' : undefined,
-                color: '#ffffff',
-              }
-            : undefined
-        }
-      >
-        {isUser ? (
-          <div className="rc-chat-user-text">{msg.content}</div>
+  const citations = Array.isArray(msg.citations) ? msg.citations : [];
+  const webSources = Array.isArray(msg.web_sources) ? msg.web_sources : [];
+  const totalSources = citations.length + webSources.length;
+
+  const formattedTime = msg.timestamp
+    ? new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '';
+
+  const handleInlinePaperClick = ({ page, section }) => {
+    const match =
+      citations.find((c) => Number(c.page) === Number(page)) || {
+        page,
+        section,
+        paper_id: msg.paper_id || null,
+        paper_title: msg.paper_referenced || null,
+      };
+    if (onOpenCitationInReader && (match.paper_id || msg.paper_id)) {
+      onOpenCitationInReader(match);
+    } else if (onOpenCitation) {
+      onOpenCitation(match);
+    }
+  };
+
+  const handleInlineWebClick = ({ domain, index }) => {
+    let target = null;
+    if (index != null && webSources[index - 1]) {
+      target = webSources[index - 1];
+    } else if (domain) {
+      target = webSources.find((w) =>
+        String(w.domain || w.url || '').toLowerCase().includes(domain.toLowerCase())
+      );
+    }
+    if (target?.url && /^https?:\/\//i.test(target.url)) {
+      window.open(target.url, '_blank', 'noopener,noreferrer');
+    } else if (domain) {
+      const url = domain.startsWith('http') ? domain : `https://${domain}`;
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  if (isUser) {
+    return (
+      <div className="rc-chat-msg user" title={formattedTime || undefined}>
+        {editing ? (
+          <div className="rc-chat-user-edit">
+            <textarea
+              className="rc-chat-user-edit-input"
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              rows={Math.min(8, Math.max(2, draftText.split('\n').length))}
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setEditing(false);
+                  setDraftText(msg.content || '');
+                }
+              }}
+            />
+            <div className="rc-chat-user-edit-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setEditing(false);
+                  setDraftText(msg.content || '');
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={!draftText.trim()}
+                onClick={() => {
+                  setEditing(false);
+                  if (draftText.trim() && onEditSave) {
+                    onEditSave(msg, draftText.trim());
+                  }
+                }}
+              >
+                Save & Resend
+              </button>
+            </div>
+          </div>
         ) : (
-          <div>
-            <MarkdownRenderer content={msg.content || (isStreamingLast ? '…' : '')} />
-
-            {(hasCitations || hasWebSources) && (
-              <div className="rc-chat-citations">
-                {hasCitations &&
-                  msg.citations.map((c) => (
-                    <CitationChip
-                      key={c.id}
-                      citation={c}
-                      onOpenEvidence={onOpenCitation}
-                      onOpenPaper={onOpenCitationInReader}
-                    />
-                  ))}
-                {hasWebSources &&
-                  msg.web_sources.map((src, sIdx) => (
-                    <WebCitationChip key={src.url || sIdx} source={src} />
-                  ))}
-                {hasCitations && (
-                  <button
-                    type="button"
-                    className="rc-chat-view-all-btn"
-                    onClick={() => onOpenDrawer(msg.citations)}
-                  >
-                    View all ({msg.citations.length})
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="rc-chat-msg-actions">
-              {msg.isError && onRetry && (
-                <button type="button" className="rc-chat-msg-action retry" onClick={onRetry}>
-                  <RefreshCw size={11} />
-                  <span>Retry</span>
+          <div className="rc-chat-user-bubble-wrap">
+            <div className="rc-chat-user-bubble">{msg.content}</div>
+            <div className="rc-chat-msg-actions user">
+              <button
+                type="button"
+                className="rc-chat-msg-action"
+                onClick={onCopy}
+                aria-label="Copy message"
+                title="Copy"
+              >
+                {isCopied ? <Check size={12} /> : <Copy size={12} />}
+              </button>
+              {onEditSave && (
+                <button
+                  type="button"
+                  className="rc-chat-msg-action"
+                  onClick={() => {
+                    setDraftText(msg.content || '');
+                    setEditing(true);
+                  }}
+                  aria-label="Edit message"
+                  title="Edit"
+                >
+                  <Pencil size={12} />
                 </button>
               )}
-              <button type="button" className="rc-chat-msg-action" onClick={onCopy}>
-                {isCopied ? (
-                  <Check size={12} style={{ color: 'var(--accent-emerald)' }} />
-                ) : (
-                  <Copy size={12} />
-                )}
-                <span>{isCopied ? 'Copied' : 'Copy'}</span>
-              </button>
             </div>
           </div>
         )}
       </div>
+    );
+  }
+
+  const waitingFirstToken = isStreamingLast && !renderedContent;
+  const usageLabel =
+    msg.model && msg.usage?.duration_ms
+      ? `${msg.model} · ${(msg.usage.duration_ms / 1000).toFixed(1)}s`
+      : msg.model || '';
+
+  return (
+    <div
+      className={`rc-chat-msg assistant ${isLastAssistant ? 'is-last' : ''}`}
+      title={formattedTime || undefined}
+      aria-live={isStreamingLast ? 'polite' : undefined}
+    >
+      {msg.modeUsed && (
+        <div className="rc-chat-mode-tag">
+          {msg.routerReason || `Auto → ${msg.modeUsed}`}
+        </div>
+      )}
+
+      {waitingFirstToken ? (
+        <div className="rc-chat-status-line">
+          {msg.statusMessage ? (
+            <span>{msg.statusMessage}</span>
+          ) : (
+            <span className="rc-chat-pulsing-dots" aria-label="Thinking">
+              <span />
+              <span />
+              <span />
+            </span>
+          )}
+        </div>
+      ) : (
+        renderedContent && (
+          <div className={`rc-chat-ai-body ${isStreamingLast ? 'streaming' : ''}`}>
+            <MarkdownRenderer
+              content={renderedContent}
+              onPaperCitationClick={handleInlinePaperClick}
+              onWebCitationClick={handleInlineWebClick}
+            />
+            {isStreamingLast && <span className="rc-chat-cursor" aria-hidden="true" />}
+          </div>
+        )
+      )}
+
+      {(msg.isStopped || msg.is_partial) && !isStreamingLast && (
+        <div className="rc-chat-stopped-tag">Stopped</div>
+      )}
+
+      {msg.errorInfo && (
+        <div className="rc-chat-inline-error" role="alert">
+          <AlertCircle size={15} className="rc-chat-inline-error-icon" />
+          <div className="rc-chat-inline-error-body">
+            <span>{formatErrorCopy(msg.errorInfo)}</span>
+          </div>
+          {msg.errorInfo.code === 'bad_key' && onOpenConfigModal ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onOpenConfigModal}
+            >
+              <Settings size={12} />
+              <span>Configure providers</span>
+            </button>
+          ) : (
+            msg.errorInfo.retryable !== false &&
+            onRegenerate && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onRegenerate}
+              >
+                <RefreshCw size={12} />
+                <span>Retry</span>
+              </button>
+            )
+          )}
+        </div>
+      )}
+
+      {!isStreamingLast && (renderedContent || totalSources > 0) && (
+        <div className="rc-chat-msg-actions assistant">
+          <button
+            type="button"
+            className="rc-chat-msg-action"
+            onClick={onCopy}
+            aria-label="Copy response"
+            title="Copy"
+          >
+            {isCopied ? <Check size={13} /> : <Copy size={13} />}
+          </button>
+
+          {onRegenerate && (
+            <button
+              type="button"
+              className="rc-chat-msg-action"
+              onClick={onRegenerate}
+              aria-label="Regenerate response"
+              title="Regenerate"
+            >
+              <RefreshCw size={13} />
+            </button>
+          )}
+
+          {onFeedback && (
+            <>
+              <button
+                type="button"
+                className={`rc-chat-msg-action ${feedbackValue === 'up' ? 'active' : ''}`}
+                onClick={() => onFeedback(msg, 'up')}
+                aria-label="Helpful"
+                aria-pressed={feedbackValue === 'up'}
+                title="Good response"
+              >
+                <ThumbsUp size={13} />
+              </button>
+              <button
+                type="button"
+                className={`rc-chat-msg-action ${feedbackValue === 'down' ? 'active' : ''}`}
+                onClick={() => onFeedback(msg, 'down')}
+                aria-label="Not helpful"
+                aria-pressed={feedbackValue === 'down'}
+                title="Poor response"
+              >
+                <ThumbsDown size={13} />
+              </button>
+            </>
+          )}
+
+          {totalSources > 0 && (
+            <button
+              type="button"
+              className={`rc-chat-sources-toggle ${sourcesExpanded ? 'open' : ''}`}
+              onClick={() => setSourcesExpanded((v) => !v)}
+              aria-expanded={sourcesExpanded}
+            >
+              <span>{totalSources} {totalSources === 1 ? 'source' : 'sources'}</span>
+              {sourcesExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </button>
+          )}
+
+          {usageLabel && <span className="rc-chat-usage-meta">{usageLabel}</span>}
+        </div>
+      )}
+
+      {sourcesExpanded && totalSources > 0 && (
+        <div className="rc-chat-sources-list">
+          {citations.map((c, idx) => (
+            <button
+              key={c.id || c.chunk_id || idx}
+              type="button"
+              className="rc-chat-source-row"
+              onClick={() =>
+                onOpenCitationInReader && (c.paper_id || msg.paper_id)
+                  ? onOpenCitationInReader(c)
+                  : onOpenCitation?.(c)
+              }
+            >
+              <div className="rc-chat-source-head">
+                <FileText size={12} />
+                <span className="rc-chat-source-title">
+                  {c.paper_title || msg.paper_referenced || 'Paper'}
+                </span>
+                <span className="rc-chat-source-loc">
+                  p.{c.page || 1}{c.section ? ` · ${c.section}` : ''}
+                </span>
+              </div>
+              {c.excerpt && <div className="rc-chat-source-excerpt">{c.excerpt}</div>}
+            </button>
+          ))}
+
+          {webSources.map((w, idx) => (
+            <a
+              key={w.url || idx}
+              href={/^https?:\/\//i.test(w.url || '') ? w.url : '#'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rc-chat-source-row web"
+            >
+              <div className="rc-chat-source-head">
+                <Globe size={12} />
+                <span className="rc-chat-source-title">{w.title || w.domain || w.url}</span>
+                {w.domain && <span className="rc-chat-source-loc">{w.domain}</span>}
+              </div>
+            </a>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
+
+export default memo(ChatMessage);

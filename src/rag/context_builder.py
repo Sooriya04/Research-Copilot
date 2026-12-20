@@ -24,9 +24,13 @@ STRICT GUIDELINES:
         paper_title: Optional[str] = None,
         graph_evidence: Optional[Dict[str, Any]] = None,
         web_sources: Optional[List[Any]] = None,
+        history: Optional[List[ChatMessage]] = None,
     ) -> List[ChatMessage]:
         title = paper_title or "Research Paper"
         sys_msg = self.SYSTEM_TEMPLATE.format(paper_title=title, page="X", section="Section", domain="domain", index="N")
+        history_msgs = [
+            m for m in (history or []) if (m.role or "").strip().lower() in ("user", "assistant")
+        ]
 
         # 1. Knowledge Graph Evidence Section
         graph_section = ""
@@ -67,6 +71,7 @@ STRICT GUIDELINES:
             )
             return [
                 ChatMessage(role="system", content=sys_msg),
+                *history_msgs,
                 ChatMessage(role="user", content=user_prompt),
             ]
 
@@ -93,6 +98,7 @@ STRICT GUIDELINES:
 
         return [
             ChatMessage(role="system", content=sys_msg),
+            *history_msgs,
             ChatMessage(role="user", content=user_prompt),
         ]
 

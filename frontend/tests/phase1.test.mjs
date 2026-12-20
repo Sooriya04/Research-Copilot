@@ -46,11 +46,14 @@ test('Chat persistence: saves and loads global workspace chat under default key'
   assert.deepEqual(loadChatHistory('missing-ws', storage, () => [{ id: 'fallback' }]), [{ id: 'fallback' }]);
 });
 
-test('ChatView dark-mode user message contrast uses accent-blue instead of accent-primary', () => {
+test('ChatView dark-mode user message contrast uses subtle surface token instead of accent-primary', () => {
   const msgPath = path.resolve('src/components/chat/ChatMessage.jsx');
+  const cssPath = path.resolve('src/styles/styles.css');
   const source = fs.readFileSync(msgPath, 'utf8');
-  assert.ok(source.includes("isUser ? 'var(--accent-blue, #2563eb)'"), 'User bubble must use --accent-blue for dark/light contrast');
-  assert.equal(source.includes("isUser ? 'var(--accent-primary"), false, 'User bubble must not use --accent-primary (#fafafa in dark mode)');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  assert.ok(source.includes('rc-chat-user-bubble'), 'User message must use rc-chat-user-bubble');
+  assert.ok(css.includes('.rc-chat-user-bubble'), 'CSS must define .rc-chat-user-bubble');
+  assert.equal(source.includes("isUser ? 'var(--accent-primary"), false, 'User bubble must not use --accent-primary');
 });
 
 test('Paper selection: adds, removes, prevents duplicates, and enforces max limit of 5', () => {

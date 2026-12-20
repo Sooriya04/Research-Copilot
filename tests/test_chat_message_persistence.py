@@ -300,15 +300,17 @@ async def test_chat_stream_aborted_persists_partial_response_with_partial_metada
     )
     monkeypatch.setattr(routes_chat, "get_llm_provider", lambda **kwargs: AbortingStreamProvider())
 
-    with pytest.raises(RuntimeError, match="client disconnected mid-stream"):
-        await client.post(
-            "/api/v1/chat/stream",
-            json={
-                "thread_id": tid,
-                "mode": "research",
-                "messages": [{"role": "user", "content": "Stream then abort"}],
-            },
-        )
+    resp = await client.post(
+        "/api/v1/chat/stream",
+        json={
+            "thread_id": tid,
+            "mode": "research",
+            "messages": [{"role": "user", "content": "Stream then abort"}],
+        },
+    )
+    assert resp.status_code == 200
+    assert "event: error" in resp.text
+    assert '"status": "partial"' in resp.text
 
     msgs = (await client.get(f"/api/v1/chat/threads/{tid}/messages")).json()["messages"]
     assert len(msgs) == 2

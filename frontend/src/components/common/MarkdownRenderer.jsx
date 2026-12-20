@@ -97,7 +97,13 @@ const customRenderer = {
 
 marked.use({ renderer: customRenderer });
 
-export default function MarkdownRenderer({ content, className = '', onImageClick }) {
+export default function MarkdownRenderer({
+  content,
+  className = '',
+  onImageClick,
+  onPaperCitationClick,
+  onWebCitationClick,
+}) {
   const renderedHtml = useMemo(() => {
     if (!content) return '';
 
@@ -207,11 +213,77 @@ export default function MarkdownRenderer({ content, className = '', onImageClick
     html = html.replace(/@@@MATH_DISPLAY_(\d+)@@@/g, (_, idx) => mathStash[Number(idx)] || '');
     html = html.replace(/@@@MATH_INLINE_(\d+)@@@/g, (_, idx) => mathStash[Number(idx)] || '');
 
-    return DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'rel'] });
-  }, [content]);
+    // 5. Render inline citation chips outside code/pre blocks
+    if (onPaperCitationClick || onWebCitationClick) {
+      const preStash = [];
+      html = html.replace(/<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>/gi, (m) => {
+        const ph = `@@@HTML_CODE_${preStash.length}@@@`;
+        preStash.push(m);
+        return ph;
+      });
 
-  // Click handler for code copy buttons and figure image lightbox
+      // [p.4] or [p.4 · Methods]
+      html = html.replace(
+        /\[p\.?\s*(\d+)(?:\s*[·•-]\s*([^\]]+))?\]/gi,
+        (_, page, section) => {
+          const sec = (section || '').trim();
+          const secAttr = sec ? ` data-cite-section="${sec.replace(/"/g, '&quot;')}"` : '';
+          const label = sec ? `p.${page} · ${sec}` : `p.${page}`;
+          return `<button type="button" class="rc-inline-cite paper" data-cite-type="paper" data-cite-page="${page}"${secAttr}>${label}</button>`;
+        }
+      );
+
+      // [Web: domain]
+      html = html.replace(
+        /\[Web:\s*([^\]]+)\]/gi,
+        (_, domain) => {
+          const cleanDom = domain.trim();
+          return `<button type="button" class="rc-inline-cite web" data-cite-type="web" data-cite-domain="${cleanDom.replace(/"/g, '&quot;')}"><span class="rc-inline-cite-globe" aria-hidden="true">🌐</span><span>${cleanDom}</span></button>`;
+        }
+      );
+
+      // [Web Source N]
+      html = html.replace(
+        /\[Web Source\s+(\d+)\]/gi,
+        (_, idx) =>
+          `<button type="button" class="rc-inline-cite web" data-cite-type="web-idx" data-cite-index="${idx}"><span class="rc-inline-cite-globe" aria-hidden="true">🌐</span><span>Web ${idx}</span></button>`
+      );
+
+      html = html.replace(/@@@HTML_CODE_(\d+)@@@/g, (_, idx) => preStash[Number(idx)] || '');
+    }
+
+    return DOMPurify.sanitize(html, {
+      ADD_TAGS: ['button'],
+      ADD_ATTR: [
+        'target',
+        'rel',
+        'data-cite-type',
+        'data-cite-page',
+        'data-cite-section',
+        'data-cite-domain',
+        'data-cite-index',
+      ],
+    });
+  }, [content, Boolean(onPaperCitationClick || onWebCitationClick)]);
+
+  // Click handler for code copy buttons, inline citations, and figure image lightbox
   const handleClick = (e) => {
+    const citeBtn = e.target.closest('button.rc-inline-cite');
+    if (citeBtn) {
+      const cType = citeBtn.dataset.citeType;
+      if (cType === 'paper' && onPaperCitationClick) {
+        onPaperCitationClick({
+          page: Number(citeBtn.dataset.citePage) || 1,
+          section: citeBtn.dataset.citeSection || '',
+        });
+      } else if ((cType === 'web' || cType === 'web-idx') && onWebCitationClick) {
+        onWebCitationClick({
+          domain: citeBtn.dataset.citeDomain || '',
+          index: citeBtn.dataset.citeIndex ? Number(citeBtn.dataset.citeIndex) : null,
+        });
+      }
+      return;
+    }
     const copyBtn = e.target.closest('button.chat-code-copy-btn');
     if (copyBtn) {
       const codeText = copyBtn.closest('.chat-code-block')?.querySelector('code')?.textContent || '';

@@ -1,12 +1,18 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
-import { EvidenceInspectionPanel, EvidenceDrawer } from '../components/reader/EvidenceDrawer';
+import { EvidenceInspectionPanel } from '../components/reader/EvidenceDrawer';
 import ModelConfigModal from '../components/modals/ModelConfigModal';
 import ChatSidebar from '../components/chat/ChatSidebar';
 import ChatHeader from '../components/chat/ChatHeader';
 import ChatMessageList from '../components/chat/ChatMessageList';
 import ChatComposer from '../components/chat/ChatComposer';
+import LibraryPaperPickerModal from '../components/chat/LibraryPaperPickerModal';
+import {
+  consumeSseStream,
+  runMockStream,
+  isChatMockEnabled,
+} from '../components/chat/streamClient';
 import {
   fetchChatThreads,
   createRemoteChatThread,
@@ -16,35 +22,15 @@ import {
   migrateLegacyChatThreadsOnce,
   normalizeChatCitations,
   getPaperIdentity,
+  MAX_SELECTED_PAPERS,
 } from '../utils/researchState';
 import { uploadSinglePdf } from '../utils/paperActions';
 
-const SUGGESTED_ACTIONS = [
-  {
-    title: 'Summarize this paper',
-    prompt: 'Provide a concise academic summary of this paper: problem statement, core method, main experiments, and primary takeaway.',
-  },
-  {
-    title: 'Explain methodology',
-    prompt: 'Explain the core methodology, architecture, and key algorithmic steps introduced in this work.',
-  },
-  {
-    title: 'Identify limitations',
-    prompt: 'Identify the key limitations, unaddressed assumptions, failure modes, and open research directions.',
-  },
-  {
-    title: 'Extract key findings',
-    prompt: 'Extract the main empirical findings, reported metrics, datasets, and baseline comparisons.',
-  },
-];
-
-const RESEARCH_MODES = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'paper', label: 'Paper' },
-  { value: 'research', label: 'Research' },
-];
-
 const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
+
+const PROVIDER_STORAGE_KEY = 'rc_chat_provider';
+const MODEL_STORAGE_KEY = 'rc_chat_model';
+const FEEDBACK_STORAGE_KEY = 'rc_chat_feedback_v1';
 
 const EMPTY_THREAD_META = {
   messages: [],
@@ -55,6 +41,15 @@ const EMPTY_THREAD_META = {
   loadingOlder: false,
   error: null,
 };
+
+function loadFeedbackMap() {
+  try {
+    const raw = getStorage()?.getItem(FEEDBACK_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
 
 export default function ChatView() {
   const navigate = useNavigate();
@@ -68,7 +63,7 @@ export default function ChatView() {
     setActiveReaderPaper,
     workspaceMemories,
     selectedPapers,
-    removeSelectedPaper,
+    addSelectedPaper,
     navigateToCitation,
   } = useApp();
 
@@ -88,7 +83,32 @@ export default function ChatView() {
   const [showThreadSidebar, setShowThreadSidebar] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1100 : true
   );
-  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // Scope state: 'single' | 'selected' | 'library' + paperIds[]
+  const [scopeMode, setScopeMode] = useState(() =>
+    selectedPapers.length > 1 ? 'selected' : 'single'
+  );
+  const [paperIds, setPaperIds] = useState(() => {
+    if (selectedPapers.length > 1) {
+      return selectedPapers.map((p) => getPaperIdentity(p)).filter(Boolean).slice(0, MAX_SELECTED_PAPERS);
+    }
+    const activeId = getPaperIdentity(activeReaderPaper);
+    return activeId ? [activeId] : [];
+  });
+
+  // Keep paperIds synced when activeReaderPaper or selectedPapers change externally
+  useEffect(() => {
+    const activeId = getPaperIdentity(activeReaderPaper);
+    if (scopeMode === 'single') {
+      setPaperIds(activeId ? [activeId] : []);
+    } else if (scopeMode === 'selected') {
+      const selIds = selectedPapers
+        .map((p) => getPaperIdentity(p))
+        .filter(Boolean)
+        .slice(0, MAX_SELECTED_PAPERS);
+      if (selIds.length > 0) setPaperIds(selIds);
+    }
+  }, [activeReaderPaper, selectedPapers, scopeMode]);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) || null;
   const activeThreadState = (activeThreadId && threadMessagesMap[activeThreadId]) || EMPTY_THREAD_META;
@@ -105,12 +125,17 @@ export default function ChatView() {
 
   const [researchMode, setResearchMode] = useState('auto');
   const [activeCitation, setActiveCitation] = useState(null);
-  const [drawerSources, setDrawerSources] = useState(null);
+  const [feedbackMap, setFeedbackMap] = useState(loadFeedbackMap);
 
   const [providers, setProviders] = useState([]);
-  const [selectedProviderId, setSelectedProviderId] = useState('');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [selectedProviderId, setSelectedProviderId] = useState(
+    () => getStorage()?.getItem(PROVIDER_STORAGE_KEY) || ''
+  );
+  const [selectedModel, setSelectedModel] = useState(
+    () => getStorage()?.getItem(MODEL_STORAGE_KEY) || ''
+  );
   const [configModalOpen, setConfigModalOpen] = useState(false);
+  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
 
   const fileInputRef = useRef(null);
 
@@ -126,8 +151,14 @@ export default function ChatView() {
         list.find((p) => p.has_key) ||
         list[0];
       if (preferred) {
-        if (!selectedProviderId) setSelectedProviderId(preferred.provider_id);
-        if (!selectedModel && preferred.model) setSelectedModel(preferred.model);
+        if (!selectedProviderId) {
+          setSelectedProviderId(preferred.provider_id);
+          getStorage()?.setItem(PROVIDER_STORAGE_KEY, preferred.provider_id);
+        }
+        if (!selectedModel && preferred.model) {
+          setSelectedModel(preferred.model);
+          getStorage()?.setItem(MODEL_STORAGE_KEY, preferred.model);
+        }
       }
     } catch {
       // Backend falls back to default configured provider
@@ -181,22 +212,17 @@ export default function ChatView() {
 
         setThreadMessagesMap((prev) => {
           const cur = prev[threadId] || EMPTY_THREAD_META;
-          let nextMessages = normalized;
-          if (isOlder) {
-            const existingIds = new Set(cur.messages.map((m) => m.id));
-            const uniqueOlder = normalized.filter((m) => !existingIds.has(m.id));
-            nextMessages = [...uniqueOlder, ...cur.messages];
-          } else if (cur.messages && cur.messages.length > 0) {
-            // Preserve any optimistic local messages sent while the initial fetch was in flight
-            const fetchedIds = new Set(normalized.map((m) => m.id));
-            const optimistic = cur.messages.filter((m) => !fetchedIds.has(m.id));
-            nextMessages = [...normalized, ...optimistic];
-          }
+          const existing = cur.messages || [];
+          const merged = isOlder
+            ? [
+                ...normalized,
+                ...existing.filter((e) => !normalized.some((n) => n.id === e.id)),
+              ]
+            : normalized;
           return {
             ...prev,
             [threadId]: {
-              ...cur,
-              messages: nextMessages,
+              messages: merged,
               hasMore: page.has_more,
               nextBeforeId: page.next_before_id,
               loaded: true,
@@ -216,7 +242,7 @@ export default function ChatView() {
               ...cur,
               loading: false,
               loadingOlder: false,
-              error: err?.message || 'Failed to load conversation messages.',
+              error: err?.message || 'Failed to load messages.',
             },
           };
         });
@@ -225,113 +251,110 @@ export default function ChatView() {
     [activeReaderPaper]
   );
 
-  const loadWorkspaceThreads = useCallback(
-    async (preferredThreadId = null) => {
-      if (threadsAbortRef.current) {
-        threadsAbortRef.current.abort();
-      }
-      const controller = new AbortController();
-      threadsAbortRef.current = controller;
-
-      setLoadingThreads(true);
-      setThreadsError(null);
-
-      try {
-        if (!migrationRanRef.current) {
-          try {
-            await migrateLegacyChatThreadsOnce({ storage: getStorage() });
-            migrationRanRef.current = true;
-          } catch (migErr) {
-            setChatError(migErr?.message || 'Failed to migrate legacy browser chat history.');
-          }
-        }
-
-        const data = await fetchChatThreads(activeWsId, {
-          limit: 50,
-          offset: 0,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-
-        const list = data.threads;
-        setThreads(list);
-        const requestedId =
-          preferredThreadId ||
-          new URLSearchParams(location.search).get('thread');
-        const targetId =
-          (requestedId && list.some((t) => t.id === requestedId) ? requestedId : null) ||
-          list[0]?.id ||
-          null;
-        setActiveThreadId(targetId);
-
-        if (targetId) {
-          loadMessagesForThread(targetId);
-        }
-      } catch (err) {
-        if (err?.name === 'AbortError') return;
-        setThreadsError(err?.message || 'Failed to load chat threads.');
-      } finally {
-        if (threadsAbortRef.current === controller) {
-          setLoadingThreads(false);
-        }
-      }
-    },
-    [activeWsId, location.search, loadMessagesForThread]
-  );
-
-  // Load server threads on mount and when active workspace changes
-  useEffect(() => {
-    if (loadedWsKeyRef.current === activeWsKey) return;
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
+  const loadWorkspaceThreads = useCallback(async () => {
+    const requestWsKey = activeWsKey;
+    if (threadsAbortRef.current) {
+      threadsAbortRef.current.abort();
     }
-    loadedWsKeyRef.current = activeWsKey;
-    setLoading(false);
-    setStreaming(false);
-    setChatError(null);
-    loadWorkspaceThreads();
+    const controller = new AbortController();
+    threadsAbortRef.current = controller;
+
+    setLoadingThreads(true);
+    setThreadsError(null);
+
+    try {
+      if (!migrationRanRef.current) {
+        migrationRanRef.current = true;
+        try {
+          await migrateLegacyChatThreadsOnce({ storage: getStorage() });
+        } catch (migErr) {
+          console.warn('Legacy chat migration failed:', migErr);
+        }
+      }
+
+      const data = await fetchChatThreads(activeWsId, { signal: controller.signal });
+      if (controller.signal.aborted || loadedWsKeyRef.current !== requestWsKey) return;
+
+      const list = Array.isArray(data?.threads) ? data.threads : [];
+      setThreads(list);
+      setLoadingThreads(false);
+
+      if (list.length > 0) {
+        const firstId = list[0].id;
+        setActiveThreadId(firstId);
+        loadMessagesForThread(firstId);
+      } else {
+        setActiveThreadId(null);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError' || loadedWsKeyRef.current !== requestWsKey) return;
+      setLoadingThreads(false);
+      setThreadsError(err?.message || 'Failed to load conversations.');
+    }
+  }, [activeWsId, activeWsKey, loadMessagesForThread]);
+
+  useEffect(() => {
+    if (loadedWsKeyRef.current !== activeWsKey) {
+      loadedWsKeyRef.current = activeWsKey;
+      setActiveThreadId(null);
+      setThreadMessagesMap({});
+      setChatError(null);
+      loadWorkspaceThreads();
+    }
   }, [activeWsKey, loadWorkspaceThreads]);
 
   useEffect(() => {
+    if (location.state?.paper && getPaperIdentity(location.state.paper)) {
+      setActiveReaderPaper(location.state.paper);
+      setScopeMode('single');
+    }
+  }, [location.state, setActiveReaderPaper]);
+
+  useEffect(() => {
     return () => {
+      if (abortControllerRef.current) abortControllerRef.current.abort();
       if (threadsAbortRef.current) threadsAbortRef.current.abort();
       if (messagesAbortRef.current) messagesAbortRef.current.abort();
     };
   }, []);
 
+  const primaryPaperId =
+    scopeMode === 'library'
+      ? null
+      : paperIds[0] || getPaperIdentity(activeReaderPaper) || null;
+
   const updateThreadMessages = useCallback((threadId, updater) => {
+    if (!threadId) return;
     setThreadMessagesMap((prev) => {
-      const cur = prev[threadId] || EMPTY_THREAD_META;
+      const cur = prev[threadId] || { ...EMPTY_THREAD_META, loaded: true };
       const nextMsgs = typeof updater === 'function' ? updater(cur.messages || []) : updater;
       return {
         ...prev,
-        [threadId]: {
-          ...cur,
-          messages: nextMsgs,
-          loaded: true,
-        },
+        [threadId]: { ...cur, loaded: true, messages: nextMsgs },
       };
     });
   }, []);
 
   const refreshThreadMetadataQuietly = useCallback(async () => {
-    const requestWsKey = activeWsKey;
     try {
-      const data = await fetchChatThreads(activeWsId, { limit: 50, offset: 0 });
-      if (loadedWsKeyRef.current === requestWsKey) {
-        setThreads(data.threads);
-      }
+      const data = await fetchChatThreads(activeWsId);
+      const list = Array.isArray(data?.threads) ? data.threads : [];
+      if (list.length > 0) setThreads(list);
     } catch {
-      // Non-fatal metadata refresh after message generation
+      // non-fatal
     }
-  }, [activeWsId, activeWsKey]);
+  }, [activeWsId]);
 
   const handleNewThread = async () => {
+    if (abortControllerRef.current) abortControllerRef.current.abort();
+    setLoading(false);
+    setStreaming(false);
     setChatError(null);
+
     try {
       const created = await createRemoteChatThread({
         workspaceId: activeWsId,
+        paperId: primaryPaperId || null,
         title: 'New Chat',
       });
       setThreads((prev) => [created, ...prev]);
@@ -340,50 +363,62 @@ export default function ChatView() {
         [created.id]: { ...EMPTY_THREAD_META, loaded: true },
       }));
       setActiveThreadId(created.id);
-      if (typeof window !== 'undefined' && window.innerWidth < 768) {
-        setShowThreadSidebar(false);
-      }
     } catch (err) {
-      setChatError(err?.message || 'Failed to create new chat thread.');
+      setChatError(err?.message || 'Failed to create a new conversation.');
     }
   };
 
   const handleRenameThread = async (threadId, newTitle) => {
-    const clean = String(newTitle || '').trim();
-    if (!clean) return;
-    const previousThreads = threads;
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, title: clean } : t))
-    );
     try {
-      const updated = await renameRemoteChatThread(threadId, clean);
+      const updated = await renameRemoteChatThread(threadId, newTitle);
       setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
     } catch (err) {
-      setThreads(previousThreads);
-      setChatError(err?.message || 'Failed to rename chat thread.');
+      setChatError(err?.message || 'Failed to rename conversation.');
     }
   };
 
   const handleDeleteThread = async (threadId) => {
-    const previousThreads = threads;
-    const previousActiveId = activeThreadId;
-    const remaining = threads.filter((t) => t.id !== threadId);
-
-    setThreads(remaining);
-    if (activeThreadId === threadId) {
-      const nextId = remaining[0]?.id || null;
-      setActiveThreadId(nextId);
-      if (nextId && !threadMessagesMap[nextId]?.loaded) {
-        loadMessagesForThread(nextId);
-      }
-    }
-
     try {
       await deleteRemoteChatThread(threadId);
     } catch (err) {
-      setThreads(previousThreads);
-      setActiveThreadId(previousActiveId);
-      setChatError(err?.message || 'Failed to delete chat thread.');
+      setChatError(err?.message || 'Failed to delete conversation.');
+      return;
+    }
+
+    const remaining = threads.filter((t) => t.id !== threadId);
+    setThreads(remaining);
+    setThreadMessagesMap((prev) => {
+      const next = { ...prev };
+      delete next[threadId];
+      return next;
+    });
+
+    if (threadId === activeThreadId) {
+      if (remaining.length > 0) {
+        const nextId = remaining[0].id;
+        setActiveThreadId(nextId);
+        if (!threadMessagesMap[nextId]?.loaded) {
+          loadMessagesForThread(nextId);
+        }
+      } else {
+        setActiveThreadId(null);
+      }
+    }
+  };
+
+  const handleOpenCitationInReader = (cit) => {
+    const targetPaperId =
+      cit.paper_id || primaryPaperId || getPaperIdentity(activeReaderPaper);
+    if (targetPaperId) {
+      navigateToCitation({
+        paperId: targetPaperId,
+        page: cit.page || 1,
+        excerpt: cit.excerpt || '',
+        highlight_rects: cit.highlight_rects || [],
+      });
+      navigate(`/pdf-inspector?paper=${encodeURIComponent(targetPaperId)}`);
+    } else {
+      setActiveCitation(cit);
     }
   };
 
@@ -394,124 +429,191 @@ export default function ChatView() {
     }
     setLoading(false);
     setStreaming(false);
+    if (activeThreadId) {
+      updateThreadMessages(activeThreadId, (prev) =>
+        prev.map((m, idx) =>
+          idx === prev.length - 1 && m.role !== 'user'
+            ? { ...m, isStopped: true, statusMessage: '' }
+            : m
+        )
+      );
+    }
   };
 
-  const primaryPaperId = activeReaderPaper ? getPaperIdentity(activeReaderPaper) : null;
-
-  const handleOpenCitationInReader = (citation) => {
-    const paperToOpen = activeReaderPaper || (selectedPapers && selectedPapers[0]) || null;
-    const targetPaperId = citation?.paper_id || (paperToOpen ? getPaperIdentity(paperToOpen) : null);
-    if (paperToOpen) {
-      setActiveReaderPaper(paperToOpen);
+  const applyStreamEvent = (targetThreadId, assistantId, ev) => {
+    if (ev.type === 'status') {
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId ? { ...m, statusMessage: ev.payload.message || ev.payload.stage } : m
+        )
+      );
+    } else if (ev.type === 'sources') {
+      const normCits = normalizeChatCitations(ev.payload.citations || [], activeReaderPaper);
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                citations: normCits,
+                web_sources: ev.payload.web_sources || [],
+                modeUsed: ev.payload.mode_used || '',
+                routerReason: ev.payload.router_reason || '',
+              }
+            : m
+        )
+      );
+    } else if (ev.type === 'delta') {
+      if (!ev.payload.content) return;
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? { ...m, content: (m.content || '') + ev.payload.content, statusMessage: '' }
+            : m
+        )
+      );
+    } else if (ev.type === 'error') {
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                errorInfo: ev.payload,
+                isStopped: Boolean(m.content),
+                statusMessage: '',
+              }
+            : m
+        )
+      );
+    } else if (ev.type === 'done') {
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                id: ev.payload.message_id || m.id,
+                usage: ev.payload.usage || m.usage || null,
+                model: ev.payload.model || m.model || '',
+                statusMessage: '',
+              }
+            : m
+        )
+      );
     }
-    if (targetPaperId) {
-      navigateToCitation({
-        paperId: targetPaperId,
-        page: citation.page || 1,
-        excerpt: citation.quote || citation.excerpt || '',
-        highlight_rects: citation.highlight_rects || [],
-      });
-    }
-    setActiveCitation(null);
-    setDrawerSources(null);
-    navigate(targetPaperId ? `/pdf-inspector?paper=${encodeURIComponent(targetPaperId)}` : '/pdf-inspector');
   };
 
-  const streamMessage = async (targetThreadId, newHistory, assistantId, signal) => {
-    const streamRes = await fetch('/api/v1/chat/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal,
-      body: JSON.stringify({
-        thread_id: targetThreadId,
-        messages: newHistory.map((m) => ({ role: m.role, content: m.content })),
-        provider: selectedProviderId || undefined,
-        model: selectedModel || undefined,
-        paper_referenced: activeReaderPaper?.title || null,
-        mode: researchMode,
-      }),
-    });
-    if (!streamRes.ok || !streamRes.body) {
-      throw new Error(`Stream request failed (${streamRes.status})`);
-    }
-
-    setStreaming(true);
-    updateThreadMessages(targetThreadId, (prev) => [
-      ...prev,
-      { id: assistantId, role: 'assistant', content: '', timestamp: new Date().toISOString() },
-    ]);
-
-    const reader = streamRes.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let accumulated = '';
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const jsonText = line.slice(5).trim();
-        if (!jsonText) continue;
-        try {
-          const evt = JSON.parse(jsonText);
-          if (evt?.content) {
-            accumulated += evt.content;
-            updateThreadMessages(targetThreadId, (prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: accumulated } : m))
-            );
-          }
-        } catch {
-          // Ignore non-JSON keepalive lines
-        }
-      }
-    }
-    return accumulated;
-  };
-
-  const sendMessageInternal = async (queryText, existingHistory, explicitThreadId = null) => {
-    const targetThreadId = explicitThreadId || activeThread?.id;
+  const sendMessageInternal = async (queryText, existingHistory, targetThreadId = activeThread?.id) => {
     if (!targetThreadId) return;
+    if (abortControllerRef.current) abortControllerRef.current.abort();
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setLoading(true);
-    setStreaming(false);
     setChatError(null);
 
     const sanitizedHistory = existingHistory
-      .filter((m) => !m?.isError)
+      .filter((m) => !m?.errorInfo)
       .map((m) => ({
         role: m.role,
         content: m.content,
       }));
     const assistantId = `assistant-${Date.now()}`;
+    const startTs = performance.now();
+
+    const appendPlaceholder = () => {
+      updateThreadMessages(targetThreadId, (prev) => [
+        ...prev,
+        {
+          id: assistantId,
+          role: 'assistant',
+          content: '',
+          citations: [],
+          web_sources: [],
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    };
 
     try {
+      // Mock mode: full SSE contract (status -> sources -> delta* -> done / error)
+      if (isChatMockEnabled()) {
+        appendPlaceholder();
+        setStreaming(true);
+        await runMockStream({
+          query: queryText,
+          mode: researchMode,
+          provider: selectedProviderId || 'agy',
+          model: selectedModel || 'gemini-4-hydrogen-medium',
+          signal: controller.signal,
+          onEvent: (ev) => applyStreamEvent(targetThreadId, assistantId, ev),
+        });
+        refreshThreadMetadataQuietly();
+        return;
+      }
+
+      // General/library SSE stream when no single primaryPaperId is active
       if (!primaryPaperId) {
+        appendPlaceholder();
+        setStreaming(true);
+        let receivedAny = false;
+        let receivedError = false;
         try {
-          const streamed = await streamMessage(targetThreadId, sanitizedHistory, assistantId, controller.signal);
-          if (streamed.trim().length > 0) {
+          const streamRes = await fetch('/api/v1/chat/stream', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              thread_id: targetThreadId,
+              messages: sanitizedHistory,
+              provider: selectedProviderId || undefined,
+              model: selectedModel || undefined,
+              paper_referenced: activeReaderPaper?.title || null,
+              paper_ids: paperIds,
+              mode: researchMode,
+            }),
+          });
+          if (!streamRes.ok || !streamRes.body) {
+            throw new Error(`Stream request failed (${streamRes.status})`);
+          }
+          await consumeSseStream(
+            streamRes.body,
+            (ev) => {
+              if (ev.type === 'delta' && ev.payload.content) receivedAny = true;
+              if (ev.type === 'error') receivedError = true;
+              applyStreamEvent(targetThreadId, assistantId, ev);
+            },
+            controller.signal
+          );
+          if (receivedAny || receivedError) {
             refreshThreadMetadataQuietly();
             return;
           }
           updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
         } catch (streamErr) {
           if (streamErr?.name === 'AbortError') return;
+          if (receivedAny) {
+            applyStreamEvent(targetThreadId, assistantId, {
+              type: 'error',
+              payload: {
+                code: 'provider_error',
+                message: streamErr?.message || 'Stream interrupted',
+                retryable: true,
+              },
+            });
+            return;
+          }
           updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
         } finally {
           setStreaming(false);
         }
       }
 
+      // Grounded single-paper RAG / non-stream fallback
+      appendPlaceholder();
       const chatPayload = {
         thread_id: targetThreadId,
         messages: sanitizedHistory,
         paper_id: primaryPaperId || null,
+        paper_ids: paperIds,
         paper_title: activeReaderPaper?.title || null,
         paper_abstract: activeReaderPaper?.abstract || null,
         paper_markdown: activeReaderPaper?.markdown_content || activeReaderPaper?.markdown || null,
@@ -536,45 +638,60 @@ export default function ChatView() {
       }
 
       const data = await res.json();
-      const normalizedCitations = normalizeChatCitations(data.citations, activeReaderPaper);
-      updateThreadMessages(targetThreadId, (prev) => [
-        ...prev,
-        {
-          id: assistantId,
-          role: 'assistant',
-          content: data.response || '',
-          paper_referenced: data.paper_referenced || activeReaderPaper?.title || null,
-          citations: normalizedCitations,
-          web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
-          mode: data.mode || researchMode,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
+      const normCits = normalizeChatCitations(data.citations, activeReaderPaper);
+      const elapsedMs = Math.round(performance.now() - startTs);
+
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                content: data.response,
+                citations: normCits,
+                web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
+                paper_referenced: data.paper_referenced,
+                mode: data.mode || researchMode,
+                model: selectedModel || m.model || '',
+                usage: { duration_ms: elapsedMs },
+                errorInfo:
+                  data.status === 'fallback'
+                    ? {
+                        code: 'provider_error',
+                        message: 'Provider fallback response returned',
+                        retryable: true,
+                      }
+                    : null,
+              }
+            : m
+        )
+      );
       refreshThreadMetadataQuietly();
     } catch (err) {
       if (err?.name === 'AbortError') return;
-      setChatError(err?.message || 'Unable to reach AI Research engine.');
-      updateThreadMessages(targetThreadId, (prev) => [
-        ...prev,
-        {
-          id: assistantId,
-          role: 'assistant',
-          content: `Request failed: ${err?.message || 'Unknown error.'}`,
-          isError: true,
-          timestamp: new Date().toISOString(),
-        },
-      ]);
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                errorInfo: {
+                  code: 'provider_error',
+                  message: err?.message || 'Unable to reach backend.',
+                  provider: selectedProviderId,
+                  retryable: true,
+                },
+              }
+            : m
+        )
+      );
     } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
       setLoading(false);
       setStreaming(false);
+      abortControllerRef.current = null;
     }
   };
 
-  const handleSendMessage = async (textToSend = null) => {
-    const query = (textToSend || input).trim();
+  const handleSendMessage = async (overrideText) => {
+    const query = (overrideText !== undefined ? overrideText : input).trim();
     if (!query || loading) return;
 
     let targetThreadId = activeThread?.id;
@@ -582,6 +699,7 @@ export default function ChatView() {
       try {
         const created = await createRemoteChatThread({
           workspaceId: activeWsId,
+          paperId: primaryPaperId || null,
           title: 'New Chat',
         });
         targetThreadId = created.id;
@@ -611,13 +729,94 @@ export default function ChatView() {
     await sendMessageInternal(query, newHistory, targetThreadId);
   };
 
-  const handleRetryLast = async () => {
+  const handleRegenerate = async () => {
     if (loading || !activeThread) return;
-    const withoutError = messages.filter((m, idx) => !(idx === messages.length - 1 && m.isError));
-    const lastUser = [...withoutError].reverse().find((m) => m.role === 'user');
+    const withoutLastAssistant = [...messages];
+    if (
+      withoutLastAssistant.length > 0 &&
+      withoutLastAssistant[withoutLastAssistant.length - 1].role !== 'user'
+    ) {
+      withoutLastAssistant.pop();
+    }
+    const lastUser = [...withoutLastAssistant].reverse().find((m) => m.role === 'user');
     if (!lastUser) return;
-    updateThreadMessages(activeThread.id, withoutError);
-    await sendMessageInternal(lastUser.content, withoutError);
+
+    updateThreadMessages(activeThread.id, withoutLastAssistant);
+
+    // Feature-detect POST /api/v1/chat/threads/{id}/regenerate; fall back cleanly on 404/405
+    try {
+      const regenRes = await fetch(
+        `/api/v1/chat/threads/${encodeURIComponent(activeThread.id)}/regenerate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: selectedProviderId || undefined,
+            model: selectedModel || undefined,
+            mode: researchMode,
+            paper_id: primaryPaperId || null,
+            paper_ids: paperIds,
+          }),
+        }
+      );
+      if (regenRes.ok) {
+        const data = await regenRes.json();
+        updateThreadMessages(activeThread.id, (prev) => [
+          ...prev,
+          {
+            id: data.message_id || `assistant-${Date.now()}`,
+            role: 'assistant',
+            content: data.response || '',
+            citations: normalizeChatCitations(data.citations, activeReaderPaper),
+            web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+        return;
+      }
+    } catch {
+      // Fall back to client-side resend without duplicating user bubble
+    }
+
+    await sendMessageInternal(lastUser.content, withoutLastAssistant, activeThread.id);
+  };
+
+  const handleEditUserMessage = async (targetMsg, newText) => {
+    if (loading || !activeThread) return;
+    const idx = messages.findIndex((m) => m.id === targetMsg.id);
+    if (idx === -1) return;
+
+    const truncated = [
+      ...messages.slice(0, idx),
+      { ...targetMsg, content: newText, timestamp: new Date().toISOString() },
+    ];
+    updateThreadMessages(activeThread.id, truncated);
+    await sendMessageInternal(newText, truncated, activeThread.id);
+  };
+
+  const handleFeedback = async (msg, value) => {
+    const nextVal = feedbackMap[msg.id] === value ? null : value;
+    const updated = { ...feedbackMap };
+    if (nextVal) updated[msg.id] = nextVal;
+    else delete updated[msg.id];
+    setFeedbackMap(updated);
+    try {
+      getStorage()?.setItem(FEEDBACK_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore storage quota
+    }
+
+    if (typeof msg.id === 'number' || /^\d+$/.test(String(msg.id))) {
+      try {
+        await fetch(`/api/v1/chat/messages/${encodeURIComponent(msg.id)}/feedback`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rating: nextVal }),
+        });
+      } catch {
+        // Feature-detected optional endpoint; silent no-op
+      }
+    }
   };
 
   const handleCopyMessage = (content, index) => {
@@ -637,6 +836,12 @@ export default function ChatView() {
     const res = await uploadSinglePdf(file, { topic: activeWorkspace?.title || null });
     if (res.ok && res.paper) {
       setActiveReaderPaper(res.paper);
+      addSelectedPaper(res.paper);
+      const pid = getPaperIdentity(res.paper);
+      if (pid) {
+        setScopeMode('single');
+        setPaperIds([pid]);
+      }
       setUploadNotice(`Grounded on "${res.paper.title}" (${res.paper.total_pages || 1} pages).`);
     } else {
       setUploadError(res.error || 'Upload failed.');
@@ -648,13 +853,67 @@ export default function ChatView() {
     }
   };
 
-  const handleProviderChange = (providerId) => {
-    setSelectedProviderId(providerId);
-    const match = providers.find((p) => p.provider_id === providerId);
-    if (match?.model) {
-      setSelectedModel(match.model);
+  const handleAddLibraryPaper = (paper) => {
+    const pid = getPaperIdentity(paper);
+    if (!pid) return;
+    addSelectedPaper(paper);
+    if (!activeReaderPaper) setActiveReaderPaper(paper);
+    setPaperIds((prev) => {
+      if (prev.includes(pid)) return prev;
+      return [...prev, pid].slice(0, MAX_SELECTED_PAPERS);
+    });
+    if (paperIds.length >= 1) {
+      setScopeMode('selected');
+    } else {
+      setScopeMode('single');
+      setActiveReaderPaper(paper);
     }
   };
+
+  const handleSelectScopeMode = (mode) => {
+    setScopeMode(mode);
+    if (mode === 'library') {
+      setPaperIds([]);
+    } else if (mode === 'single') {
+      const id = getPaperIdentity(activeReaderPaper) || paperIds[0];
+      setPaperIds(id ? [id] : []);
+    } else if (mode === 'selected') {
+      const ids = selectedPapers
+        .map((p) => getPaperIdentity(p))
+        .filter(Boolean)
+        .slice(0, MAX_SELECTED_PAPERS);
+      setPaperIds(ids);
+    }
+  };
+
+  const handleTogglePaperId = (pId, paperObj) => {
+    setPaperIds((prev) => {
+      if (prev.includes(pId)) {
+        return prev.filter((id) => id !== pId);
+      }
+      if (prev.length >= MAX_SELECTED_PAPERS) return prev;
+      if (prev.length === 0 && paperObj) setActiveReaderPaper(paperObj);
+      return [...prev, pId];
+    });
+  };
+
+  const handleClearScope = () => {
+    setScopeMode('single');
+    setPaperIds([]);
+    setActiveReaderPaper(null);
+  };
+
+  const handleSelectModel = (providerId, modelName) => {
+    setSelectedProviderId(providerId);
+    setSelectedModel(modelName);
+    getStorage()?.setItem(PROVIDER_STORAGE_KEY, providerId);
+    getStorage()?.setItem(MODEL_STORAGE_KEY, modelName);
+  };
+
+  const scopeTitle =
+    scopeMode === 'library'
+      ? 'Whole library'
+      : activeReaderPaper?.title || activeWorkspace?.title || '';
 
   return (
     <section id="view-chat" className="rc-chat-shell">
@@ -686,28 +945,20 @@ export default function ChatView() {
         <ChatHeader
           showThreadSidebar={showThreadSidebar}
           onToggleSidebar={() => setShowThreadSidebar((v) => !v)}
+          scopeMode={scopeMode}
+          paperIds={paperIds}
           activeReaderPaper={activeReaderPaper}
           activeWorkspace={activeWorkspace}
           workspaces={workspaces}
-          workspaceMemories={workspaceMemories}
           selectedPapers={selectedPapers}
-          primaryPaperId={primaryPaperId}
           onSelectWorkspace={switchWorkspace}
           onDeactivateWorkspace={deactivateWorkspace}
-          onSetPrimaryPaper={(p) => setActiveReaderPaper(p)}
-          onDetachPrimaryPaper={() => setActiveReaderPaper(null)}
-          onRemoveSelectedPaper={removeSelectedPaper}
-          onOpenReader={() => navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)}
-          settingsOpen={settingsOpen}
-          onToggleSettings={() => setSettingsOpen((v) => !v)}
-          onCloseSettings={() => setSettingsOpen(false)}
-          researchMode={researchMode}
-          researchModes={RESEARCH_MODES}
-          onChangeMode={setResearchMode}
-          providers={providers}
-          selectedProviderId={selectedProviderId}
-          onChangeProvider={handleProviderChange}
-          onOpenConfigModal={() => setConfigModalOpen(true)}
+          onSelectScopeMode={handleSelectScopeMode}
+          onTogglePaperId={handleTogglePaperId}
+          onClearScope={handleClearScope}
+          onOpenReader={() =>
+            navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)
+          }
         />
 
         {(uploadError || chatError) && (
@@ -716,18 +967,7 @@ export default function ChatView() {
           </div>
         )}
         {uploadNotice && !uploadError && (
-          <div
-            style={{
-              margin: '8px auto 0',
-              width: 'min(768px, calc(100% - 32px))',
-              padding: '7px 12px',
-              borderRadius: 8,
-              background: 'rgba(16, 185, 129, 0.1)',
-              color: 'var(--accent-emerald)',
-              fontSize: 12,
-            }}
-            role="status"
-          >
+          <div className="rc-chat-notice-banner" role="status">
             {uploadNotice}
           </div>
         )}
@@ -741,10 +981,15 @@ export default function ChatView() {
           hasMoreMessages={activeThreadState.hasMore}
           messagesError={activeThreadState.error}
           copiedIndex={copiedIndex}
-          suggestedActions={SUGGESTED_ACTIONS}
+          feedbackMap={feedbackMap}
+          scopeMode={scopeMode}
+          scopeTitle={scopeTitle}
+          paperCount={paperIds.length}
           onSendPrompt={handleSendMessage}
           onCopyMessage={handleCopyMessage}
-          onRetryLast={handleRetryLast}
+          onRegenerate={handleRegenerate}
+          onEditSave={handleEditUserMessage}
+          onFeedback={handleFeedback}
           onLoadOlder={() => {
             if (activeThreadId && activeThreadState.nextBeforeId != null) {
               loadMessagesForThread(activeThreadId, { beforeId: activeThreadState.nextBeforeId });
@@ -755,7 +1000,7 @@ export default function ChatView() {
           }}
           onOpenCitation={(cit) => setActiveCitation(cit)}
           onOpenCitationInReader={handleOpenCitationInReader}
-          onOpenDrawer={(sources) => setDrawerSources(sources)}
+          onOpenConfigModal={() => setConfigModalOpen(true)}
         />
 
         <ChatComposer
@@ -763,10 +1008,20 @@ export default function ChatView() {
           loading={loading}
           streaming={streaming}
           uploadingPdf={uploadingPdf}
+          scopeMode={scopeMode}
+          paperCount={paperIds.length}
+          researchMode={researchMode}
+          providers={providers}
+          selectedProviderId={selectedProviderId}
+          selectedModel={selectedModel}
           onInputChange={setInput}
           onSend={() => handleSendMessage()}
           onStop={handleStop}
-          onAttachClick={() => fileInputRef.current?.click()}
+          onUploadPdfClick={() => fileInputRef.current?.click()}
+          onAddFromLibraryClick={() => setLibraryPickerOpen(true)}
+          onChangeMode={setResearchMode}
+          onSelectModel={handleSelectModel}
+          onOpenConfigModal={() => setConfigModalOpen(true)}
         />
 
         <input
@@ -788,17 +1043,12 @@ export default function ChatView() {
         />
       )}
 
-      {drawerSources && (
-        <EvidenceDrawer
-          sources={drawerSources}
-          onClose={() => setDrawerSources(null)}
-          onOpenPaper={handleOpenCitationInReader}
-          onSelectSource={(src) => {
-            setDrawerSources(null);
-            setActiveCitation(src);
-          }}
-        />
-      )}
+      <LibraryPaperPickerModal
+        isOpen={libraryPickerOpen}
+        selectedPaperIds={paperIds}
+        onSelectPaper={handleAddLibraryPaper}
+        onClose={() => setLibraryPickerOpen(false)}
+      />
 
       {configModalOpen && (
         <ModelConfigModal
