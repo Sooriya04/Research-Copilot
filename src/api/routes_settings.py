@@ -1,25 +1,39 @@
 """
-Settings API - store and retrieve provider API keys in SQLite,
-and test live connectivity across all AI model providers.
+src/api/routes_settings.py
+File use: Settings API for storing/retrieving provider API keys in SQLite, listing per-provider models, and testing live connectivity.
+- get_providers (GET /api/v1/settings/providers): Lists known and custom providers with masked keys and configured status.
+- save_provider (POST /api/v1/settings/providers): Persists provider credentials and invalidates credential/model caches.
+- delete_provider (DELETE /api/v1/settings/providers/{provider_id}): Deletes provider credentials and invalidates caches.
+- list_provider_models (GET /api/v1/settings/providers/{provider_id}/models): Returns normalized live/static/fallback model catalogs with 5m cache and single-flight locking.
+- test_provider_connection_endpoint (POST /api/v1/settings/test-connection): Tests live provider connectivity.
 """
+import asyncio
 import time
 from typing import Optional, Dict, Any, List
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 
+from src.chat.errors import classify_provider_exception
 from src.core.database import get_db
 from src.core.models import UserSettingsModel
 from src.core.logger import logger
 from src.core.config import settings
 from src.core.provider_settings import (
     resolve_provider_credentials,
+    resolve_provider_credentials_async,
     invalidate_provider_credentials_cache,
+    hash_api_key,
     mask_api_key,
     DEFAULT_PROVIDER_MODELS,
+    PROVIDER_STATIC_MODELS,
+    MODEL_CATALOG_CACHE_TTL_SECONDS,
+    _MODEL_CATALOG_CACHE,
 )
+from src.providers.factory import get_llm_provider_async, instantiate_llm_provider
 from src.providers.gemini import GeminiFlashLiteProvider
 from src.providers.groq import GroqProvider
 from src.providers.llm import LocalOllamaProvider
@@ -34,6 +48,10 @@ from src.core.system_settings import (
 router = APIRouter(prefix="/api/v1/settings", tags=["Settings"])
 
 KNOWN_PROVIDERS = ["openai", "gemini", "nvidia", "deepseek", "groq", "ollama", "vllm", "lmstudio", "openrouter", "agy"]
+LOCAL_NO_KEY_PROVIDERS = {"ollama", "vllm", "lmstudio", "localai", "local-openai", "local", "agy", "antigravity"}
+PROVIDER_MODELS_TIMEOUT_SECONDS = 8.0
+MAX_CATALOG_MODELS = 200
+_MODEL_CATALOG_LOCKS: Dict[str, asyncio.Lock] = {}
 
 
 class ProviderConfig(BaseModel):
@@ -77,6 +95,7 @@ async def get_providers(db: AsyncSession = Depends(get_db)):
             "base_url": effective_base_url,
             "model": effective_model,
             "has_key": has_key,
+            "configured": has_key,
             "stored_in_db": is_stored,
             "key_source": "sqlite" if (row and row.api_key) else creds.get("key_source", "none"),
         })
@@ -84,12 +103,14 @@ async def get_providers(db: AsyncSession = Depends(get_db)):
     # 2. Append any custom user-added providers
     for row in rows:
         if row.provider_id not in seen:
+            has_custom_key = bool(row.api_key or row.base_url)
             out.append({
                 "provider_id": row.provider_id,
                 "api_key_masked": mask_api_key(row.api_key),
                 "base_url": row.base_url,
                 "model": row.model,
-                "has_key": bool(row.api_key or row.base_url),
+                "has_key": has_custom_key,
+                "configured": has_custom_key,
                 "stored_in_db": True,
                 "key_source": "sqlite",
             })
@@ -147,6 +168,124 @@ async def delete_provider(provider_id: str, db: AsyncSession = Depends(get_db)):
     invalidate_provider_credentials_cache(p_id)
     logger.info("Deleted settings for provider: %s", p_id)
     return {"ok": True}
+
+
+def _normalize_catalog_models(
+    raw_items: List[Any],
+    default_model: str,
+    *,
+    cap: int = MAX_CATALOG_MODELS,
+) -> List[Dict[str, Any]]:
+    """Normalize, deduplicate, sort alphabetically, place default_model first, and cap."""
+    seen: set[str] = set()
+    ids: List[str] = []
+    for item in raw_items or []:
+        mid = item if isinstance(item, str) else (item.get("id") or item.get("name") if isinstance(item, dict) else "")
+        mid = str(mid or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        ids.append(mid)
+
+    clean_default = (default_model or "").strip()
+    others = sorted((m for m in ids if m != clean_default), key=str.lower)
+    ordered = ([clean_default] + others) if clean_default else others
+    ordered = ordered[:cap]
+    return [
+        {"id": mid, "name": mid, "is_default": bool(clean_default and mid == clean_default)}
+        for mid in ordered
+    ]
+
+
+@router.get("/providers/{provider_id}/models")
+async def list_provider_models(
+    provider_id: str,
+    refresh: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return normalized available models for a provider (live, static, or fallback), with 5m cache and single-flight lock."""
+    p_id = (provider_id or "").lower().strip()
+    is_known = p_id in KNOWN_PROVIDERS or p_id in LOCAL_NO_KEY_PROVIDERS
+    if not is_known:
+        custom_row = (
+            await db.execute(
+                select(UserSettingsModel).where(UserSettingsModel.provider_id == p_id)
+            )
+        ).scalar_one_or_none()
+        if custom_row is None:
+            return JSONResponse(
+                status_code=404,
+                content={"error": {"code": "unknown_provider", "message": f"Unknown provider '{p_id}'."}},
+            )
+
+    creds = await resolve_provider_credentials_async(p_id)
+    default_model = (creds.get("model") or DEFAULT_PROVIDER_MODELS.get(p_id) or "").strip()
+    fallback_models = _normalize_catalog_models([default_model] if default_model else [], default_model)
+
+    # Cloud provider without API key -> do not call upstream
+    if p_id not in LOCAL_NO_KEY_PROVIDERS and not creds.get("api_key"):
+        return {
+            "provider": p_id,
+            "models": fallback_models,
+            "source": "fallback",
+            "error": {"code": "bad_key", "message": f"No API key configured for {p_id}"},
+        }
+
+    cache_key = (p_id, (creds.get("base_url") or "").strip(), hash_api_key(creds.get("api_key")))
+    if not refresh:
+        cached = _MODEL_CATALOG_CACHE.get(cache_key)
+        if cached and (time.monotonic() - cached[0]) < MODEL_CATALOG_CACHE_TTL_SECONDS:
+            return cached[1]
+
+    lock = _MODEL_CATALOG_LOCKS.setdefault(p_id, asyncio.Lock())
+    async with lock:
+        if not refresh:
+            cached = _MODEL_CATALOG_CACHE.get(cache_key)
+            if cached and (time.monotonic() - cached[0]) < MODEL_CATALOG_CACHE_TTL_SECONDS:
+                return cached[1]
+
+        try:
+            provider = await get_llm_provider_async(provider_name=p_id)
+        except Exception as exc:
+            chat_err = classify_provider_exception(exc, p_id)
+            return {
+                "provider": p_id,
+                "models": fallback_models,
+                "source": "fallback",
+                "error": {"code": chat_err.code.value, "message": chat_err.message},
+            }
+
+        if not hasattr(provider, "list_models") or not callable(getattr(provider, "list_models")):
+            static_ids = list(PROVIDER_STATIC_MODELS.get(p_id) or ([default_model] if default_model else []))
+            return {
+                "provider": p_id,
+                "models": _normalize_catalog_models(static_ids, default_model),
+                "source": "static",
+                "error": None,
+            }
+
+        try:
+            raw_models = await asyncio.wait_for(
+                provider.list_models(),
+                timeout=PROVIDER_MODELS_TIMEOUT_SECONDS,
+            )
+            normalized = _normalize_catalog_models(list(raw_models or []), default_model)
+            payload = {
+                "provider": p_id,
+                "models": normalized,
+                "source": "live",
+                "error": None,
+            }
+            _MODEL_CATALOG_CACHE[cache_key] = (time.monotonic(), payload)
+            return payload
+        except Exception as exc:
+            chat_err = classify_provider_exception(exc, p_id)
+            return {
+                "provider": p_id,
+                "models": fallback_models,
+                "source": "fallback",
+                "error": {"code": chat_err.code.value, "message": chat_err.message},
+            }
 
 
 # ---------------------------------------------------------------------------

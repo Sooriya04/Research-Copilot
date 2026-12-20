@@ -2,12 +2,13 @@
 src/core/provider_settings.py
 File use: Persistent storage, caching, and hierarchical resolution of LLM provider API keys, base URLs, and models.
 - mask_api_key: Masks an API key for safe display.
-- invalidate_provider_credentials_cache: Clears the 30s TTL credential cache (all or per provider_id).
+- invalidate_provider_credentials_cache: Clears the 30s TTL credential cache and 5m model catalog cache (all or per provider_id).
 - get_saved_provider_config / get_saved_provider_config_sync: Reads provider settings from SQLite user_settings.
-- save_provider_config / delete_provider_config: Persists or removes provider settings and invalidates cache.
+- save_provider_config / delete_provider_config: Persists or removes provider settings and invalidates caches.
 - resolve_provider_credentials / resolve_provider_credentials_async / resolve_provider_credentials_sync: Resolves credentials (explicit -> cached SQLite -> env).
 """
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Dict, Any, Tuple, List
+import hashlib
 import time
 from sqlalchemy import select, delete
 from src.core.database import get_db_session
@@ -19,15 +20,26 @@ import os
 CREDENTIAL_CACHE_TTL_SECONDS = 30.0
 _CREDENTIAL_CACHE: Dict[Tuple[str, str, str, str], Tuple[float, Dict[str, Any]]] = {}
 
+MODEL_CATALOG_CACHE_TTL_SECONDS = 300.0
+_MODEL_CATALOG_CACHE: Dict[Tuple[str, str, str], Tuple[float, Dict[str, Any]]] = {}
+
+
+def hash_api_key(api_key: Optional[str]) -> str:
+    """Return a non-reversible SHA-256 digest of an API key for cache keying."""
+    return hashlib.sha256((api_key or "").strip().encode("utf-8")).hexdigest()
+
 
 def invalidate_provider_credentials_cache(provider_id: Optional[str] = None) -> None:
-    """Invalidate cached resolved provider credentials (all entries or matching provider_id)."""
+    """Invalidate cached resolved provider credentials and live model catalogs (all or per provider_id)."""
     if provider_id is None:
         _CREDENTIAL_CACHE.clear()
+        _MODEL_CATALOG_CACHE.clear()
         return
     target = provider_id.lower().strip()
     for k in [key for key in list(_CREDENTIAL_CACHE.keys()) if key[0] == target]:
         _CREDENTIAL_CACHE.pop(k, None)
+    for k in [key for key in list(_MODEL_CATALOG_CACHE.keys()) if key[0] == target]:
+        _MODEL_CATALOG_CACHE.pop(k, None)
 
 
 def mask_api_key(key: Optional[str]) -> Optional[str]:
@@ -105,6 +117,17 @@ DEFAULT_PROVIDER_MODELS = {
     "deepseek": "deepseek-chat",
     "agy": "gemini-4-hydrogen-medium",
     "antigravity": "gemini-4-hydrogen-medium",
+}
+
+PROVIDER_STATIC_MODELS: Dict[str, List[str]] = {
+    "gemini": [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+    ],
+    "vllm": ["meta-llama/Llama-3.1-8B-Instruct"],
+    "lmstudio": ["local-model"],
 }
 
 
