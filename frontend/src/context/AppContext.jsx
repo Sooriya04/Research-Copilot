@@ -392,7 +392,9 @@ export function AppProvider({ children }) {
           }
         }
 
-        // If no stored ID or workspace not found, do not force-activate list[0]
+        // If no stored ID or workspace not found, clear stale localStorage and do not force-activate list[0]
+        safeStorageRemove('rc_active_workspace');
+        safeStorageRemove('rc_active_workspace_id');
         setActiveWorkspace(null);
       }
     } catch (err) {

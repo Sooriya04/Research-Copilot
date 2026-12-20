@@ -326,3 +326,22 @@ async def test_import_legacy_threads_deduplication_and_validation(client_and_db)
         json={"workspace_id": "nonexistent-ws", "threads": [{"id": "cid-orphan", "messages": []}]},
     )
     assert missing_ws.status_code == 404
+
+    # Per-thread missing workspace_id (e.g. deleted workspace in legacy localStorage) re-homes to global (None)
+    rehomed = await client.post(
+        "/api/v1/chat/threads/import",
+        json={
+            "threads": [
+                {
+                    "id": "cid-stale-ws",
+                    "workspace_id": "ws-deleted-legacy",
+                    "title": "Orphaned Legacy",
+                    "messages": [{"role": "user", "content": "Hello"}],
+                }
+            ]
+        },
+    )
+    assert rehomed.status_code == 200
+    rehomed_data = rehomed.json()
+    assert rehomed_data["imported_count"] == 1
+    assert rehomed_data["imported"][0]["workspace_id"] is None

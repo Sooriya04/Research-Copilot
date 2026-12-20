@@ -736,7 +736,20 @@ async def import_chat_threads(
         ws_id = _normalize_optional_str(item.workspace_id) or default_ws_id
         resolved_items.append((cid, ws_id, item))
 
-    await _ensure_workspaces_exist(db, [ws_id for _, ws_id, _ in resolved_items])
+    await _ensure_workspaces_exist(db, [default_ws_id])
+
+    per_thread_ws_ids = sorted({ws_id for _, ws_id, _ in resolved_items if ws_id})
+    existing_ws_ids: set[str] = set()
+    if per_thread_ws_ids:
+        ws_rows = (
+            await db.execute(select(WorkspaceModel.id).where(WorkspaceModel.id.in_(per_thread_ws_ids)))
+        ).scalars().all()
+        existing_ws_ids = set(ws_rows)
+
+    resolved_items = [
+        (cid, ws_id if (ws_id and ws_id in existing_ws_ids) else default_ws_id, item)
+        for cid, ws_id, item in resolved_items
+    ]
 
     candidate_cids = [cid for cid, _, _ in resolved_items]
     existing_cids: set[str] = set()
