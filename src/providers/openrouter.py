@@ -24,6 +24,8 @@ from src.providers.base import (
 class OpenRouterProvider(BaseLLMProvider):
     """OpenRouter API client supporting multi-model routing, connection verification & streaming."""
 
+    reports_real_usage: bool = True
+
     def __init__(
         self,
         api_key: Optional[str] = None,

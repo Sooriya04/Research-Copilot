@@ -20,6 +20,8 @@ from src.providers.openrouter import OpenRouterProvider
 class LocalOllamaProvider(BaseLLMProvider):
     """Local Ollama instance runner with persistent connection pooling."""
 
+    reports_real_usage: bool = True
+
     def __init__(self, base_url: Optional[str] = None, model: Optional[str] = None, default_model: Optional[str] = None):
         raw_url = base_url or settings.ollama_base_url or "http://localhost:11434"
         self.base_url = raw_url.rstrip("/")
@@ -261,6 +263,8 @@ class LocalOllamaProvider(BaseLLMProvider):
 
 class LocalOpenAIProvider(BaseLLMProvider):
     """Local OpenAI-compatible runner (vLLM, LM Studio, LocalAI, llama.cpp, Jan)."""
+
+    reports_real_usage: bool = True
 
     def __init__(
         self,

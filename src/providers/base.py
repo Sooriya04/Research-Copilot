@@ -147,6 +147,7 @@ class BaseLLMProvider(abc.ABC):
     """Abstract interface for LLM chat completion & streaming."""
 
     unsupported_params: frozenset = frozenset()
+    reports_real_usage: bool = False
 
     @abc.abstractmethod
     async def complete(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any) -> str:

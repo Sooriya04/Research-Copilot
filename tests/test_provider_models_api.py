@@ -170,7 +170,13 @@ async def test_provider_without_list_models_returns_static_catalog(client_and_db
     data = resp.json()
     assert data["source"] == "static"
     assert data["error"] is None
-    assert data["models"][0] == {"id": "gemini-2.5-flash", "name": "gemini-2.5-flash", "is_default": True}
+    assert data["models"][0] == {
+        "id": "gemini-2.5-flash",
+        "name": "gemini-2.5-flash",
+        "is_default": True,
+        "context_window": 1048576,
+        "window_source": "known",
+    }
     assert len(data["models"]) >= 3
 
 
@@ -266,4 +272,10 @@ async def test_catalog_capped_at_200_with_configured_model_first(client_and_db, 
     assert resp.status_code == 200
     models = resp.json()["models"]
     assert len(models) == 200
-    assert models[0] == {"id": "my/configured-model", "name": "my/configured-model", "is_default": True}
+    assert models[0] == {
+        "id": "my/configured-model",
+        "name": "my/configured-model",
+        "is_default": True,
+        "context_window": 8192,
+        "window_source": "default",
+    }

@@ -25,6 +25,8 @@ from src.providers.base import (
 class NvidiaProvider(BaseLLMProvider):
     """NVIDIA NIM API client supporting Meta Llama 3.3, Nemotron, DeepSeek, and Mixtral on NVIDIA DGX Cloud."""
 
+    reports_real_usage: bool = True
+
     def __init__(
         self,
         api_key: Optional[str] = None,

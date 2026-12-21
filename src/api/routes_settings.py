@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete
 
+from src.chat.budget import get_context_window_with_source
 from src.chat.errors import classify_provider_exception
 from src.core.database import get_db
 from src.core.models import UserSettingsModel
@@ -33,7 +34,7 @@ from src.core.provider_settings import (
     MODEL_CATALOG_CACHE_TTL_SECONDS,
     _MODEL_CATALOG_CACHE,
 )
-from src.providers.factory import get_llm_provider_async, instantiate_llm_provider
+from src.providers.factory import get_llm_provider_async, get_provider_capabilities, instantiate_llm_provider
 from src.providers.gemini import GeminiFlashLiteProvider
 from src.providers.groq import GroqProvider
 from src.providers.llm import LocalOllamaProvider
@@ -98,6 +99,7 @@ async def get_providers(db: AsyncSession = Depends(get_db)):
             "configured": has_key,
             "stored_in_db": is_stored,
             "key_source": "sqlite" if (row and row.api_key) else creds.get("key_source", "none"),
+            "capabilities": get_provider_capabilities(p_id),
         })
 
     # 2. Append any custom user-added providers
@@ -113,6 +115,7 @@ async def get_providers(db: AsyncSession = Depends(get_db)):
                 "configured": has_custom_key,
                 "stored_in_db": True,
                 "key_source": "sqlite",
+                "capabilities": get_provider_capabilities(row.provider_id),
             })
 
     return {"providers": out}
@@ -197,6 +200,28 @@ def _normalize_catalog_models(
     ]
 
 
+def _attach_capabilities_and_windows(
+    payload: Dict[str, Any],
+    provider_id: str,
+    provider_config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Attach live response-time capabilities and context_window/window_source to model rows."""
+    models = []
+    for item in payload.get("models") or []:
+        mid = item.get("id") or item.get("name") or ""
+        ctx_win, win_src = get_context_window_with_source(provider_id, mid, provider_config)
+        models.append({
+            **item,
+            "context_window": ctx_win,
+            "window_source": win_src,
+        })
+    return {
+        **payload,
+        "models": models,
+        "capabilities": get_provider_capabilities(provider_id),
+    }
+
+
 @router.get("/providers/{provider_id}/models")
 async def list_provider_models(
     provider_id: str,
@@ -224,45 +249,57 @@ async def list_provider_models(
 
     # Cloud provider without API key -> do not call upstream
     if p_id not in LOCAL_NO_KEY_PROVIDERS and not creds.get("api_key"):
-        return {
-            "provider": p_id,
-            "models": fallback_models,
-            "source": "fallback",
-            "error": {"code": "bad_key", "message": f"No API key configured for {p_id}"},
-        }
+        return _attach_capabilities_and_windows(
+            {
+                "provider": p_id,
+                "models": fallback_models,
+                "source": "fallback",
+                "error": {"code": "bad_key", "message": f"No API key configured for {p_id}"},
+            },
+            p_id,
+            creds,
+        )
 
     cache_key = (p_id, (creds.get("base_url") or "").strip(), hash_api_key(creds.get("api_key")))
     if not refresh:
         cached = _MODEL_CATALOG_CACHE.get(cache_key)
         if cached and (time.monotonic() - cached[0]) < MODEL_CATALOG_CACHE_TTL_SECONDS:
-            return cached[1]
+            return _attach_capabilities_and_windows(cached[1], p_id, creds)
 
     lock = _MODEL_CATALOG_LOCKS.setdefault(p_id, asyncio.Lock())
     async with lock:
         if not refresh:
             cached = _MODEL_CATALOG_CACHE.get(cache_key)
             if cached and (time.monotonic() - cached[0]) < MODEL_CATALOG_CACHE_TTL_SECONDS:
-                return cached[1]
+                return _attach_capabilities_and_windows(cached[1], p_id, creds)
 
         try:
             provider = await get_llm_provider_async(provider_name=p_id)
         except Exception as exc:
             chat_err = classify_provider_exception(exc, p_id)
-            return {
-                "provider": p_id,
-                "models": fallback_models,
-                "source": "fallback",
-                "error": {"code": chat_err.code.value, "message": chat_err.message},
-            }
+            return _attach_capabilities_and_windows(
+                {
+                    "provider": p_id,
+                    "models": fallback_models,
+                    "source": "fallback",
+                    "error": {"code": chat_err.code.value, "message": chat_err.message},
+                },
+                p_id,
+                creds,
+            )
 
         if not hasattr(provider, "list_models") or not callable(getattr(provider, "list_models")):
             static_ids = list(PROVIDER_STATIC_MODELS.get(p_id) or ([default_model] if default_model else []))
-            return {
-                "provider": p_id,
-                "models": _normalize_catalog_models(static_ids, default_model),
-                "source": "static",
-                "error": None,
-            }
+            return _attach_capabilities_and_windows(
+                {
+                    "provider": p_id,
+                    "models": _normalize_catalog_models(static_ids, default_model),
+                    "source": "static",
+                    "error": None,
+                },
+                p_id,
+                creds,
+            )
 
         try:
             raw_models = await asyncio.wait_for(
@@ -277,15 +314,19 @@ async def list_provider_models(
                 "error": None,
             }
             _MODEL_CATALOG_CACHE[cache_key] = (time.monotonic(), payload)
-            return payload
+            return _attach_capabilities_and_windows(payload, p_id, creds)
         except Exception as exc:
             chat_err = classify_provider_exception(exc, p_id)
-            return {
-                "provider": p_id,
-                "models": fallback_models,
-                "source": "fallback",
-                "error": {"code": chat_err.code.value, "message": chat_err.message},
-            }
+            return _attach_capabilities_and_windows(
+                {
+                    "provider": p_id,
+                    "models": fallback_models,
+                    "source": "fallback",
+                    "error": {"code": chat_err.code.value, "message": chat_err.message},
+                },
+                p_id,
+                creds,
+            )
 
 
 # ---------------------------------------------------------------------------

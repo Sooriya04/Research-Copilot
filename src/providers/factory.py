@@ -14,6 +14,43 @@ from src.providers.groq import GroqProvider
 from src.providers.deepseek import DeepSeekProvider
 
 
+def _resolve_provider_class(provider_name: str):
+    """Return the concrete BaseLLMProvider subclass for a provider identifier."""
+    name = (provider_name or "ollama").lower().strip()
+    if name == "gemini":
+        from src.providers.gemini import GeminiFlashLiteProvider
+        return GeminiFlashLiteProvider
+    if name == "ollama":
+        return LocalOllamaProvider
+    if name in ("vllm", "lmstudio", "localai", "local-openai", "local"):
+        from src.providers.llm import LocalOpenAIProvider
+        return LocalOpenAIProvider
+    if name == "nvidia":
+        return NvidiaProvider
+    if name == "groq":
+        return GroqProvider
+    if name == "deepseek":
+        return DeepSeekProvider
+    if name in ("openrouter", "openai"):
+        return OpenRouterProvider
+    if name in ("agy", "antigravity"):
+        from src.providers.agy import AgyProvider
+        return AgyProvider
+    return LocalOllamaProvider
+
+
+def get_provider_capabilities(provider_id: str) -> dict:
+    """Derive provider capability flags directly from the provider class attributes."""
+    cls = _resolve_provider_class(provider_id)
+    unsupported = getattr(cls, "unsupported_params", frozenset()) or frozenset()
+    return {
+        "supports_temperature": "temperature" not in unsupported,
+        "supports_max_tokens": "max_tokens" not in unsupported,
+        "supports_streaming": True,
+        "reports_usage": bool(getattr(cls, "reports_real_usage", False)),
+    }
+
+
 def instantiate_llm_provider(
     provider_name: str,
     api_key: str = "",

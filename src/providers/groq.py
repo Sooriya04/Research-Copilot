@@ -20,6 +20,8 @@ from src.providers.base import (
 class GroqProvider(BaseLLMProvider):
     """Groq API client supporting fast inference on Llama-3.3-70b, DeepSeek-R1, and Mixtral."""
 
+    reports_real_usage: bool = True
+
     def __init__(
         self,
         api_key: Optional[str] = None,

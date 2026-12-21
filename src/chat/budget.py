@@ -105,37 +105,47 @@ _MODEL_KEYS_SORTED = sorted(
 )
 
 
-def get_context_window(
+def get_context_window_with_source(
     provider: Optional[str],
     model: Optional[str],
     provider_config: Optional[Dict[str, Any]] = None,
-) -> int:
-    """Resolve context window tokens from env override, provider config, model substring, or provider default."""
+) -> Tuple[int, str]:
+    """Resolve context window tokens and return (window, 'known' | 'default')."""
     env_override = (os.environ.get("CHAT_CONTEXT_WINDOW_OVERRIDE") or "").strip()
     if env_override:
         try:
             val = int(env_override)
             if val > 0:
-                return val
+                return val, "known"
         except ValueError:
             pass
 
     if isinstance(provider_config, dict):
         cfg_val = provider_config.get("context_window")
         if isinstance(cfg_val, int) and cfg_val > 0:
-            return cfg_val
+            return cfg_val, "known"
 
     m_low = (model or "").strip().lower()
     if m_low:
         for sub in _MODEL_KEYS_SORTED:
             if sub in m_low:
-                return CONTEXT_WINDOWS[sub]
+                return CONTEXT_WINDOWS[sub], "known"
 
     p_low = (provider or "").strip().lower()
     if p_low in CONTEXT_WINDOWS:
-        return CONTEXT_WINDOWS[p_low]
+        return CONTEXT_WINDOWS[p_low], "default"
 
-    return CONTEXT_WINDOWS["default"]
+    return CONTEXT_WINDOWS["default"], "default"
+
+
+def get_context_window(
+    provider: Optional[str],
+    model: Optional[str],
+    provider_config: Optional[Dict[str, Any]] = None,
+) -> int:
+    """Resolve context window tokens from env override, provider config, model substring, or provider default."""
+    window, _ = get_context_window_with_source(provider, model, provider_config)
+    return window
 
 
 def _estimate_messages_tokens(messages: List[ChatMessage]) -> int:

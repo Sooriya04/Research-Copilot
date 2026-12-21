@@ -25,6 +25,8 @@ from src.providers.base import (
 class DeepSeekProvider(BaseLLMProvider):
     """DeepSeek API client supporting deepseek-chat (V3) and deepseek-reasoner (R1)."""
 
+    reports_real_usage: bool = True
+
     def __init__(
         self,
         api_key: Optional[str] = None,
