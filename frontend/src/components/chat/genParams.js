@@ -148,3 +148,105 @@ export function learnUnsupportedParams(provider, ignoredList, storage = defaultS
   }
   return merged;
 }
+
+export function formatUsageLatency(latencyMs) {
+  if (typeof latencyMs !== 'number' || !Number.isFinite(latencyMs) || latencyMs < 0) {
+    return '';
+  }
+  if (latencyMs < 1000) {
+    return `${Math.round(latencyMs)}ms`;
+  }
+  if (latencyMs < 10000) {
+    return `${(latencyMs / 1000).toFixed(1)}s`;
+  }
+  return `${Math.round(latencyMs / 1000)}s`;
+}
+
+export function formatCustomParamsTooltip(params) {
+  if (!params || typeof params !== 'object') return '';
+  const parts = [];
+  if (typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
+    parts.push(`temperature ${params.temperature}`);
+  }
+  if (typeof params.max_tokens === 'number' && Number.isFinite(params.max_tokens)) {
+    parts.push(`max tokens ${params.max_tokens}`);
+  }
+  return parts.length > 0 ? `Custom settings: ${parts.join(', ')}` : '';
+}
+
+export function formatParamsNotes(params) {
+  if (!params || typeof params !== 'object') {
+    return { honoredText: '', clampedText: '', ignoredText: '' };
+  }
+  const ignored = Array.isArray(params.params_ignored) ? params.params_ignored : [];
+  const honoredParts = [];
+  if (typeof params.temperature === 'number' && !ignored.includes('temperature')) {
+    honoredParts.push(`temperature ${params.temperature}`);
+  }
+  if (typeof params.max_tokens === 'number' && !ignored.includes('max_tokens')) {
+    honoredParts.push(`max tokens ${params.max_tokens}`);
+  }
+  const honoredText = honoredParts.join(', ');
+  const clampedText =
+    params.max_tokens_clamped && typeof params.max_tokens === 'number'
+      ? `max tokens limited to ${params.max_tokens} to fit context`
+      : '';
+  const ignoredLabels = ignored.map((p) => (p === 'max_tokens' ? 'max tokens' : p));
+  const ignoredText =
+    ignoredLabels.length > 0 ? `provider ignored: ${ignoredLabels.join(', ')}` : '';
+  return { honoredText, clampedText, ignoredText };
+}
+
+export function formatUsageTooltip({ provider, usage, params } = {}) {
+  const lines = [];
+  if (provider) lines.push(`Provider: ${provider}`);
+  if (usage && typeof usage === 'object') {
+    if (typeof usage.latency_ms === 'number') {
+      lines.push(`Total latency: ${formatUsageLatency(usage.latency_ms)}`);
+    }
+    if (typeof usage.first_token_ms === 'number') {
+      lines.push(`First token: ${formatUsageLatency(usage.first_token_ms)}`);
+    }
+    const prefix = usage.estimated ? '~' : '';
+    const estSuffix = usage.estimated ? ' (estimated)' : '';
+    const pt = usage.prompt_tokens;
+    const ct = usage.completion_tokens;
+    const tot = usage.total_tokens ?? (pt != null && ct != null ? pt + ct : null);
+    if (tot != null || pt != null || ct != null) {
+      const detail =
+        pt != null && ct != null ? `${prefix}${pt} in / ${prefix}${ct} out` : `${prefix}${tot} total`;
+      lines.push(`Tokens: ${detail}${estSuffix}`);
+    }
+  }
+  const { honoredText, clampedText, ignoredText } = formatParamsNotes(params);
+  if (honoredText) lines.push(honoredText);
+  if (clampedText) lines.push(clampedText);
+  if (ignoredText) lines.push(ignoredText);
+  return lines.join('\n');
+}
+
+export function getLengthGuardState(text, warnAt, maxLen) {
+  const length = typeof text === 'string' ? text.length : 0;
+  return {
+    length,
+    showCounter: length > warnAt,
+    atLimit: length >= maxLen,
+    overLimit: length > maxLen,
+    label: `${length.toLocaleString()} / ${maxLen.toLocaleString()}`,
+  };
+}
+
+export function buildCreateThreadBody({
+  workspaceId = null,
+  paperId = null,
+  title = 'New Chat',
+  draftSystemPrompt = '',
+} = {}) {
+  const body = { title: title || 'New Chat' };
+  if (workspaceId) body.workspace_id = workspaceId;
+  if (paperId) body.paper_id = paperId;
+  const cleanPrompt = String(draftSystemPrompt || '').trim();
+  if (cleanPrompt) body.system_prompt = cleanPrompt;
+  return body;
+}
+

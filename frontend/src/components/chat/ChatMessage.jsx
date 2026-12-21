@@ -22,6 +22,12 @@ import {
   resolveCitationTarget,
   truncateTitle,
 } from './citationHelpers';
+import {
+  formatUsageLatency,
+  formatUsageTooltip,
+  formatParamsNotes,
+  getLengthGuardState,
+} from './genParams';
 
 function isRealMessageId(id) {
   return typeof id === 'number' || /^\d+$/.test(String(id || ''));
@@ -68,6 +74,7 @@ function ChatMessage({
   onOpenCitationInReader,
   onOpenConfigModal,
   onNewChat,
+  onOpenModelPicker,
 }) {
   const isUser = msg.role === 'user';
   const [editing, setEditing] = useState(false);
@@ -142,6 +149,7 @@ function ChatMessage({
   };
 
   const hasRealId = isRealMessageId(msg.id);
+  const editGuard = getLengthGuardState(draftText, 16000, 20000);
 
   if (isUser) {
     return (
@@ -160,7 +168,7 @@ function ChatMessage({
                   setDraftText(msg.content || '');
                 } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                   e.preventDefault();
-                  if (draftText.trim() && onEditSave && !isBusy) {
+                  if (draftText.trim() && !editGuard.overLimit && onEditSave && !isBusy) {
                     setEditing(false);
                     onEditSave(msg, draftText.trim());
                   }
@@ -168,6 +176,11 @@ function ChatMessage({
               }}
             />
             <div className="rc-chat-user-edit-actions">
+              {editGuard.showCounter && (
+                <span className={`rc-chat-char-counter ${editGuard.atLimit ? 'warn' : ''}`}>
+                  {editGuard.label}
+                </span>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -181,10 +194,11 @@ function ChatMessage({
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={!draftText.trim() || isBusy}
+                disabled={!draftText.trim() || editGuard.overLimit || isBusy}
+                title={editGuard.overLimit ? 'Message exceeds 20,000 character limit' : undefined}
                 onClick={() => {
                   setEditing(false);
-                  if (draftText.trim() && onEditSave) {
+                  if (draftText.trim() && !editGuard.overLimit && onEditSave) {
                     onEditSave(msg, draftText.trim());
                   }
                 }}
@@ -229,10 +243,16 @@ function ChatMessage({
   }
 
   const waitingFirstToken = isStreamingLast && !renderedContent;
-  const usageLabel =
-    msg.model && msg.usage?.duration_ms
-      ? `${msg.model} · ${(msg.usage.duration_ms / 1000).toFixed(1)}s`
-      : msg.model || '';
+  const latencyLabel = msg.usage ? formatUsageLatency(msg.usage.latency_ms) : '';
+  const usageLabel = msg.usage
+    ? msg.model && latencyLabel
+      ? `${msg.model} · ${latencyLabel}`
+      : msg.model || latencyLabel
+    : '';
+  const usageTooltip = msg.usage
+    ? formatUsageTooltip({ provider: msg.provider, usage: msg.usage, params: msg.params })
+    : '';
+  const paramsNotes = formatParamsNotes(msg.params);
 
   const autoModeText =
     msg.modeUsed && (!msg.mode || msg.mode === 'auto')
@@ -338,14 +358,27 @@ function ChatMessage({
               <Settings size={12} />
               <span>Configure providers</span>
             </button>
-          ) : msg.errorInfo.code === 'context_too_large' && onNewChat ? (
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={onNewChat}
-            >
-              <span>New chat</span>
-            </button>
+          ) : msg.errorInfo.code === 'context_too_large' ? (
+            <div className="rc-chat-error-actions">
+              {onNewChat && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={onNewChat}
+                >
+                  <span>Start new chat</span>
+                </button>
+              )}
+              {onOpenModelPicker && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={onOpenModelPicker}
+                >
+                  <span>Change model</span>
+                </button>
+              )}
+            </div>
           ) : (
             msg.errorInfo.code !== 'busy' &&
             msg.errorInfo.code !== 'invalid_request' &&
@@ -429,7 +462,17 @@ function ChatMessage({
             </button>
           )}
 
-          {usageLabel && <span className="rc-chat-usage-meta">{usageLabel}</span>}
+          {usageLabel && (
+            <span className="rc-chat-usage-meta" title={usageTooltip || undefined}>
+              {usageLabel}
+            </span>
+          )}
+        </div>
+      )}
+
+      {!isStreamingLast && (paramsNotes.clampedText || paramsNotes.ignoredText) && (
+        <div className="rc-chat-params-note">
+          {[paramsNotes.clampedText, paramsNotes.ignoredText].filter(Boolean).join(' · ')}
         </div>
       )}
 

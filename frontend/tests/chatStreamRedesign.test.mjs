@@ -552,3 +552,106 @@ test('streamClient handles gen params, done.context/params, 413 context_too_larg
   assert.match(msgSrc, /trimmingMessage/);
   assert.match(headerSrc, /Custom instructions/);
 });
+
+import {
+  formatUsageLatency,
+  formatUsageTooltip,
+  formatCustomParamsTooltip,
+  formatParamsNotes,
+  getLengthGuardState,
+  buildCreateThreadBody,
+} from '../src/components/chat/genParams.js';
+
+test('Task 8c: usage latency formatting, tooltip, params notes, length guard, and draft thread body', () => {
+  assert.equal(formatUsageLatency(840), '840ms');
+  assert.equal(formatUsageLatency(1420), '1.4s');
+  assert.equal(formatUsageLatency(12400), '12s');
+  assert.equal(formatUsageLatency(null), '');
+
+  const tip = formatUsageTooltip({
+    provider: 'groq',
+    usage: {
+      latency_ms: 1420,
+      first_token_ms: 210,
+      prompt_tokens: 100,
+      completion_tokens: 25,
+      estimated: true,
+    },
+    params: {
+      temperature: 0.3,
+      max_tokens: 512,
+      max_tokens_clamped: true,
+      params_ignored: ['temperature'],
+    },
+  });
+  assert.match(tip, /Provider: groq/);
+  assert.match(tip, /Total latency: 1\.4s/);
+  assert.match(tip, /First token: 210ms/);
+  assert.match(tip, /~100 in \/ ~25 out \(estimated\)/);
+  assert.match(tip, /max tokens limited to 512 to fit context/);
+  assert.match(tip, /provider ignored: temperature/);
+
+  assert.equal(
+    formatCustomParamsTooltip({ temperature: 0.3, max_tokens: 1024 }),
+    'Custom settings: temperature 0.3, max tokens 1024'
+  );
+  assert.equal(formatCustomParamsTooltip({ temperature: null, max_tokens: null }), '');
+
+  const notes = formatParamsNotes({
+    temperature: 0.3,
+    max_tokens: 1024,
+    params_ignored: [],
+  });
+  assert.equal(notes.honoredText, 'temperature 0.3, max tokens 1024');
+
+  const g1 = getLengthGuardState('a'.repeat(40000), 40000, 50000);
+  assert.equal(g1.showCounter, false);
+  const g2 = getLengthGuardState('a'.repeat(48200), 40000, 50000);
+  assert.equal(g2.showCounter, true);
+  assert.equal(g2.atLimit, false);
+  assert.equal(g2.label, '48,200 / 50,000');
+  const g3 = getLengthGuardState('a'.repeat(50001), 40000, 50000);
+  assert.equal(g3.atLimit, true);
+  assert.equal(g3.overLimit, true);
+
+  const bEmpty = buildCreateThreadBody({ workspaceId: 'ws-1', draftSystemPrompt: '   ' });
+  assert.equal('system_prompt' in bEmpty, false);
+  const bDraft = buildCreateThreadBody({ workspaceId: 'ws-1', draftSystemPrompt: 'Focus on proofs' });
+  assert.equal(bDraft.system_prompt, 'Focus on proofs');
+});
+
+test('Task 8c: mock modes (mock trim, mock toolong, mock ignored, mock PATCH) and UI wiring', async () => {
+  const trimEvs = [];
+  await runMockStream({ query: 'mock trim', onEvent: (ev) => trimEvs.push(ev) });
+  assert.equal(trimEvs[0].type, 'status');
+  assert.equal(trimEvs[0].payload.stage, 'trimming');
+  assert.equal(trimEvs.at(-1).payload.usage.latency_ms, 840);
+
+  const tooLongEvs = [];
+  await runMockStream({ query: 'mock toolong', onEvent: (ev) => tooLongEvs.push(ev) });
+  assert.equal(tooLongEvs[0].type, 'error');
+  assert.equal(tooLongEvs[0].payload.code, 'context_too_large');
+
+  const ignEvs = [];
+  await runMockStream({ query: 'mock ignored', onEvent: (ev) => ignEvs.push(ev) });
+  assert.deepEqual(ignEvs.at(-1).payload.params.params_ignored, ['temperature', 'max_tokens']);
+
+  globalThis.__RC_CHAT_MOCK__ = true;
+  try {
+    const patched = await updateRemoteChatThread('t-mock', { system_prompt: 'Mock inst' });
+    assert.equal(patched.system_prompt, 'Mock inst');
+  } finally {
+    delete globalThis.__RC_CHAT_MOCK__;
+  }
+
+  const msgSrc = fs.readFileSync(path.join(chatDir, 'ChatMessage.jsx'), 'utf8');
+  const viewSrc = fs.readFileSync(chatViewPath, 'utf8');
+  const sidebarSrc = fs.readFileSync(path.join(chatDir, 'ChatSidebar.jsx'), 'utf8');
+  const headerSrc = fs.readFileSync(path.join(chatDir, 'ChatHeader.jsx'), 'utf8');
+  assert.doesNotMatch(msgSrc, /duration_ms/);
+  assert.doesNotMatch(viewSrc, /duration_ms/);
+  assert.match(msgSrc, /Start new chat/);
+  assert.match(msgSrc, /Change model/);
+  assert.match(sidebarSrc, /Custom instructions/);
+  assert.match(headerSrc, /Custom instructions on/);
+});

@@ -10,6 +10,7 @@ import {
   Loader2,
   AlertCircle,
   RotateCw,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 function groupThreadsByDate(threads) {
@@ -51,6 +52,7 @@ export default function ChatSidebar({
   onSelectThread,
   onRenameThread,
   onDeleteThread,
+  onEditThreadInstructions,
 }) {
   const [editingId, setEditingId] = useState(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -238,6 +240,20 @@ export default function ChatSidebar({
                                     <Pencil size={12} />
                                     <span>Rename</span>
                                   </button>
+                                  {onEditThreadInstructions && (
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      className="rc-chat-menu-item"
+                                      onClick={() => {
+                                        setMenuOpenId(null);
+                                        onEditThreadInstructions(thread);
+                                      }}
+                                    >
+                                      <SlidersHorizontal size={12} />
+                                      <span>Custom instructions</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     role="menuitem"

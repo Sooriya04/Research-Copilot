@@ -7723,6 +7723,37 @@ body.dark-theme .cfg-btn.primary:disabled {
   gap: 6px;
 }
 
+.rc-chat-composer-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rc-chat-char-counter {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.rc-chat-char-counter.warn {
+  color: var(--accent-rose);
+  font-weight: 500;
+}
+
+.rc-chat-params-note {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.rc-chat-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 /* Claude-style 2-row Composer */
 .rc-chat-composer-wrap {
   padding: 6px 16px 12px;

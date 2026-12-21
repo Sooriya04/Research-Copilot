@@ -375,7 +375,7 @@ export async function fetchChatThreads(
 }
 
 export async function createRemoteChatThread(
-  { workspaceId = null, title = 'New Chat', paperId = null, clientId = null } = {},
+  { workspaceId = null, title = 'New Chat', paperId = null, clientId = null, systemPrompt = '' } = {},
   { fetchFn = fetch } = {}
 ) {
   const payload = { title: String(title || 'New Chat').trim() || 'New Chat' };
@@ -387,6 +387,10 @@ export async function createRemoteChatThread(
   }
   if (clientId) {
     payload.client_id = clientId;
+  }
+  const cleanPrompt = String(systemPrompt || '').trim();
+  if (cleanPrompt) {
+    payload.system_prompt = cleanPrompt;
   }
   const res = await fetchFn('/api/v1/chat/threads', {
     method: 'POST',
@@ -408,6 +412,16 @@ export async function updateRemoteChatThread(threadId, patch = {}, { fetchFn = f
   }
   if (patch.system_prompt !== undefined) {
     body.system_prompt = patch.system_prompt === null ? '' : String(patch.system_prompt);
+  }
+  const mockActive =
+    (typeof globalThis !== 'undefined' && globalThis.__RC_CHAT_MOCK__ === true) ||
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_CHAT_MOCK === '1');
+  if (mockActive) {
+    return {
+      id: threadId,
+      ...(body.title !== undefined ? { title: body.title } : {}),
+      ...(body.system_prompt !== undefined ? { system_prompt: body.system_prompt.trim() || null } : {}),
+    };
   }
   const res = await fetchFn(`/api/v1/chat/threads/${encodeURIComponent(threadId)}`, {
     method: 'PATCH',

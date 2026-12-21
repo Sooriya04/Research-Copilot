@@ -13,6 +13,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import ModelPickerPopover from './ModelPickerPopover';
+import { formatCustomParamsTooltip, getLengthGuardState } from './genParams';
 
 const MODE_ITEMS = [
   {
@@ -57,6 +58,8 @@ export default function ChatComposer({
   selectedModel = '',
   genParams = { temperature: null, max_tokens: null },
   onChangeGenParams,
+  composerTextareaRef = null,
+  openModelSignal = 0,
   onInputChange,
   onSend,
   onStop,
@@ -74,6 +77,21 @@ export default function ChatComposer({
   const textareaRef = useRef(null);
   const plusRef = useRef(null);
   const modeRef = useRef(null);
+
+  const setTextareaEl = (el) => {
+    textareaRef.current = el;
+    if (composerTextareaRef) {
+      composerTextareaRef.current = el;
+    }
+  };
+
+  useEffect(() => {
+    if (openModelSignal > 0) {
+      setModelOpen(true);
+      setPlusOpen(false);
+      setModeOpen(false);
+    }
+  }, [openModelSignal]);
 
   // Auto-grow textarea from 1 to 8 lines (~192px) then scroll
   useEffect(() => {
@@ -112,7 +130,10 @@ export default function ChatComposer({
   const activeProviderObj = providers.find((p) => p.provider_id === selectedProviderId);
   const providerConfigured =
     providers.length === 0 || Boolean(activeProviderObj?.has_key);
-  const canSend = Boolean(input.trim()) && providerConfigured;
+  const lengthGuard = getLengthGuardState(input, 40000, 50000);
+  const canSend = Boolean(input.trim()) && providerConfigured && !lengthGuard.overLimit;
+  const customParamsTip = formatCustomParamsTooltip(genParams);
+  const hasCustomParams = Boolean(customParamsTip);
   const modelPillText = selectedProviderId
     ? `${selectedProviderId} · ${selectedModel || 'default'}`
     : 'Select model';
@@ -136,7 +157,7 @@ export default function ChatComposer({
         <div className={`rc-chat-composer ${focused ? 'focused' : ''}`}>
           {/* Row 1: Auto-growing textarea */}
           <textarea
-            ref={textareaRef}
+            ref={setTextareaEl}
             rows={1}
             className="rc-chat-textarea"
             value={input}
@@ -282,12 +303,19 @@ export default function ChatComposer({
                   }}
                   aria-expanded={modelOpen}
                   aria-label={`Model: ${modelPillText}`}
-                  title={modelPillText}
+                  title={customParamsTip ? `${modelPillText}\n${customParamsTip}` : modelPillText}
                 >
                   <Cpu size={13} className="rc-chat-pill-icon-mobile" />
                   <span className="rc-chat-pill-text rc-chat-model-pill-label">
                     {modelPillText}
                   </span>
+                  {hasCustomParams && (
+                    <span
+                      className="rc-chat-advanced-dot"
+                      title={customParamsTip}
+                      aria-label={customParamsTip}
+                    />
+                  )}
                   <ChevronDown size={12} />
                 </button>
 
@@ -323,7 +351,9 @@ export default function ChatComposer({
                   onClick={onSend}
                   disabled={!canSend}
                   title={
-                    !providerConfigured
+                    lengthGuard.overLimit
+                      ? 'Message exceeds 50,000 character limit'
+                      : !providerConfigured
                       ? `Provider "${selectedProviderId}" is not configured`
                       : 'Send message'
                   }
@@ -336,8 +366,18 @@ export default function ChatComposer({
           </div>
         </div>
 
-        <div className={`rc-chat-composer-hint ${focused ? 'visible' : ''}`}>
-          Enter to send · Shift+Enter for newline
+        <div className="rc-chat-composer-meta-row">
+          <div className={`rc-chat-composer-hint ${focused ? 'visible' : ''}`}>
+            Enter to send · Shift+Enter for newline
+          </div>
+          {lengthGuard.showCounter && (
+            <div
+              className={`rc-chat-char-counter ${lengthGuard.atLimit ? 'warn' : ''}`}
+              role="status"
+            >
+              {lengthGuard.label}
+            </div>
+          )}
         </div>
       </div>
     </div>

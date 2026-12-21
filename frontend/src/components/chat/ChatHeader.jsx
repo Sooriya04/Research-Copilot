@@ -14,6 +14,8 @@ export default function ChatHeader({
   workspaces,
   selectedPapers,
   activeThread = null,
+  draftSystemPrompt = '',
+  instructionsOpenSignal = 0,
   onSelectWorkspace,
   onDeactivateWorkspace,
   onSelectScopeMode,
@@ -24,15 +26,22 @@ export default function ChatHeader({
 }) {
   const canOpenReader = Boolean(activeReaderPaper || (paperIds && paperIds.length > 0));
   const [instOpen, setInstOpen] = useState(false);
-  const [draft, setDraft] = useState(activeThread?.system_prompt || '');
+  const currentPrompt = activeThread ? (activeThread.system_prompt || '') : (draftSystemPrompt || '');
+  const [draft, setDraft] = useState(currentPrompt);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const instRef = useRef(null);
 
   useEffect(() => {
-    setDraft(activeThread?.system_prompt || '');
+    setDraft(currentPrompt);
     setErrorMsg('');
-  }, [activeThread?.id, activeThread?.system_prompt]);
+  }, [activeThread?.id, currentPrompt]);
+
+  useEffect(() => {
+    if (instructionsOpenSignal > 0) {
+      setInstOpen(true);
+    }
+  }, [instructionsOpenSignal]);
 
   useEffect(() => {
     if (!instOpen) return undefined;
@@ -52,10 +61,10 @@ export default function ChatHeader({
     };
   }, [instOpen]);
 
-  const hasInstructions = Boolean(activeThread?.system_prompt);
+  const hasInstructions = Boolean(currentPrompt.trim());
 
   const handleSave = async (nextVal) => {
-    if (!activeThread || !onSaveCustomInstructions) return;
+    if (!onSaveCustomInstructions) return;
     const clean = String(nextVal ?? '').trim();
     if (clean.length > MAX_CUSTOM_INSTRUCTIONS_CHARS) {
       setErrorMsg(`Max ${MAX_CUSTOM_INSTRUCTIONS_CHARS} characters.`);
@@ -64,7 +73,7 @@ export default function ChatHeader({
     setSaving(true);
     setErrorMsg('');
     try {
-      await onSaveCustomInstructions(activeThread.id, clean);
+      await onSaveCustomInstructions(activeThread?.id || null, clean);
       setInstOpen(false);
     } catch (err) {
       setErrorMsg(err?.message || 'Failed to save instructions.');
@@ -109,13 +118,8 @@ export default function ChatHeader({
             <button
               type="button"
               className={`rc-chat-icon-btn ${instOpen ? 'active' : ''}`}
-              disabled={!activeThread}
               onClick={() => setInstOpen((v) => !v)}
-              title={
-                activeThread
-                  ? 'Thread custom instructions'
-                  : 'Start a conversation to set custom instructions'
-              }
+              title={hasInstructions ? 'Custom instructions on' : 'Custom instructions'}
               aria-label="Custom instructions"
               aria-expanded={instOpen}
             >
@@ -123,7 +127,7 @@ export default function ChatHeader({
               {hasInstructions && <span className="rc-chat-icon-dot" aria-hidden="true" />}
             </button>
 
-            {instOpen && activeThread && (
+            {instOpen && (
               <div
                 className="rc-chat-popover rc-chat-instructions-popover"
                 role="dialog"
@@ -141,6 +145,18 @@ export default function ChatHeader({
                   onChange={(e) => {
                     setDraft(e.target.value);
                     setErrorMsg('');
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      if (!saving && draft.trim().length <= MAX_CUSTOM_INSTRUCTIONS_CHARS) {
+                        handleSave(draft);
+                      }
+                    } else if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      setDraft(currentPrompt);
+                      setInstOpen(false);
+                    }
                   }}
                   placeholder="e.g. Focus on experimental methodology and equations."
                 />

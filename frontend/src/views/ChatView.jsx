@@ -147,6 +147,10 @@ export default function ChatView() {
       getStorage()?.getItem(MODEL_STORAGE_KEY) || ''
     )
   );
+  const [draftSystemPrompt, setDraftSystemPrompt] = useState('');
+  const [instructionsOpenSignal, setInstructionsOpenSignal] = useState(0);
+  const [openModelSignal, setOpenModelSignal] = useState(0);
+  const composerTextareaRef = useRef(null);
 
   useEffect(() => {
     setGenParams(loadGenParams(selectedProviderId, selectedModel));
@@ -158,6 +162,10 @@ export default function ChatView() {
   };
 
   const handleSaveCustomInstructions = async (threadId, systemPromptText) => {
+    if (!threadId) {
+      setDraftSystemPrompt(systemPromptText);
+      return;
+    }
     const updated = await updateRemoteChatThread(threadId, { system_prompt: systemPromptText });
     setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, ...updated } : t)));
   };
@@ -424,6 +432,7 @@ export default function ChatView() {
     setLoading(false);
     setStreaming(false);
     setChatError(null);
+    setDraftSystemPrompt('');
 
     try {
       const created = await createRemoteChatThread({
@@ -437,6 +446,7 @@ export default function ChatView() {
         [created.id]: { ...EMPTY_THREAD_META, loaded: true },
       }));
       setActiveThreadId(created.id);
+      requestAnimationFrame(() => composerTextareaRef.current?.focus());
     } catch (err) {
       setChatError(err?.message || 'Failed to create a new conversation.');
     }
@@ -599,6 +609,8 @@ export default function ChatView() {
             id: ev.payload.message_id || m.id,
             usage: ev.payload.usage || m.usage || null,
             model: ev.payload.model || m.model || '',
+            provider: ev.payload.provider || m.provider || selectedProviderId || '',
+            params: ev.payload.params || m.params || null,
             trimmingMessage: trimMsg,
             statusMessage: '',
           };
@@ -712,7 +724,8 @@ export default function ChatView() {
                   paper_referenced: data.paper_referenced,
                   mode: data.mode || researchMode,
                   model: selectedModel || m.model || '',
-                  usage: { duration_ms: elapsedMs },
+                  provider: data.provider || selectedProviderId || '',
+                  usage: data.usage || { latency_ms: elapsedMs, estimated: true },
                 }
               : m
           )
@@ -756,8 +769,10 @@ export default function ChatView() {
           workspaceId: activeWsId,
           paperId: primaryPaperId || null,
           title: 'New Chat',
+          systemPrompt: draftSystemPrompt,
         });
         targetThreadId = created.id;
+        setDraftSystemPrompt('');
         setThreads((prev) => [created, ...prev]);
         setThreadMessagesMap((prev) => ({
           ...prev,
@@ -1143,6 +1158,10 @@ export default function ChatView() {
         }}
         onRenameThread={handleRenameThread}
         onDeleteThread={handleDeleteThread}
+        onEditThreadInstructions={(thread) => {
+          setActiveThreadId(thread.id);
+          setInstructionsOpenSignal((n) => n + 1);
+        }}
       />
 
       <div className="rc-chat-main">
@@ -1156,6 +1175,8 @@ export default function ChatView() {
           workspaces={workspaces}
           selectedPapers={selectedPapers}
           activeThread={activeThread}
+          draftSystemPrompt={draftSystemPrompt}
+          instructionsOpenSignal={instructionsOpenSignal}
           onSelectWorkspace={switchWorkspace}
           onDeactivateWorkspace={deactivateWorkspace}
           onSelectScopeMode={handleSelectScopeMode}
@@ -1209,7 +1230,8 @@ export default function ChatView() {
           onOpenCitation={(cit) => setActiveCitation(cit)}
           onOpenCitationInReader={handleOpenCitationInReader}
           onOpenConfigModal={() => setConfigModalOpen(true)}
-          onNewChat={handleNewChat}
+          onNewChat={handleNewThread}
+          onOpenModelPicker={() => setOpenModelSignal((n) => n + 1)}
         />
 
         <ChatComposer
@@ -1225,6 +1247,8 @@ export default function ChatView() {
           selectedModel={selectedModel}
           genParams={genParams}
           onChangeGenParams={handleChangeGenParams}
+          composerTextareaRef={composerTextareaRef}
+          openModelSignal={openModelSignal}
           onInputChange={setInput}
           onSend={() => handleSendMessage()}
           onStop={handleStop}

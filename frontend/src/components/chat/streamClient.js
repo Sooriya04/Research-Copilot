@@ -57,6 +57,15 @@ export function isChatMockEnabled() {
  * @param {string} rawData
  * @returns {{ type: StreamEventType, payload: Object } | null}
  */
+export function normalizeChatUsage(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const lat = raw.latency_ms ?? raw.duration_ms;
+  return {
+    ...raw,
+    ...(typeof lat === 'number' ? { latency_ms: lat } : {}),
+  };
+}
+
 export function normalizeSseEvent(rawEvent, rawData) {
   const eventType = String(rawEvent || 'message').trim().toLowerCase();
   if (!rawData || rawData === '[DONE]') {
@@ -134,7 +143,7 @@ export function normalizeSseEvent(rawEvent, rawData) {
       payload: {
         status: typeof parsed.status === 'string' ? parsed.status : 'completed',
         message_id: parsed.message_id ?? null,
-        usage: parsed.usage && typeof parsed.usage === 'object' ? parsed.usage : null,
+        usage: normalizeChatUsage(parsed.usage),
         model: typeof parsed.model === 'string' ? parsed.model : '',
         provider: typeof parsed.provider === 'string' ? parsed.provider : '',
         context: parsed.context && typeof parsed.context === 'object' ? parsed.context : null,
@@ -291,6 +300,82 @@ export async function parsePreStreamError(res) {
 export async function runMockStream({ query = '', mode = 'auto', provider = 'agy', model = 'gemini-4-hydrogen-medium', signal, onEvent }) {
   const qLower = String(query).toLowerCase();
 
+  if (qLower.includes('mock toolong')) {
+    onEvent({
+      type: 'error',
+      payload: {
+        code: 'context_too_large',
+        message: 'This conversation is too long for the selected model. Start a new chat or pick a model with a larger context.',
+        provider,
+        retryable: false,
+      },
+    });
+    onEvent({ type: 'done', payload: { status: 'error' } });
+    return;
+  }
+
+  if (qLower.includes('mock trim')) {
+    onEvent({
+      type: 'status',
+      payload: {
+        stage: 'trimming',
+        message: 'Trimmed 6 older messages and 1 source to fit the model\'s context',
+      },
+    });
+    await waitMs(140, signal);
+    onEvent({
+      type: 'sources',
+      payload: {
+        mode_used: 'paper',
+        router_reason: 'mode: paper',
+        citations: [
+          {
+            id: 'mock-trim-1',
+            chunk_id: 'mock-trim-1',
+            page: 2,
+            section: 'Results',
+            excerpt: 'Trimmed mock citation.',
+            paper_title: 'Mock Grounded Paper',
+          },
+        ],
+        web_sources: [],
+      },
+    });
+    await waitMs(100, signal);
+    onEvent({ type: 'delta', payload: { content: 'Answer after trimming older context [p.2 · Results].' } });
+    mockMsgSeq += 1;
+    onEvent({
+      type: 'done',
+      payload: {
+        status: 'completed',
+        message_id: mockMsgSeq,
+        model,
+        provider,
+        usage: { prompt_tokens: 410, completion_tokens: 18, total_tokens: 428, latency_ms: 840, first_token_ms: 140, estimated: true },
+        context: { history_dropped: 6, sources_dropped: 1, window: 4096 },
+        params: { temperature: 0.3, max_tokens: 512, params_ignored: [] },
+      },
+    });
+    return;
+  }
+
+  if (qLower.includes('mock ignored')) {
+    onEvent({ type: 'delta', payload: { content: 'Mock response where provider ignored custom params.' } });
+    mockMsgSeq += 1;
+    onEvent({
+      type: 'done',
+      payload: {
+        status: 'completed',
+        message_id: mockMsgSeq,
+        model,
+        provider,
+        usage: { prompt_tokens: 40, completion_tokens: 10, total_tokens: 50, latency_ms: 620, first_token_ms: 110, estimated: true },
+        params: { temperature: 0.4, max_tokens: 256, params_ignored: ['temperature', 'max_tokens'] },
+      },
+    });
+    return;
+  }
+
   if (qLower.includes('mock busy')) {
     throw new ChatApiError('busy', 'Another response is still generating in this chat', 409);
   }
@@ -383,7 +468,7 @@ export async function runMockStream({ query = '', mode = 'auto', provider = 'agy
         message_id: mockMsgSeq,
         model,
         provider,
-        usage: { duration_ms: 1120 },
+        usage: { prompt_tokens: 320, completion_tokens: 48, total_tokens: 368, latency_ms: 1120, first_token_ms: 180, estimated: true },
       },
     });
     return;
@@ -482,7 +567,7 @@ export async function runMockStream({ query = '', mode = 'auto', provider = 'agy
       message_id: mockMsgSeq,
       model,
       provider,
-      usage: { duration_ms: 920 },
+      usage: { prompt_tokens: 210, completion_tokens: 42, total_tokens: 252, latency_ms: 920, first_token_ms: 160, estimated: true },
     },
   });
 }

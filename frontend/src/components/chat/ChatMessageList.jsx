@@ -29,6 +29,7 @@ export default function ChatMessageList({
   onOpenCitationInReader,
   onOpenConfigModal,
   onNewChat,
+  onOpenModelPicker,
 }) {
   const containerRef = useRef(null);
   const bottomRef = useRef(null);
@@ -177,6 +178,7 @@ export default function ChatMessageList({
                 onOpenCitationInReader={onOpenCitationInReader}
                 onOpenConfigModal={onOpenConfigModal}
                 onNewChat={onNewChat}
+                onOpenModelPicker={onOpenModelPicker}
               />
             ))
           )}
