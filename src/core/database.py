@@ -57,6 +57,20 @@ def migrate_sqlite_columns(sync_conn):
             cursor.execute("ALTER TABLE chat_messages ADD COLUMN feedback SMALLINT")
         if cm_cols and "feedback_comment" not in cm_cols:
             cursor.execute("ALTER TABLE chat_messages ADD COLUMN feedback_comment TEXT")
+        if cm_cols and "provider" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN provider VARCHAR")
+        if cm_cols and "model" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN model VARCHAR")
+        if cm_cols and "prompt_tokens" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN prompt_tokens INTEGER")
+        if cm_cols and "completion_tokens" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN completion_tokens INTEGER")
+        if cm_cols and "latency_ms" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN latency_ms INTEGER")
+        if cm_cols and "first_token_ms" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN first_token_ms INTEGER")
+        if cm_cols and "usage_estimated" not in cm_cols:
+            cursor.execute("ALTER TABLE chat_messages ADD COLUMN usage_estimated BOOLEAN")
     except Exception as e:
         logger.debug("Column migration note: %s", e)
 

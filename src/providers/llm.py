@@ -5,7 +5,15 @@ from typing import Any, AsyncGenerator, List, Optional
 import httpx
 from src.core.config import settings
 from src.core.logger import logger
-from src.providers.base import BaseLLMProvider, ChatMessage, ProviderError, ProviderUnavailableException
+from src.providers.base import (
+    BaseLLMProvider,
+    ChatMessage,
+    ProviderError,
+    ProviderUnavailableException,
+    Usage,
+    openai_complete_ex,
+    openai_stream_chat_ex,
+)
 from src.providers.openrouter import OpenRouterProvider
 
 
@@ -179,6 +187,65 @@ class LocalOllamaProvider(BaseLLMProvider):
             logger.error("[LocalOllamaProvider] Unexpected error during stream_chat(): %s", e)
             raise ProviderError(f"Ollama streaming failed: {e}") from e
 
+    async def complete_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        target_model = self._resolve_model(model)
+        payload = {
+            "model": target_model,
+            "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
+            "stream": False,
+            "options": {"temperature": temperature},
+        }
+        try:
+            client = self._get_client()
+            resp = await client.post(f"{self.base_url}/api/chat", json=payload, timeout=60.0)
+            if resp.status_code != 200:
+                raise ProviderError(f"Ollama error (HTTP {resp.status_code}): {resp.text}")
+            data = resp.json()
+            pt = data.get("prompt_eval_count")
+            ct = data.get("eval_count")
+            usage = Usage(prompt_tokens=int(pt), completion_tokens=int(ct)) if (pt is not None or ct is not None) else None
+            return data.get("message", {}).get("content", ""), usage
+        except httpx.HTTPError as e:
+            raise ProviderUnavailableException(f"Ollama unreachable at {self.base_url}: {e}") from e
+
+    async def stream_chat_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        target_model = self._resolve_model(model)
+        payload = {
+            "model": target_model,
+            "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
+            "stream": True,
+            "options": {"temperature": temperature},
+        }
+        try:
+            client = self._get_client(timeout=90.0)
+            async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as resp:
+                if resp.status_code != 200:
+                    body_bytes = await resp.aread()
+                    raise ProviderError(f"Ollama streaming HTTP error {resp.status_code}: {body_bytes.decode('utf-8', errors='ignore')}")
+                final_usage: Optional[Usage] = None
+                async for line in resp.aiter_lines():
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except Exception:
+                        continue
+                    delta = chunk.get("message", {}).get("content", "")
+                    if delta:
+                        yield delta
+                    if chunk.get("done"):
+                        pt = chunk.get("prompt_eval_count")
+                        ct = chunk.get("eval_count")
+                        if pt is not None or ct is not None:
+                            final_usage = Usage(
+                                prompt_tokens=int(pt) if pt is not None else None,
+                                completion_tokens=int(ct) if ct is not None else None,
+                            )
+                if final_usage is not None:
+                    yield final_usage
+        except httpx.HTTPError as e:
+            raise ProviderUnavailableException(f"Ollama streaming unreachable at {self.base_url}: {e}") from e
+
 
 class LocalOpenAIProvider(BaseLLMProvider):
     """Local OpenAI-compatible runner (vLLM, LM Studio, LocalAI, llama.cpp, Jan)."""
@@ -334,3 +401,20 @@ class LocalOpenAIProvider(BaseLLMProvider):
                 raise
             logger.error("[LocalOpenAIProvider] Unexpected streaming error: %s", e)
             raise ProviderError(f"Local streaming failed: {e}") from e
+
+    async def complete_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        payload = {
+            "model": model or self.default_model,
+            "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
+            "temperature": temperature,
+        }
+        return await openai_complete_ex(f"{self.base_url}/chat/completions", self._headers(), payload, provider_label="LocalOpenAI")
+
+    async def stream_chat_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        payload = {
+            "model": model or self.default_model,
+            "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
+            "temperature": temperature,
+        }
+        async for item in openai_stream_chat_ex(f"{self.base_url}/chat/completions", self._headers(), payload, provider_label="LocalOpenAI", timeout=120.0):
+            yield item

@@ -364,6 +364,13 @@ class ChatMessageModel(Base):
     mode = Column(String, nullable=True)
     feedback = Column(SmallInteger, nullable=True)
     feedback_comment = Column(Text, nullable=True)
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    prompt_tokens = Column(Integer, nullable=True)
+    completion_tokens = Column(Integer, nullable=True)
+    latency_ms = Column(Integer, nullable=True)
+    first_token_ms = Column(Integer, nullable=True)
+    usage_estimated = Column(Boolean, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
     thread = relationship("ChatThreadModel", back_populates="messages")

@@ -17,6 +17,8 @@ from src.providers.base import (
     ProviderUnavailableException,
     ProviderAuthenticationError,
     RateLimitError,
+    openai_complete_ex,
+    openai_stream_chat_ex,
 )
 
 
@@ -280,3 +282,25 @@ class NvidiaProvider(BaseLLMProvider):
                 raise
             logger.error("[NvidiaProvider] Streaming exception: %s", e)
             raise ProviderError(f"NVIDIA streaming error: {str(e)}") from e
+
+    async def complete_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        if not self.api_key:
+            return await self.complete(messages, model=model, temperature=temperature, **kwargs), None
+        payload = {
+            "model": model or self.default_model,
+            "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
+            "temperature": temperature,
+        }
+        return await openai_complete_ex(f"{self.base_url}/chat/completions", self._get_headers(), payload, provider_label="NVIDIA", timeout=75.0)
+
+    async def stream_chat_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        if not self.api_key:
+            yield "Simulated NVIDIA stream: Please configure NVIDIA_API_KEY in settings or .env."
+            return
+        payload = {
+            "model": model or self.default_model,
+            "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
+            "temperature": temperature,
+        }
+        async for item in openai_stream_chat_ex(f"{self.base_url}/chat/completions", self._get_headers(), payload, provider_label="NVIDIA"):
+            yield item

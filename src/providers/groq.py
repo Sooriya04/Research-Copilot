@@ -12,6 +12,8 @@ from src.providers.base import (
     ProviderUnavailableException,
     ProviderAuthenticationError,
     RateLimitError,
+    openai_complete_ex,
+    openai_stream_chat_ex,
 )
 
 
@@ -234,3 +236,27 @@ class GroqProvider(BaseLLMProvider):
                 raise
             logger.error("[GroqProvider] Streaming exception: %s", e)
             raise ProviderError(f"Groq streaming error: {str(e)}") from e
+
+    async def complete_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        if not self.api_key:
+            return await self.complete(messages, model=model, temperature=temperature, **kwargs), None
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": model or self.default_model,
+            "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
+            "temperature": temperature,
+        }
+        return await openai_complete_ex(f"{self.base_url}/chat/completions", headers, payload, provider_label="Groq")
+
+    async def stream_chat_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
+        if not self.api_key:
+            yield "Simulated Groq response: Please configure GROQ_API_KEY in settings or .env."
+            return
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": model or self.default_model,
+            "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
+            "temperature": temperature,
+        }
+        async for item in openai_stream_chat_ex(f"{self.base_url}/chat/completions", headers, payload, provider_label="Groq"):
+            yield item

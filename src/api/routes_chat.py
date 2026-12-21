@@ -14,6 +14,7 @@ File use: FastAPI router for Research Chat (/api/v1/chat/*): synchronous RAG/LLM
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
@@ -30,7 +31,7 @@ from src.core.config import settings
 from src.core.database import get_db
 from src.core.logger import logger
 from src.core.models import ChatMessageModel, ChatThreadModel, WorkspaceModel, utcnow
-from src.providers.base import BaseLLMProvider, ChatMessage
+from src.providers.base import BaseLLMProvider, ChatMessage, Usage
 from src.providers.factory import get_llm_provider, instantiate_llm_provider
 from src.rag.service import PaperRAGService
 
@@ -120,6 +121,55 @@ class ChatStreamRequest(BaseModel):
     mode: Optional[str] = None
 
 
+def _build_usage_dict(
+    prompt_tokens: Optional[int],
+    completion_tokens: Optional[int],
+    latency_ms: Optional[int],
+    first_token_ms: Optional[int],
+    estimated: bool,
+) -> Dict[str, Any]:
+    total = (
+        prompt_tokens + completion_tokens
+        if (prompt_tokens is not None and completion_tokens is not None)
+        else None
+    )
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total,
+        "latency_ms": latency_ms,
+        "first_token_ms": first_token_ms,
+        "estimated": bool(estimated),
+    }
+
+
+def _finalize_usage(
+    prompt_messages: List[ChatMessage],
+    reply_text: str,
+    reported_usage: Optional[Usage],
+    *,
+    latency_ms: int,
+    first_token_ms: Optional[int] = None,
+    force_estimated: bool = False,
+) -> Dict[str, Any]:
+    if (
+        not force_estimated
+        and reported_usage is not None
+        and (reported_usage.prompt_tokens is not None or reported_usage.completion_tokens is not None)
+    ):
+        pt = reported_usage.prompt_tokens
+        ct = reported_usage.completion_tokens
+        if pt is None:
+            pt = sum(len(m.content or "") for m in prompt_messages) // 4
+        if ct is None:
+            ct = len(reply_text or "") // 4
+        return _build_usage_dict(pt, ct, latency_ms, first_token_ms, False)
+
+    pt = sum(len(m.content or "") for m in prompt_messages) // 4
+    ct = len(reply_text or "") // 4
+    return _build_usage_dict(pt, ct, latency_ms, first_token_ms, True)
+
+
 class ResearchChatResponse(BaseModel):
     response: str
     paper_referenced: Optional[str] = None
@@ -128,6 +178,9 @@ class ResearchChatResponse(BaseModel):
     external_search_used: bool = False
     mode: str = "auto"
     status: str = "success"
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    usage: Optional[Dict[str, Any]] = None
 
 
 SYSTEM_RESEARCH_PROMPT = """You are Research Copilot AI, an autonomous AI research engineer and scientific reasoning assistant.
@@ -234,6 +287,9 @@ async def _persist_assistant_message(
     web_sources: Optional[List[Dict[str, Any]]] = None,
     mode: Optional[str] = None,
     is_partial: bool = False,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    usage: Optional[Dict[str, Any]] = None,
 ) -> Optional[int]:
     """Persist an assistant message, bump thread.updated_at, and return the saved message ID."""
     thread = await db.get(ChatThreadModel, thread_id)
@@ -244,6 +300,7 @@ async def _persist_assistant_message(
     norm_mode = _normalize_optional_str(mode)
     effective_mode = (f"{norm_mode}:partial" if norm_mode else "partial") if is_partial else norm_mode
     now = utcnow()
+    usage_dict = usage or {}
     msg_row = ChatMessageModel(
         thread_id=thread_id,
         role="assistant",
@@ -252,6 +309,13 @@ async def _persist_assistant_message(
         citations_json=list(citations or []),
         web_sources_json=list(web_sources or []),
         mode=effective_mode,
+        provider=_normalize_optional_str(provider),
+        model=_normalize_optional_str(model),
+        prompt_tokens=usage_dict.get("prompt_tokens"),
+        completion_tokens=usage_dict.get("completion_tokens"),
+        latency_ms=usage_dict.get("latency_ms"),
+        first_token_ms=usage_dict.get("first_token_ms"),
+        usage_estimated=usage_dict.get("estimated") if usage is not None else None,
         created_at=now,
     )
     db.add(msg_row)
@@ -290,6 +354,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
 
     response_obj: Optional[ResearchChatResponse] = None
     target_provider_id = _resolve_chat_provider_id(req.provider, req.model)
+    req_start = time.monotonic()
 
     # 1. If paper_id is provided, prioritize Hybrid Paper RAG retrieval
     if req.paper_id and req.messages:
@@ -316,6 +381,9 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                         external_search_used=rag_res.external_search_used,
                         mode=rag_res.mode,
                         status="success",
+                        provider=getattr(rag_res, "provider", None) or target_provider_id,
+                        model=getattr(rag_res, "model", None) or req.model,
+                        usage=getattr(rag_res, "usage", None),
                     )
                 elif rag_res.status == "no_relevant_information":
                     clean_mode = (req.mode or "auto").strip().lower()
@@ -329,6 +397,12 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                             external_search_used=False,
                             mode=req.mode or "auto",
                             status="no_relevant_information",
+                            provider=getattr(rag_res, "provider", None) or target_provider_id,
+                            model=getattr(rag_res, "model", None) or req.model,
+                            usage=getattr(rag_res, "usage", None)
+                            or _build_usage_dict(
+                                0, 0, int((time.monotonic() - req_start) * 1000), None, False
+                            ),
                         )
             except Exception as ex:
                 logger.warning("[ChatEndpoint] RAG pipeline fallback: %s", ex)
@@ -370,8 +444,13 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
         for m in req.messages:
             augmented_messages.append(m)
 
+        target_model = req.model or getattr(provider, "model", None) or getattr(provider, "default_model", None)
         try:
-            reply = await provider.complete(augmented_messages, model=req.model or getattr(provider, "model", None), json_mode=False)
+            reported_usage = None
+            if hasattr(provider, "complete_ex") and callable(getattr(provider, "complete_ex")):
+                reply, reported_usage = await provider.complete_ex(augmented_messages, model=target_model, json_mode=False)
+            else:
+                reply = await provider.complete(augmented_messages, model=target_model, json_mode=False)
             # Clean JSON wrappers if LLM returned JSON formatted text
             if reply.strip().startswith("{"):
                 try:
@@ -380,11 +459,22 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                         reply = data.get("response") or data.get("summary") or data.get("message") or reply
                 except Exception:
                     pass
+            latency_ms = int((time.monotonic() - req_start) * 1000)
+            usage_dict = _finalize_usage(
+                augmented_messages,
+                reply,
+                reported_usage,
+                latency_ms=latency_ms,
+                first_token_ms=None,
+            )
             response_obj = ResearchChatResponse(
                 response=reply,
                 paper_referenced=req.paper_title,
                 mode=req.mode or "auto",
                 status="success",
+                provider=effective_provider_id,
+                model=target_model,
+                usage=usage_dict,
             )
         except Exception as e:
             chat_err = classify_provider_exception(e, effective_provider_id)
@@ -402,6 +492,9 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                 web_sources=response_obj.web_sources,
                 mode=response_obj.mode,
                 is_partial=False,
+                provider=response_obj.provider,
+                model=response_obj.model,
+                usage=response_obj.usage,
             )
         except SQLAlchemyError as exc:
             await db.rollback()
@@ -433,6 +526,8 @@ async def stream_chat_turn(
     busy_thread_id: Optional[str] = None,
 ):
     """Shared SSE generator for /chat/stream, /regenerate, and /messages/{id} edit."""
+    req_start = time.monotonic()
+    first_token_ms: Optional[int] = None
     before_save_ran = False
 
     async def _run_before_save_once() -> None:
@@ -543,6 +638,8 @@ async def stream_chat_turn(
                 guard_text = "I couldn't find enough information about this in the paper."
                 await _run_before_save_once()
                 yield {"event": "delta", "data": json.dumps({"content": guard_text})}
+                guard_latency = int((time.monotonic() - req_start) * 1000)
+                guard_usage = _build_usage_dict(0, 0, guard_latency, None, False)
                 saved_id = None
                 if persisted_thread_id is not None:
                     saved_id = await _persist_assistant_message_new_session(
@@ -554,6 +651,9 @@ async def stream_chat_turn(
                         web_sources=[],
                         mode=effective_mode,
                         is_partial=False,
+                        provider=resolved_provider_id,
+                        model=active_model,
+                        usage=guard_usage,
                     )
                 yield {
                     "event": "done",
@@ -562,6 +662,7 @@ async def stream_chat_turn(
                         "message_id": saved_id,
                         "model": active_model,
                         "provider": resolved_provider_id,
+                        "usage": guard_usage,
                     }),
                 }
                 return
@@ -581,13 +682,37 @@ async def stream_chat_turn(
             }
             stream_messages = prepared.messages
 
+        reported_usage: Optional[Usage] = None
         try:
-            async for delta in provider.stream_chat(stream_messages, model=active_model):
-                chunks.append(delta)
-                yield {
-                    "event": "delta",
-                    "data": json.dumps({"content": delta})
-                }
+            use_ex = hasattr(provider, "stream_chat_ex") and callable(getattr(provider, "stream_chat_ex"))
+            stream_iter = (
+                provider.stream_chat_ex(stream_messages, model=active_model)
+                if use_ex
+                else provider.stream_chat(stream_messages, model=active_model)
+            )
+            async for item in stream_iter:
+                if isinstance(item, Usage):
+                    reported_usage = item
+                    continue
+                delta = str(item)
+                if delta:
+                    if first_token_ms is None:
+                        first_token_ms = int((time.monotonic() - req_start) * 1000)
+                    chunks.append(delta)
+                    yield {
+                        "event": "delta",
+                        "data": json.dumps({"content": delta})
+                    }
+
+            full_text = "".join(chunks)
+            latency_ms = int((time.monotonic() - req_start) * 1000)
+            usage_dict = _finalize_usage(
+                stream_messages,
+                full_text,
+                reported_usage,
+                latency_ms=latency_ms,
+                first_token_ms=first_token_ms,
+            )
 
             saved_id = None
             if persisted_thread_id is not None and not persisted:
@@ -595,12 +720,15 @@ async def stream_chat_turn(
                 saved_id = await _persist_assistant_message_new_session(
                     stream_session_factory,
                     persisted_thread_id,
-                    content="".join(chunks),
+                    content=full_text,
                     paper_referenced=effective_paper_ref,
                     citations=effective_citations,
                     web_sources=effective_web_sources,
                     mode=effective_mode,
                     is_partial=False,
+                    provider=resolved_provider_id,
+                    model=active_model,
+                    usage=usage_dict,
                 )
             # Delete old assistant row (on regenerate) after the new row is persisted so IDs never collide and pre-delta errors preserve old output.
             await _run_before_save_once()
@@ -612,21 +740,34 @@ async def stream_chat_turn(
                     "message_id": saved_id,
                     "model": active_model,
                     "provider": resolved_provider_id,
+                    "usage": usage_dict,
                 })
             }
         except asyncio.CancelledError:
             if persisted_thread_id is not None and not persisted:
                 persisted = True
+                partial_text = "".join(chunks)
+                partial_usage = _finalize_usage(
+                    stream_messages,
+                    partial_text,
+                    None,
+                    latency_ms=int((time.monotonic() - req_start) * 1000),
+                    first_token_ms=first_token_ms,
+                    force_estimated=True,
+                )
                 await asyncio.shield(
                     _persist_assistant_message_new_session(
                         stream_session_factory,
                         persisted_thread_id,
-                        content="".join(chunks),
+                        content=partial_text,
                         paper_referenced=effective_paper_ref,
                         citations=effective_citations,
                         web_sources=effective_web_sources,
                         mode=effective_mode,
                         is_partial=True,
+                        provider=resolved_provider_id,
+                        model=active_model,
+                        usage=partial_usage,
                     )
                 )
                 if chunks:
@@ -637,15 +778,27 @@ async def stream_chat_turn(
             has_partial = bool(chunks)
             if has_partial and persisted_thread_id is not None and not persisted:
                 persisted = True
+                partial_text = "".join(chunks)
+                partial_usage = _finalize_usage(
+                    stream_messages,
+                    partial_text,
+                    None,
+                    latency_ms=int((time.monotonic() - req_start) * 1000),
+                    first_token_ms=first_token_ms,
+                    force_estimated=True,
+                )
                 await _persist_assistant_message_new_session(
                     stream_session_factory,
                     persisted_thread_id,
-                    content="".join(chunks),
+                    content=partial_text,
                     paper_referenced=effective_paper_ref,
                     citations=effective_citations,
                     web_sources=effective_web_sources,
                     mode=effective_mode,
                     is_partial=True,
+                    provider=resolved_provider_id,
+                    model=active_model,
+                    usage=partial_usage,
                 )
                 await _run_before_save_once()
             chat_err = classify_provider_exception(exc, resolved_provider_id)
@@ -775,6 +928,15 @@ def _thread_to_out(thread: ChatThreadModel) -> "ChatThreadOut":
 def _message_to_out(msg: ChatMessageModel) -> "ChatMessageOut":
     mode_val = msg.mode
     is_partial = bool(mode_val and mode_val.split(":")[-1] == "partial")
+    msg_usage = None
+    if msg.latency_ms is not None or msg.prompt_tokens is not None or msg.completion_tokens is not None:
+        msg_usage = _build_usage_dict(
+            msg.prompt_tokens,
+            msg.completion_tokens,
+            msg.latency_ms,
+            msg.first_token_ms,
+            bool(msg.usage_estimated) if msg.usage_estimated is not None else False,
+        )
     return ChatMessageOut(
         id=msg.id,
         thread_id=msg.thread_id,
@@ -786,6 +948,9 @@ def _message_to_out(msg: ChatMessageModel) -> "ChatMessageOut":
         mode=mode_val,
         is_partial=is_partial,
         feedback=msg.feedback,
+        provider=msg.provider,
+        model=msg.model,
+        usage=msg_usage,
         created_at=msg.created_at.isoformat() if msg.created_at else "",
     )
 
@@ -865,6 +1030,9 @@ class ChatMessageOut(BaseModel):
     mode: Optional[str] = None
     is_partial: bool = False
     feedback: Optional[int] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    usage: Optional[Dict[str, Any]] = None
     created_at: str
 
 
@@ -1486,5 +1654,42 @@ async def submit_message_feedback(
         "id": msg.id,
         "feedback": msg.feedback,
         "comment": msg.feedback_comment,
+    }
+
+
+@router.get("/threads/{thread_id}/usage")
+async def get_chat_thread_usage(
+    thread_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Aggregate token usage and average latency across assistant messages in a thread."""
+    thread = await db.get(ChatThreadModel, thread_id)
+    if not thread:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Chat thread '{thread_id}' not found.",
+        )
+
+    rows = (
+        await db.execute(
+            select(ChatMessageModel).where(
+                ChatMessageModel.thread_id == thread_id,
+                ChatMessageModel.role == "assistant",
+            )
+        )
+    ).scalars().all()
+
+    prompt_sum = sum(m.prompt_tokens or 0 for m in rows)
+    completion_sum = sum(m.completion_tokens or 0 for m in rows)
+    any_estimated = any(bool(m.usage_estimated) for m in rows)
+    latencies = [m.latency_ms for m in rows if m.latency_ms is not None]
+    avg_latency = int(sum(latencies) / len(latencies)) if latencies else None
+
+    return {
+        "messages": len(rows),
+        "prompt_tokens": prompt_sum,
+        "completion_tokens": completion_sum,
+        "estimated": any_estimated,
+        "avg_latency_ms": avg_latency,
     }
 

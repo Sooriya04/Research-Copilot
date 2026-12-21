@@ -18,7 +18,7 @@ from src.core.config import settings
 from src.core.logger import logger
 from src.core.models import PaperDocumentModel
 from src.engines.searqon_client import SearqonClient, WebSearchResult
-from src.providers.base import ChatMessage
+from src.providers.base import BaseLLMProvider, ChatMessage
 from src.providers.factory import get_llm_provider, get_llm_provider_async
 from src.rag.context_builder import ContextBuilder
 from src.rag.graph_retriever import PaperGraphRetriever
@@ -72,6 +72,9 @@ class PaperRAGResponse(BaseModel):
     graph_entities_found: int = 0
     graph_relationships_found: int = 0
     status: str = "success"
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    usage: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -433,6 +436,7 @@ class PaperRAGService:
             )
 
         if prepared.status == "no_relevant_information":
+            total_ms = int((time.perf_counter() - prepared.overall_start) * 1000)
             return PaperRAGResponse(
                 paper_id=paper_id,
                 paper_title=prepared.paper_title,
@@ -453,10 +457,20 @@ class PaperRAGService:
                 graph_latency_ms=prepared.graph_latency_ms,
                 web_search_latency_ms=prepared.web_search_latency_ms,
                 llm_latency_ms=0.0,
-                total_latency_ms=round((time.perf_counter() - prepared.overall_start) * 1000, 2),
+                total_latency_ms=round(float(total_ms), 2),
                 graph_entities_found=prepared.graph_entities_found,
                 graph_relationships_found=prepared.graph_relationships_found,
                 status="no_relevant_information",
+                provider=provider_name or None,
+                model=llm_model or None,
+                usage={
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "latency_ms": total_ms,
+                    "first_token_ms": None,
+                    "estimated": False,
+                },
             )
 
         # 8. LLM Synthesis
@@ -465,8 +479,12 @@ class PaperRAGService:
             provider = get_llm_provider(provider_name=provider_name or "", model=llm_model or "")
         else:
             provider = await get_llm_provider_async(provider_name=provider_name or "", model=llm_model or "")
+        reported_usage = None
         try:
-            raw_reply = await provider.complete(prepared.messages, model=llm_model)
+            if isinstance(provider, BaseLLMProvider):
+                raw_reply, reported_usage = await provider.complete_ex(prepared.messages, model=llm_model)
+            else:
+                raw_reply = await provider.complete(prepared.messages, model=llm_model)
             llm_latency = round((time.perf_counter() - t_llm_start) * 1000, 2)
         except Exception as e:
             logger.warning("[PaperRAGService] LLM provider failed (%s), falling back to extractive synthesis", e)
@@ -495,6 +513,28 @@ class PaperRAGService:
         ]
 
         total_latency = round((time.perf_counter() - prepared.overall_start) * 1000, 2)
+        if reported_usage is not None and (
+            reported_usage.prompt_tokens is not None or reported_usage.completion_tokens is not None
+        ):
+            pt = reported_usage.prompt_tokens
+            ct = reported_usage.completion_tokens
+            est = False
+        else:
+            pt = sum(len(m.content or "") for m in prepared.messages) // 4
+            ct = len(raw_reply or "") // 4
+            est = True
+        usage_dict = {
+            "prompt_tokens": pt,
+            "completion_tokens": ct,
+            "total_tokens": (pt + ct) if (pt is not None and ct is not None) else None,
+            "latency_ms": int(total_latency),
+            "first_token_ms": None,
+            "estimated": est,
+        }
+        cand_model = llm_model or getattr(provider, "model", None) or getattr(provider, "default_model", None)
+        resolved_model = cand_model if isinstance(cand_model, str) else None
+        cand_prov = provider_name or getattr(provider, "provider_name", None)
+        resolved_prov = cand_prov if isinstance(cand_prov, str) else None
         logger.info(
             "[PaperRAGService] Completed query for paper '%s': mode=%s, strategy=%s, source=%s, chunks=%d, paper_cits=%d, web_cits=%d (retrieval=%sms, graph=%sms, web=%sms, llm=%sms, total=%sms)",
             paper_id,
@@ -536,4 +576,7 @@ class PaperRAGService:
             graph_entities_found=prepared.graph_entities_found,
             graph_relationships_found=prepared.graph_relationships_found,
             status="success",
+            provider=resolved_prov,
+            model=resolved_model,
+            usage=usage_dict,
         )
