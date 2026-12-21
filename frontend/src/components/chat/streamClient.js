@@ -12,6 +12,9 @@
  */
 
 import {
+  buildParamFields,
+} from './genParams.js';
+import {
   normalizePapersList,
   getPaperTintIndex,
   groupCitationsByPaper,
@@ -134,6 +137,8 @@ export function normalizeSseEvent(rawEvent, rawData) {
         usage: parsed.usage && typeof parsed.usage === 'object' ? parsed.usage : null,
         model: typeof parsed.model === 'string' ? parsed.model : '',
         provider: typeof parsed.provider === 'string' ? parsed.provider : '',
+        context: parsed.context && typeof parsed.context === 'object' ? parsed.context : null,
+        params: parsed.params && typeof parsed.params === 'object' ? parsed.params : null,
       },
     };
   }
@@ -256,6 +261,13 @@ export async function parsePreStreamError(res) {
   const rawCode = typeof errObj.code === 'string' ? errObj.code : '';
   const rawMsg = typeof errObj.message === 'string' ? errObj.message : '';
 
+  if (res.status === 413 || rawCode === 'context_too_large') {
+    return new ChatApiError(
+      'context_too_large',
+      rawMsg || 'This conversation is too long for the selected model. Start a new chat or pick a model with a larger context.',
+      res.status || 413
+    );
+  }
   if (res.status === 409 && rawCode === 'busy') {
     return new ChatApiError('busy', 'Another response is still generating in this chat', 409);
   }
@@ -499,6 +511,8 @@ export function buildStreamRequestBody({
   primaryPaperId = null,
   paperIds = [],
   paperTitle = null,
+  temperature = null,
+  max_tokens = null,
 } = {}) {
   const body = {
     thread_id: threadId || undefined,
@@ -512,6 +526,7 @@ export function buildStreamRequestBody({
   if (Array.isArray(paperIds) && paperIds.length > 0) {
     body.paper_ids = paperIds;
   }
+  Object.assign(body, buildParamFields({ temperature, max_tokens }));
   return body;
 }
 

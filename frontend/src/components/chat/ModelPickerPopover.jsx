@@ -1,11 +1,22 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Search, Check, Settings } from 'lucide-react';
+import { Search, Check, Settings, ChevronDown, ChevronRight } from 'lucide-react';
 import { fetchProviderModelsMap } from './streamClient';
+import {
+  MIN_TEMPERATURE,
+  MAX_TEMPERATURE,
+  MIN_MAX_TOKENS,
+  MAX_MAX_TOKENS,
+  clampTemperature,
+  clampMaxTokens,
+  getUnsupportedParams,
+} from './genParams';
 
 export default function ModelPickerPopover({
   providers,
   selectedProviderId,
   selectedModel,
+  genParams = { temperature: null, max_tokens: null },
+  onChangeGenParams,
   onSelectModel,
   onOpenConfigModal,
   onClose,
@@ -13,8 +24,22 @@ export default function ModelPickerPopover({
   const [query, setQuery] = useState('');
   const [modelsMap, setModelsMap] = useState({});
   const [loadingModels, setLoadingModels] = useState(true);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [maxTokDraft, setMaxTokDraft] = useState(
+    genParams?.max_tokens != null ? String(genParams.max_tokens) : ''
+  );
+  const [maxTokHint, setMaxTokHint] = useState('');
   const ref = useRef(null);
   const searchRef = useRef(null);
+
+  useEffect(() => {
+    setMaxTokDraft(genParams?.max_tokens != null ? String(genParams.max_tokens) : '');
+    setMaxTokHint('');
+  }, [genParams?.max_tokens, selectedProviderId, selectedModel]);
+
+  const unsupported = getUnsupportedParams(selectedProviderId);
+  const tempUnsupported = unsupported.includes('temperature');
+  const maxTokUnsupported = unsupported.includes('max_tokens');
 
   useEffect(() => {
     let active = true;
@@ -161,6 +186,107 @@ export default function ModelPickerPopover({
                 </div>
               );
             })
+          )}
+        </div>
+
+        <div className="rc-chat-advanced-wrap">
+          <button
+            type="button"
+            className="rc-chat-advanced-toggle"
+            onClick={() => setAdvancedOpen((v) => !v)}
+            aria-expanded={advancedOpen}
+          >
+            {advancedOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>Advanced</span>
+            {(genParams?.temperature != null || genParams?.max_tokens != null) && (
+              <span className="rc-chat-advanced-dot" aria-hidden="true" />
+            )}
+          </button>
+
+          {advancedOpen && (
+            <div className="rc-chat-advanced-body">
+              <div className={`rc-chat-param-row ${tempUnsupported ? 'disabled' : ''}`}>
+                <div className="rc-chat-param-head">
+                  <label htmlFor="rc-chat-temp-slider">Temperature</label>
+                  <div className="rc-chat-param-meta">
+                    <span>
+                      {genParams?.temperature != null ? genParams.temperature.toFixed(1) : 'Default'}
+                    </span>
+                    {genParams?.temperature != null && !tempUnsupported && (
+                      <button
+                        type="button"
+                        className="rc-chat-param-reset"
+                        onClick={() => onChangeGenParams?.({ ...genParams, temperature: null })}
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  id="rc-chat-temp-slider"
+                  type="range"
+                  min={MIN_TEMPERATURE}
+                  max={MAX_TEMPERATURE}
+                  step="0.1"
+                  disabled={tempUnsupported}
+                  value={genParams?.temperature ?? 0.7}
+                  onChange={(e) => {
+                    const nextTemp = clampTemperature(e.target.value);
+                    onChangeGenParams?.({ ...genParams, temperature: nextTemp });
+                  }}
+                />
+                {tempUnsupported && (
+                  <div className="rc-chat-param-hint">Not supported by this provider</div>
+                )}
+              </div>
+
+              <div className={`rc-chat-param-row ${maxTokUnsupported ? 'disabled' : ''}`}>
+                <div className="rc-chat-param-head">
+                  <label htmlFor="rc-chat-max-tokens-input">Max output tokens</label>
+                  {genParams?.max_tokens != null && !maxTokUnsupported && (
+                    <button
+                      type="button"
+                      className="rc-chat-param-reset"
+                      onClick={() => {
+                        setMaxTokDraft('');
+                        setMaxTokHint('');
+                        onChangeGenParams?.({ ...genParams, max_tokens: null });
+                      }}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="rc-chat-max-tokens-input"
+                  type="number"
+                  min={MIN_MAX_TOKENS}
+                  max={MAX_MAX_TOKENS}
+                  placeholder="Default"
+                  disabled={maxTokUnsupported}
+                  className="rc-chat-param-number"
+                  value={maxTokDraft}
+                  onChange={(e) => {
+                    setMaxTokDraft(e.target.value);
+                    setMaxTokHint('');
+                  }}
+                  onBlur={() => {
+                    const { value, clamped } = clampMaxTokens(maxTokDraft);
+                    setMaxTokDraft(value != null ? String(value) : '');
+                    if (clamped) {
+                      setMaxTokHint(`Clamped to ${MIN_MAX_TOKENS}–${MAX_MAX_TOKENS}`);
+                    }
+                    onChangeGenParams?.({ ...genParams, max_tokens: value });
+                  }}
+                />
+                {maxTokUnsupported ? (
+                  <div className="rc-chat-param-hint">Not supported by this provider</div>
+                ) : (
+                  maxTokHint && <div className="rc-chat-param-hint">{maxTokHint}</div>
+                )}
+              </div>
+            </div>
           )}
         </div>
 

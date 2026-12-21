@@ -43,6 +43,12 @@ function formatErrorCopy(errObj) {
   if (code === 'timeout') {
     return 'Request timed out';
   }
+  if (code === 'context_too_large') {
+    return (
+      errObj.message ||
+      'This conversation is too long for the selected model. Start a new chat or pick a model with a larger context.'
+    );
+  }
   return errObj.message || 'Provider request failed';
 }
 
@@ -61,6 +67,7 @@ function ChatMessage({
   onOpenCitation,
   onOpenCitationInReader,
   onOpenConfigModal,
+  onNewChat,
 }) {
   const isUser = msg.role === 'user';
   const [editing, setEditing] = useState(false);
@@ -254,6 +261,10 @@ function ChatMessage({
         </div>
       )}
 
+      {msg.trimmingMessage && (
+        <div className="rc-chat-trimming-note">{msg.trimmingMessage}</div>
+      )}
+
       {papers.length >= 2 && (
         <div className="rc-chat-papers-legend" role="list" aria-label="Cited papers">
           {papers.map((p) => {
@@ -326,6 +337,14 @@ function ChatMessage({
             >
               <Settings size={12} />
               <span>Configure providers</span>
+            </button>
+          ) : msg.errorInfo.code === 'context_too_large' && onNewChat ? (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onNewChat}
+            >
+              <span>New chat</span>
             </button>
           ) : (
             msg.errorInfo.code !== 'busy' &&

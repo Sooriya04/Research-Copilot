@@ -29,7 +29,7 @@ test('normalizeSseEvent handles current backend (delta, done), extended events, 
   });
   assert.deepEqual(normalizeSseEvent('done', JSON.stringify({ status: 'completed' })), {
     type: 'done',
-    payload: { status: 'completed', message_id: null, usage: null, model: '', provider: '' },
+    payload: { status: 'completed', message_id: null, usage: null, model: '', provider: '', context: null, params: null },
   });
   assert.deepEqual(
     normalizeSseEvent('status', JSON.stringify({ stage: 'retrieving', message: 'Searching paper...' })),
@@ -445,4 +445,110 @@ test('runMockStream handles mock multi case with 3 papers, 1 skipped, and P1..P3
   assert.match(fullText, /\[P1 p\.3\]/);
   assert.match(fullText, /\[P2 p\.5 · Experiments\]/);
   assert.match(fullText, /\[Web: arxiv\.org\]/);
+});
+
+import {
+  buildParamFields,
+  clampTemperature,
+  clampMaxTokens,
+  loadGenParams,
+  saveGenParams,
+  resetGenParams,
+  getUnsupportedParams,
+  learnUnsupportedParams,
+} from '../src/components/chat/genParams.js';
+import { updateRemoteChatThread } from '../src/utils/researchState.js';
+
+function makeMemStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+  };
+}
+
+test('genParams load/save/reset, buildParamFields, clamping, and learned unsupported params', () => {
+  const storage = makeMemStorage();
+  assert.deepEqual(loadGenParams('groq', 'llama-3.3-70b', storage), {
+    temperature: null,
+    max_tokens: null,
+  });
+
+  saveGenParams('groq', 'llama-3.3-70b', { temperature: 0.4, max_tokens: 1024 }, storage);
+  assert.deepEqual(loadGenParams('groq', 'llama-3.3-70b', storage), {
+    temperature: 0.4,
+    max_tokens: 1024,
+  });
+
+  assert.deepEqual(buildParamFields({ temperature: null, max_tokens: 512 }), { max_tokens: 512 });
+  assert.deepEqual(buildParamFields({ temperature: null, max_tokens: null }), {});
+
+  assert.equal(clampTemperature(2.7), 2.0);
+  assert.equal(clampTemperature(-1), 0.0);
+  assert.deepEqual(clampMaxTokens(4), { value: 16, clamped: true });
+  assert.deepEqual(clampMaxTokens(99999), { value: 32768, clamped: true });
+  assert.deepEqual(clampMaxTokens(''), { value: null, clamped: false });
+
+  resetGenParams('groq', 'llama-3.3-70b', storage);
+  assert.deepEqual(loadGenParams('groq', 'llama-3.3-70b', storage), {
+    temperature: null,
+    max_tokens: null,
+  });
+
+  assert.deepEqual(getUnsupportedParams('agy', storage), ['temperature', 'max_tokens']);
+  assert.deepEqual(getUnsupportedParams('antigravity', storage), ['temperature', 'max_tokens']);
+  learnUnsupportedParams('custom-prov', ['temperature'], storage);
+  assert.deepEqual(getUnsupportedParams('custom-prov', storage), ['temperature']);
+});
+
+test('streamClient handles gen params, done.context/params, 413 context_too_large, and thread system_prompt PATCH', async () => {
+  const bodyDefault = buildStreamRequestBody({ threadId: 't1', messages: [{ role: 'user', content: 'hi' }] });
+  assert.equal('temperature' in bodyDefault, false);
+  assert.equal('max_tokens' in bodyDefault, false);
+
+  const bodySet = buildStreamRequestBody({
+    threadId: 't1',
+    messages: [{ role: 'user', content: 'hi' }],
+    temperature: 0.3,
+    max_tokens: 500,
+  });
+  assert.equal(bodySet.temperature, 0.3);
+  assert.equal(bodySet.max_tokens, 500);
+
+  const doneEv = normalizeSseEvent('done', JSON.stringify({
+    status: 'completed',
+    context: { history_dropped: 4, sources_dropped: 1, window: 4096 },
+    params: { temperature: 0.3, max_tokens: 500, params_ignored: ['temperature'] },
+  }));
+  assert.equal(doneEv.payload.context.history_dropped, 4);
+  assert.deepEqual(doneEv.payload.params.params_ignored, ['temperature']);
+
+  const err413 = await parsePreStreamError({
+    status: 413,
+    json: async () => ({ error: { code: 'context_too_large', message: 'Too long' } }),
+  });
+  assert.equal(err413.code, 'context_too_large');
+
+  let patched = null;
+  await updateRemoteChatThread(
+    't-1',
+    { system_prompt: 'Be concise.' },
+    {
+      fetchFn: async (url, init) => {
+        patched = { url, body: JSON.parse(init.body) };
+        return { ok: true, json: async () => ({ id: 't-1', system_prompt: 'Be concise.' }) };
+      },
+    }
+  );
+  assert.equal(patched.url, '/api/v1/chat/threads/t-1');
+  assert.deepEqual(patched.body, { system_prompt: 'Be concise.' });
+
+  const pickerSrc = fs.readFileSync(path.join(chatDir, 'ModelPickerPopover.jsx'), 'utf8');
+  const msgSrc = fs.readFileSync(path.join(chatDir, 'ChatMessage.jsx'), 'utf8');
+  const headerSrc = fs.readFileSync(path.join(chatDir, 'ChatHeader.jsx'), 'utf8');
+  assert.match(pickerSrc, /Not supported by this provider/);
+  assert.match(msgSrc, /context_too_large/);
+  assert.match(msgSrc, /trimmingMessage/);
+  assert.match(headerSrc, /Custom instructions/);
 });

@@ -19,8 +19,15 @@ import {
   apiFeedbackToUi,
 } from '../components/chat/streamClient';
 import {
+  buildParamFields,
+  loadGenParams,
+  saveGenParams,
+  learnUnsupportedParams,
+} from '../components/chat/genParams';
+import {
   fetchChatThreads,
   createRemoteChatThread,
+  updateRemoteChatThread,
   renameRemoteChatThread,
   deleteRemoteChatThread,
   fetchThreadMessages,
@@ -134,6 +141,26 @@ export default function ChatView() {
   const [selectedModel, setSelectedModel] = useState(
     () => getStorage()?.getItem(MODEL_STORAGE_KEY) || ''
   );
+  const [genParams, setGenParams] = useState(() =>
+    loadGenParams(
+      getStorage()?.getItem(PROVIDER_STORAGE_KEY) || '',
+      getStorage()?.getItem(MODEL_STORAGE_KEY) || ''
+    )
+  );
+
+  useEffect(() => {
+    setGenParams(loadGenParams(selectedProviderId, selectedModel));
+  }, [selectedProviderId, selectedModel]);
+
+  const handleChangeGenParams = (nextParams) => {
+    const saved = saveGenParams(selectedProviderId, selectedModel, nextParams);
+    setGenParams(saved);
+  };
+
+  const handleSaveCustomInstructions = async (threadId, systemPromptText) => {
+    const updated = await updateRemoteChatThread(threadId, { system_prompt: systemPromptText });
+    setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, ...updated } : t)));
+  };
   const [configModalOpen, setConfigModalOpen] = useState(false);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
 
@@ -496,9 +523,13 @@ export default function ChatView() {
   const applyStreamEvent = (targetThreadId, assistantId, ev) => {
     if (ev.type === 'status') {
       updateThreadMessages(targetThreadId, (prev) =>
-        prev.map((m) =>
-          m.id === assistantId ? { ...m, statusMessage: ev.payload.message || ev.payload.stage } : m
-        )
+        prev.map((m) => {
+          if (m.id !== assistantId) return m;
+          if (ev.payload.stage === 'trimming') {
+            return { ...m, trimmingMessage: ev.payload.message || '' };
+          }
+          return { ...m, statusMessage: ev.payload.message || ev.payload.stage };
+        })
       );
     } else if (ev.type === 'sources') {
       const normCits = normalizeChatCitations(ev.payload.citations || [], activeReaderPaper);
@@ -542,18 +573,36 @@ export default function ChatView() {
         )
       );
     } else if (ev.type === 'done') {
+      if (ev.payload.params?.params_ignored?.length > 0) {
+        learnUnsupportedParams(
+          ev.payload.provider || selectedProviderId,
+          ev.payload.params.params_ignored
+        );
+      }
       updateThreadMessages(targetThreadId, (prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? {
-                ...m,
-                id: ev.payload.message_id || m.id,
-                usage: ev.payload.usage || m.usage || null,
-                model: ev.payload.model || m.model || '',
-                statusMessage: '',
-              }
-            : m
-        )
+        prev.map((m) => {
+          if (m.id !== assistantId) return m;
+          let trimMsg = m.trimmingMessage || '';
+          const ctx = ev.payload.context;
+          if (!trimMsg && ctx && (ctx.history_dropped > 0 || ctx.sources_dropped > 0)) {
+            const parts = [];
+            if (ctx.history_dropped > 0) {
+              parts.push(`${ctx.history_dropped} older ${ctx.history_dropped === 1 ? 'message' : 'messages'}`);
+            }
+            if (ctx.sources_dropped > 0) {
+              parts.push(`${ctx.sources_dropped} ${ctx.sources_dropped === 1 ? 'source' : 'sources'}`);
+            }
+            trimMsg = `Trimmed ${parts.join(' and ')} to fit the model's context`;
+          }
+          return {
+            ...m,
+            id: ev.payload.message_id || m.id,
+            usage: ev.payload.usage || m.usage || null,
+            model: ev.payload.model || m.model || '',
+            trimmingMessage: trimMsg,
+            statusMessage: '',
+          };
+        })
       );
     }
   };
@@ -611,6 +660,7 @@ export default function ChatView() {
       // Route ALL sends (single-paper, multi-paper, library, general) through /api/v1/chat/stream
       appendPlaceholder();
       setStreaming(true);
+      const paramFields = buildParamFields(genParams);
       const streamBody = buildStreamRequestBody({
         threadId: targetThreadId,
         messages: sanitizedHistory,
@@ -620,6 +670,7 @@ export default function ChatView() {
         primaryPaperId: primaryPaperId || null,
         paperIds,
         paperTitle: activeReaderPaper?.title || null,
+        ...paramFields,
       });
 
       const fallbackPayload = {
@@ -636,6 +687,7 @@ export default function ChatView() {
         provider: selectedProviderId || undefined,
         model: selectedModel || undefined,
         mode: researchMode,
+        ...paramFields,
       };
 
       const result = await sendChatWithStreamFallback({
@@ -783,6 +835,7 @@ export default function ChatView() {
           paper_id: primaryPaperId || null,
           paper_ids: paperIds,
           query: lastUser.content,
+          ...buildParamFields(genParams),
         },
         { signal: controller.signal }
       )) {
@@ -906,6 +959,7 @@ export default function ChatView() {
           mode: researchMode,
           paper_id: primaryPaperId || null,
           paper_ids: paperIds,
+          ...buildParamFields(genParams),
         },
         { signal: controller.signal }
       )) {
@@ -1101,6 +1155,7 @@ export default function ChatView() {
           activeWorkspace={activeWorkspace}
           workspaces={workspaces}
           selectedPapers={selectedPapers}
+          activeThread={activeThread}
           onSelectWorkspace={switchWorkspace}
           onDeactivateWorkspace={deactivateWorkspace}
           onSelectScopeMode={handleSelectScopeMode}
@@ -1109,6 +1164,7 @@ export default function ChatView() {
           onOpenReader={() =>
             navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)
           }
+          onSaveCustomInstructions={handleSaveCustomInstructions}
         />
 
         {(uploadError || chatError) && (
@@ -1153,6 +1209,7 @@ export default function ChatView() {
           onOpenCitation={(cit) => setActiveCitation(cit)}
           onOpenCitationInReader={handleOpenCitationInReader}
           onOpenConfigModal={() => setConfigModalOpen(true)}
+          onNewChat={handleNewChat}
         />
 
         <ChatComposer
@@ -1166,6 +1223,8 @@ export default function ChatView() {
           providers={providers}
           selectedProviderId={selectedProviderId}
           selectedModel={selectedModel}
+          genParams={genParams}
+          onChangeGenParams={handleChangeGenParams}
           onInputChange={setInput}
           onSend={() => handleSendMessage()}
           onStop={handleStop}

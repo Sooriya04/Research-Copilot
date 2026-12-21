@@ -399,20 +399,29 @@ export async function createRemoteChatThread(
   return res.json();
 }
 
-export async function renameRemoteChatThread(threadId, newTitle, { fetchFn = fetch } = {}) {
-  const clean = String(newTitle || '').trim();
-  if (!clean) {
-    throw new Error('Thread title cannot be empty.');
+export async function updateRemoteChatThread(threadId, patch = {}, { fetchFn = fetch } = {}) {
+  const body = {};
+  if (patch.title !== undefined) {
+    const cleanTitle = String(patch.title || '').trim();
+    if (!cleanTitle) throw new Error('Thread title cannot be empty.');
+    body.title = cleanTitle;
+  }
+  if (patch.system_prompt !== undefined) {
+    body.system_prompt = patch.system_prompt === null ? '' : String(patch.system_prompt);
   }
   const res = await fetchFn(`/api/v1/chat/threads/${encodeURIComponent(threadId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ title: clean }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) {
-    throw new Error(await readApiError(res, `Failed to rename chat thread (${res.status})`));
+    throw new Error(await readApiError(res, `Failed to update chat thread (${res.status})`));
   }
   return res.json();
+}
+
+export async function renameRemoteChatThread(threadId, newTitle, { fetchFn = fetch } = {}) {
+  return updateRemoteChatThread(threadId, { title: newTitle }, { fetchFn });
 }
 
 export async function deleteRemoteChatThread(threadId, { fetchFn = fetch } = {}) {

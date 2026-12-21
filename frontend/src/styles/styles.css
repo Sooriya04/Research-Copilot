@@ -7589,6 +7589,140 @@ body.dark-theme .cfg-btn.primary:disabled {
   border: 1px solid var(--border-subtle);
 }
 
+/* Task 8b: Advanced params, trimming notice, custom instructions */
+.rc-chat-trimming-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.rc-chat-advanced-wrap {
+  border-top: 1px solid var(--border-subtle);
+  padding: 4px 8px;
+}
+
+.rc-chat-advanced-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rc-chat-advanced-dot,
+.rc-chat-icon-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+  display: inline-block;
+}
+
+.rc-chat-icon-btn {
+  position: relative;
+}
+
+.rc-chat-icon-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
+
+.rc-chat-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 4px 8px;
+}
+
+.rc-chat-param-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.rc-chat-param-row.disabled {
+  opacity: 0.6;
+}
+
+.rc-chat-param-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.rc-chat-param-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.rc-chat-param-reset {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font-size: 11px;
+  color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.rc-chat-param-number {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.rc-chat-param-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.rc-chat-instructions-popover {
+  right: 0;
+  width: min(340px, 90vw);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rc-chat-instructions-textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.rc-chat-instructions-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rc-chat-instructions-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Claude-style 2-row Composer */
 .rc-chat-composer-wrap {
   padding: 6px 16px 12px;

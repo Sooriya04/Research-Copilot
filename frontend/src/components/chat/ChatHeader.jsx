@@ -1,6 +1,8 @@
-import React from 'react';
-import { PanelLeft, BookOpen } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { PanelLeft, BookOpen, SlidersHorizontal } from 'lucide-react';
 import ContextChip from './ContextChip';
+
+const MAX_CUSTOM_INSTRUCTIONS_CHARS = 4000;
 
 export default function ChatHeader({
   showThreadSidebar,
@@ -11,14 +13,65 @@ export default function ChatHeader({
   activeWorkspace,
   workspaces,
   selectedPapers,
+  activeThread = null,
   onSelectWorkspace,
   onDeactivateWorkspace,
   onSelectScopeMode,
   onTogglePaperId,
   onClearScope,
   onOpenReader,
+  onSaveCustomInstructions,
 }) {
   const canOpenReader = Boolean(activeReaderPaper || (paperIds && paperIds.length > 0));
+  const [instOpen, setInstOpen] = useState(false);
+  const [draft, setDraft] = useState(activeThread?.system_prompt || '');
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const instRef = useRef(null);
+
+  useEffect(() => {
+    setDraft(activeThread?.system_prompt || '');
+    setErrorMsg('');
+  }, [activeThread?.id, activeThread?.system_prompt]);
+
+  useEffect(() => {
+    if (!instOpen) return undefined;
+    const handleOutside = (e) => {
+      if (instRef.current && !instRef.current.contains(e.target)) {
+        setInstOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setInstOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [instOpen]);
+
+  const hasInstructions = Boolean(activeThread?.system_prompt);
+
+  const handleSave = async (nextVal) => {
+    if (!activeThread || !onSaveCustomInstructions) return;
+    const clean = String(nextVal ?? '').trim();
+    if (clean.length > MAX_CUSTOM_INSTRUCTIONS_CHARS) {
+      setErrorMsg(`Max ${MAX_CUSTOM_INSTRUCTIONS_CHARS} characters.`);
+      return;
+    }
+    setSaving(true);
+    setErrorMsg('');
+    try {
+      await onSaveCustomInstructions(activeThread.id, clean);
+      setInstOpen(false);
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to save instructions.');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <header className="rc-chat-header">
@@ -51,6 +104,80 @@ export default function ChatHeader({
       </div>
 
       <div className="rc-chat-header-right">
+        {onSaveCustomInstructions && (
+          <div className="rc-chat-popover-anchor" ref={instRef}>
+            <button
+              type="button"
+              className={`rc-chat-icon-btn ${instOpen ? 'active' : ''}`}
+              disabled={!activeThread}
+              onClick={() => setInstOpen((v) => !v)}
+              title={
+                activeThread
+                  ? 'Thread custom instructions'
+                  : 'Start a conversation to set custom instructions'
+              }
+              aria-label="Custom instructions"
+              aria-expanded={instOpen}
+            >
+              <SlidersHorizontal size={16} />
+              {hasInstructions && <span className="rc-chat-icon-dot" aria-hidden="true" />}
+            </button>
+
+            {instOpen && activeThread && (
+              <div
+                className="rc-chat-popover rc-chat-instructions-popover"
+                role="dialog"
+                aria-label="Thread custom instructions"
+              >
+                <div className="rc-chat-popover-label">Custom instructions</div>
+                <p className="rc-chat-popover-meta">
+                  Style and focus only — cannot override paper grounding or citation rules.
+                </p>
+                <textarea
+                  className="rc-chat-instructions-textarea"
+                  rows={4}
+                  maxLength={MAX_CUSTOM_INSTRUCTIONS_CHARS + 50}
+                  value={draft}
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setErrorMsg('');
+                  }}
+                  placeholder="e.g. Focus on experimental methodology and equations."
+                />
+                <div className="rc-chat-instructions-footer">
+                  <span className="rc-chat-popover-meta">
+                    {draft.trim().length}/{MAX_CUSTOM_INSTRUCTIONS_CHARS}
+                  </span>
+                  <div className="rc-chat-instructions-actions">
+                    {hasInstructions && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={saving}
+                        onClick={() => {
+                          setDraft('');
+                          handleSave('');
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={saving || draft.trim().length > MAX_CUSTOM_INSTRUCTIONS_CHARS}
+                      onClick={() => handleSave(draft)}
+                    >
+                      {saving ? 'Saving…' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+                {errorMsg && <div className="rc-chat-param-hint">{errorMsg}</div>}
+              </div>
+            )}
+          </div>
+        )}
+
         {canOpenReader && (
           <button
             type="button"

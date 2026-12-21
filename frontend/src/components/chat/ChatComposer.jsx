@@ -55,6 +55,8 @@ export default function ChatComposer({
   providers = [],
   selectedProviderId = '',
   selectedModel = '',
+  genParams = { temperature: null, max_tokens: null },
+  onChangeGenParams,
   onInputChange,
   onSend,
   onStop,
@@ -294,6 +296,8 @@ export default function ChatComposer({
                     providers={providers}
                     selectedProviderId={selectedProviderId}
                     selectedModel={selectedModel}
+                    genParams={genParams}
+                    onChangeGenParams={onChangeGenParams}
                     onSelectModel={onSelectModel}
                     onOpenConfigModal={onOpenConfigModal}
                     onClose={() => setModelOpen(false)}
