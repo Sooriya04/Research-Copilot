@@ -7,6 +7,7 @@ File use: End-to-end single-paper RAG orchestrator supporting Hybrid RAG, GraphR
 - PaperRAGService.answer_question: Executes prepare() followed by non-streaming provider.complete() and citation extraction.
 """
 
+import asyncio
 from dataclasses import dataclass, field
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -35,6 +36,9 @@ class CitationItem(BaseModel):
     section: str
     score: float = 0.0
     excerpt: Optional[str] = None
+    paper_id: Optional[str] = None
+    paper_title: Optional[str] = None
+    paper_index: int = 1
 
 
 class WebCitationItem(BaseModel):
@@ -85,6 +89,9 @@ class PreparedContext:
     messages: List[ChatMessage]
     citations: List[CitationItem] = field(default_factory=list)
     web_sources: List[WebCitationItem] = field(default_factory=list)
+    paper_ids: List[str] = field(default_factory=list)
+    papers: List[Dict[str, Any]] = field(default_factory=list)
+    skipped_papers: List[Dict[str, str]] = field(default_factory=list)
     mode_used: str = "paper"
     router_reason: str = ""
     status: str = "success"
@@ -147,49 +154,46 @@ class PaperRAGService:
         self.query_router = query_router or QueryRouter()
         self.searqon_client = searqon_client or SearqonClient(active_cache=self.active_cache)
 
+    async def _fetch_paper_title(self, paper_id: str, db: AsyncSession) -> Optional[str]:
+        if self.active_cache:
+            try:
+                cached_paper = await self.active_cache.get_paper(paper_id)
+                if cached_paper and cached_paper.get("title"):
+                    return cached_paper.get("title")
+            except Exception:
+                pass
+        try:
+            doc_stmt = select(PaperDocumentModel).where(PaperDocumentModel.id == paper_id)
+            res = await db.execute(doc_stmt)
+            if hasattr(res, "scalar_one_or_none"):
+                paper_doc = res.scalar_one_or_none()
+                if hasattr(paper_doc, "__await__"):
+                    paper_doc = await paper_doc
+                if paper_doc and hasattr(paper_doc, "title") and isinstance(paper_doc.title, str):
+                    return paper_doc.title
+        except Exception:
+            pass
+        return None
+
     async def prepare(
         self,
         question: str,
-        paper_id: str,
-        db: AsyncSession,
+        paper_id: Optional[str] = None,
+        db: AsyncSession = None,
         top_k: Optional[int] = None,
         mode: str = "auto",
         on_status: Optional[Callable[[str, str], Awaitable[None]]] = None,
         history: Optional[List[ChatMessage]] = None,
         provider_name: Optional[str] = None,
+        paper_ids: Optional[List[str]] = None,
     ) -> PreparedContext:
-        """Prepare grounded RAG context, citations, and routing metadata without invoking the LLM."""
+        """Prepare grounded RAG context, citations, and routing metadata for 1..5 papers without invoking the LLM."""
         overall_start = time.perf_counter()
-
-        # 1. Fetch paper metadata (from active Redis cache or SQLite)
-        paper_title = None
-        if self.active_cache:
-            try:
-                cached_paper = await self.active_cache.get_paper(paper_id)
-                if cached_paper:
-                    paper_title = cached_paper.get("title")
-            except Exception:
-                pass
-
-        if not paper_title:
-            try:
-                doc_stmt = select(PaperDocumentModel).where(PaperDocumentModel.id == paper_id)
-                res = await db.execute(doc_stmt)
-                if hasattr(res, "scalar_one_or_none"):
-                    paper_doc = res.scalar_one_or_none()
-                    if hasattr(paper_doc, "__await__"):
-                        paper_doc = await paper_doc
-                    if paper_doc and hasattr(paper_doc, "title") and isinstance(paper_doc.title, str):
-                        paper_title = paper_doc.title
-            except Exception:
-                pass
-
-        # 2. Ensure paper is indexed in RAG tables
-        is_indexed = await self.ingestion.ensure_paper_indexed(paper_id, db)
-        if not is_indexed and not paper_title:
+        target_ids = list(paper_ids) if paper_ids else ([paper_id] if paper_id else [])
+        if not target_ids:
             return PreparedContext(
-                paper_id=paper_id,
-                paper_title=paper_title,
+                paper_id="",
+                paper_title=None,
                 question=question,
                 messages=[],
                 mode_used="paper",
@@ -198,76 +202,369 @@ class PaperRAGService:
                 overall_start=overall_start,
             )
 
-        # Warm up active cache if not cached yet
-        if self.active_cache:
-            try:
-                if not await self.active_cache.is_cached(paper_id):
-                    await self.active_cache.load_paper(paper_id, db)
-            except Exception:
-                pass
+        is_multi_request = len(target_ids) > 1
+        if not is_multi_request:
+            single_pid = target_ids[0]
+            paper_title = await self._fetch_paper_title(single_pid, db)
+            is_indexed = await self.ingestion.ensure_paper_indexed(single_pid, db)
+            if not is_indexed and not paper_title:
+                return PreparedContext(
+                    paper_id=single_pid,
+                    paper_title=paper_title,
+                    question=question,
+                    messages=[],
+                    mode_used="paper",
+                    router_reason="paper not found",
+                    status="paper_not_found",
+                    skipped_papers=[{"paper_id": single_pid, "reason": "could not be read"}],
+                    overall_start=overall_start,
+                )
 
-        # 3. Query Routing (Hybrid vs GraphRAG vs Both)
+            if self.active_cache:
+                try:
+                    if not await self.active_cache.is_cached(single_pid):
+                        await self.active_cache.load_paper(single_pid, db)
+                except Exception:
+                    pass
+
+            retrieval_query = build_retrieval_query(question, history or [])
+            await _safe_emit_status(on_status, "routing", "Routing query...")
+            strategy = self.query_router.route_query(retrieval_query)
+            graph_evidence: Optional[Dict[str, Any]] = None
+            graph_latency = 0.0
+            graph_chunks: List[Dict[str, Any]] = []
+
+            if strategy in ("graph", "both"):
+                await _safe_emit_status(on_status, "reading_graph", "Reading paper knowledge graph...")
+                t_graph = time.perf_counter()
+                try:
+                    graph_evidence = await self.graph_retriever.graph_search(paper_id=single_pid, query=retrieval_query, db=db)
+                    graph_chunks = graph_evidence.get("evidence", [])
+                except Exception as e:
+                    logger.warning("[PaperRAGService] Graph search note: %s", e)
+                graph_latency = round((time.perf_counter() - t_graph) * 1000, 2)
+
+            retrieved_chunks = []
+            retrieval_latency = 0.0
+            retrieval_source = "sqlite"
+            cache_hit = False
+            sqlite_lat = 0.0
+            redis_lat = 0.0
+
+            if strategy in ("hybrid", "both") or not graph_chunks:
+                await _safe_emit_status(on_status, "retrieving_paper", "Searching paper chunks...")
+                t_retrieval_start = time.perf_counter()
+                retrieved_chunks = await self.retriever.retrieve(
+                    paper_id=single_pid,
+                    query=retrieval_query,
+                    db=db,
+                    top_k=top_k,
+                )
+                retrieval_latency = round((time.perf_counter() - t_retrieval_start) * 1000, 2)
+                if retrieved_chunks:
+                    retrieval_source = retrieved_chunks[0].get("retrieval_source", "sqlite")
+                    fetch_lat = retrieved_chunks[0].get("fetch_latency_ms", 0.0)
+                    if retrieval_source == "redis":
+                        cache_hit = True
+                        redis_lat = fetch_lat
+                    else:
+                        sqlite_lat = fetch_lat
+
+            merged_chunks: List[Dict[str, Any]] = []
+            seen_chunk_ids = set()
+            for gc in graph_chunks:
+                c_id = gc.get("chunk_id")
+                if c_id not in seen_chunk_ids:
+                    seen_chunk_ids.add(c_id)
+                    item = dict(gc)
+                    item.setdefault("paper_id", single_pid)
+                    item["paper_title"] = paper_title
+                    item["paper_index"] = 1
+                    merged_chunks.append(item)
+            for rc in retrieved_chunks:
+                c_id = rc.get("chunk_id")
+                if c_id not in seen_chunk_ids:
+                    seen_chunk_ids.add(c_id)
+                    item = dict(rc)
+                    item.setdefault("paper_id", single_pid)
+                    item["paper_title"] = paper_title
+                    item["paper_index"] = 1
+                    merged_chunks.append(item)
+
+            if hasattr(self.query_router, "decide_external_search"):
+                should_search_web, router_reason = self.query_router.decide_external_search(
+                    query=retrieval_query,
+                    mode=mode,
+                    paper_chunks_found=len(merged_chunks),
+                )
+            else:
+                should_search_web = self.query_router.should_search_external(
+                    query=retrieval_query,
+                    mode=mode,
+                    paper_chunks_found=len(merged_chunks),
+                )
+                router_reason = f"mode: {mode or 'auto'}"
+
+            mode_used = "research" if should_search_web else "paper"
+            web_results: List[WebSearchResult] = []
+            web_search_latency = 0.0
+            generated_query = None
+
+            if should_search_web:
+                await _safe_emit_status(on_status, "searching_web", "Searching recent external literature...")
+                paper_context = {"title": paper_title}
+                if self.active_cache:
+                    try:
+                        c_data = await self.active_cache.get_paper(single_pid)
+                        if c_data:
+                            paper_context = c_data
+                    except Exception:
+                        pass
+
+                generated_query = self.query_router.generate_search_query(retrieval_query, paper_context=paper_context)
+                t_web = time.perf_counter()
+                try:
+                    web_results = await self.searqon_client.search(
+                        query=generated_query,
+                        paper_id=single_pid,
+                        limit=getattr(settings, "web_search_top_k", 5),
+                    )
+                except Exception as e:
+                    logger.warning("[PaperRAGService] Searqon search failed or timed out: %s", e)
+                web_search_latency = round((time.perf_counter() - t_web) * 1000, 2)
+
+            graph_entities_found = len(graph_evidence.get("entities", [])) if graph_evidence else 0
+            graph_relationships_found = len(graph_evidence.get("relationships", [])) if graph_evidence else 0
+            papers_summary = [
+                {
+                    "paper_id": single_pid,
+                    "paper_title": paper_title,
+                    "paper_index": 1,
+                    "chunks_used": len(merged_chunks),
+                }
+            ]
+
+            if not merged_chunks and not (graph_evidence and graph_evidence.get("relationships")) and not web_results:
+                logger.info("[PaperRAGService] No relevant chunks, graph relationships, or web results found for '%s'", single_pid)
+                return PreparedContext(
+                    paper_id=single_pid,
+                    paper_title=paper_title,
+                    question=question,
+                    messages=[],
+                    citations=[],
+                    web_sources=[],
+                    paper_ids=[single_pid],
+                    papers=papers_summary,
+                    skipped_papers=[],
+                    mode_used=mode_used,
+                    router_reason=router_reason,
+                    status="no_relevant_information",
+                    external_search_used=False,
+                    cache_hit=cache_hit,
+                    retrieval_source=retrieval_source,
+                    retrieval_strategy=strategy,
+                    sqlite_latency_ms=sqlite_lat,
+                    redis_latency_ms=redis_lat,
+                    retrieval_latency_ms=retrieval_latency,
+                    graph_latency_ms=graph_latency,
+                    web_search_latency_ms=web_search_latency,
+                    overall_start=overall_start,
+                    graph_entities_found=graph_entities_found,
+                    graph_relationships_found=graph_relationships_found,
+                )
+
+            t_ctx_start = time.perf_counter()
+            messages = self.context_builder.build_context(
+                question=question,
+                retrieved_chunks=merged_chunks,
+                paper_title=paper_title,
+                graph_evidence=graph_evidence,
+                web_sources=web_results,
+                history=history,
+            )
+            context_latency = round((time.perf_counter() - t_ctx_start) * 1000, 2)
+
+            raw_citations = self.context_builder.extract_structured_citations(
+                "",
+                merged_chunks,
+                paper_index_map={single_pid: 1},
+                paper_title_map={single_pid: paper_title} if paper_title else None,
+            )
+            citations = [CitationItem(**c) for c in raw_citations]
+            raw_web_cits = self.context_builder.extract_structured_web_citations("", web_results)
+            web_sources = [
+                WebCitationItem(
+                    title=w.get("title", ""),
+                    url=w.get("url", ""),
+                    domain=w.get("domain", ""),
+                    source=w.get("source", "searqon"),
+                    snippet=w.get("snippet"),
+                    published_at=w.get("published_at"),
+                    query=generated_query,
+                )
+                for w in raw_web_cits
+            ]
+
+            return PreparedContext(
+                paper_id=single_pid,
+                paper_title=paper_title,
+                question=question,
+                messages=messages,
+                citations=citations,
+                web_sources=web_sources,
+                paper_ids=[single_pid],
+                papers=papers_summary,
+                skipped_papers=[],
+                mode_used=mode_used,
+                router_reason=router_reason,
+                status="success",
+                external_search_used=bool(web_results),
+                merged_chunks=merged_chunks,
+                web_results=web_results,
+                generated_query=generated_query,
+                cache_hit=cache_hit,
+                retrieval_source=retrieval_source,
+                retrieval_strategy=strategy,
+                sqlite_latency_ms=sqlite_lat,
+                redis_latency_ms=redis_lat,
+                retrieval_latency_ms=retrieval_latency,
+                graph_latency_ms=graph_latency,
+                web_search_latency_ms=web_search_latency,
+                context_latency_ms=context_latency,
+                overall_start=overall_start,
+                graph_entities_found=graph_entities_found,
+                graph_relationships_found=graph_relationships_found,
+            )
+
+        # --- Multi-paper path (N > 1) ---
+        sem = asyncio.Semaphore(3)
+
+        async def _index_one(pid: str):
+            async with sem:
+                try:
+                    title = await self._fetch_paper_title(pid, db)
+                    ok = await self.ingestion.ensure_paper_indexed(pid, db)
+                    if not ok and not title:
+                        return pid, None, "could not be read"
+                    return pid, title or pid, None
+                except Exception:
+                    return pid, None, "indexing failed"
+
+        index_results = await asyncio.gather(*(_index_one(pid) for pid in target_ids))
+        usable_papers: List[Dict[str, Any]] = []
+        skipped_papers: List[Dict[str, str]] = []
+        for pid, title, err_reason in index_results:
+            if err_reason:
+                skipped_papers.append({"paper_id": pid, "reason": err_reason})
+            else:
+                usable_papers.append({
+                    "paper_id": pid,
+                    "paper_title": title,
+                    "paper_index": len(usable_papers) + 1,
+                })
+
+        if not usable_papers:
+            return PreparedContext(
+                paper_id=target_ids[0],
+                paper_title=None,
+                question=question,
+                messages=[],
+                paper_ids=[],
+                papers=[],
+                skipped_papers=skipped_papers,
+                mode_used="paper",
+                router_reason="papers not found",
+                status="paper_not_found",
+                overall_start=overall_start,
+            )
+
+        if skipped_papers:
+            n_skip = len(skipped_papers)
+            await _safe_emit_status(
+                on_status,
+                "retrieving_paper",
+                f"Skipped {n_skip} paper{'s' if n_skip != 1 else ''} (could not be read)",
+            )
+
+        usable_ids = [p["paper_id"] for p in usable_papers]
+        paper_index_map = {p["paper_id"]: p["paper_index"] for p in usable_papers}
+        paper_title_map = {p["paper_id"]: p["paper_title"] for p in usable_papers}
+
         retrieval_query = build_retrieval_query(question, history or [])
         await _safe_emit_status(on_status, "routing", "Routing query...")
         strategy = self.query_router.route_query(retrieval_query)
+
         graph_evidence: Optional[Dict[str, Any]] = None
         graph_latency = 0.0
         graph_chunks: List[Dict[str, Any]] = []
+        combined_relationships: List[Dict[str, Any]] = []
+        combined_entities: List[Dict[str, Any]] = []
 
         if strategy in ("graph", "both"):
-            await _safe_emit_status(on_status, "reading_graph", "Reading paper knowledge graph...")
+            await _safe_emit_status(on_status, "reading_graph", "Reading paper knowledge graphs...")
             t_graph = time.perf_counter()
-            try:
-                graph_evidence = await self.graph_retriever.graph_search(paper_id=paper_id, query=retrieval_query, db=db)
-                graph_chunks = graph_evidence.get("evidence", [])
-            except Exception as e:
-                logger.warning("[PaperRAGService] Graph search note: %s", e)
+            for p_meta in usable_papers:
+                pid = p_meta["paper_id"]
+                try:
+                    ge = await self.graph_retriever.graph_search(paper_id=pid, query=retrieval_query, db=db)
+                    for r in (ge.get("relationships") or [])[:4]:
+                        rel_copy = dict(r)
+                        rel_copy["paper_id"] = pid
+                        rel_copy["paper_title"] = p_meta["paper_title"]
+                        rel_copy["paper_index"] = p_meta["paper_index"]
+                        combined_relationships.append(rel_copy)
+                    combined_entities.extend(ge.get("entities") or [])
+                    for gc in ge.get("evidence") or []:
+                        gc_copy = dict(gc)
+                        gc_copy["paper_id"] = pid
+                        gc_copy["paper_title"] = p_meta["paper_title"]
+                        gc_copy["paper_index"] = p_meta["paper_index"]
+                        graph_chunks.append(gc_copy)
+                except Exception as e:
+                    logger.warning("[PaperRAGService] Graph search note for '%s': %s", pid, e)
+            combined_relationships = combined_relationships[:12]
+            if combined_relationships or combined_entities:
+                graph_evidence = {
+                    "entities": combined_entities,
+                    "relationships": combined_relationships,
+                    "evidence": graph_chunks,
+                }
             graph_latency = round((time.perf_counter() - t_graph) * 1000, 2)
 
-        # 4. Hybrid Retrieval (if strategy requires text retrieval or graph returned no chunks)
-        retrieved_chunks = []
-        retrieval_latency = 0.0
-        retrieval_source = "sqlite"
-        cache_hit = False
-        sqlite_lat = 0.0
-        redis_lat = 0.0
-
-        if strategy in ("hybrid", "both") or not graph_chunks:
-            await _safe_emit_status(on_status, "retrieving_paper", "Searching paper chunks...")
-            t_retrieval_start = time.perf_counter()
-            retrieved_chunks = await self.retriever.retrieve(
-                paper_id=paper_id,
+        await _safe_emit_status(on_status, "retrieving_paper", f"Searching {len(usable_ids)} papers...")
+        t_ret = time.perf_counter()
+        multi_top_k = top_k or 8
+        if hasattr(self.retriever, "retrieve_multi"):
+            retrieved_chunks = await self.retriever.retrieve_multi(
+                paper_ids=usable_ids,
                 query=retrieval_query,
                 db=db,
-                top_k=top_k,
+                top_k=multi_top_k,
+                per_paper_cap=4,
             )
-            retrieval_latency = round((time.perf_counter() - t_retrieval_start) * 1000, 2)
-            if retrieved_chunks:
-                retrieval_source = retrieved_chunks[0].get("retrieval_source", "sqlite")
-                fetch_lat = retrieved_chunks[0].get("fetch_latency_ms", 0.0)
-                if retrieval_source == "redis":
-                    cache_hit = True
-                    redis_lat = fetch_lat
-                else:
-                    sqlite_lat = fetch_lat
+        else:
+            retrieved_chunks = []
+            for pid in usable_ids:
+                retrieved_chunks.extend(
+                    await self.retriever.retrieve(paper_id=pid, query=retrieval_query, db=db, top_k=4)
+                )
+            retrieved_chunks = retrieved_chunks[:multi_top_k]
+        retrieval_latency = round((time.perf_counter() - t_ret) * 1000, 2)
 
-        # 5. Merge Evidence
         merged_chunks: List[Dict[str, Any]] = []
         seen_chunk_ids = set()
-
-        for gc in graph_chunks:
-            c_id = gc.get("chunk_id")
-            if c_id not in seen_chunk_ids:
+        for src_list in (retrieved_chunks, graph_chunks):
+            for c in src_list:
+                c_id = c.get("chunk_id")
+                if c_id in seen_chunk_ids:
+                    continue
                 seen_chunk_ids.add(c_id)
-                merged_chunks.append(gc)
+                pid = c.get("paper_id")
+                item = dict(c)
+                item["paper_title"] = paper_title_map.get(pid, item.get("paper_title"))
+                item["paper_index"] = paper_index_map.get(pid, item.get("paper_index", 1))
+                merged_chunks.append(item)
 
-        for rc in retrieved_chunks:
-            c_id = rc.get("chunk_id")
-            if c_id not in seen_chunk_ids:
-                seen_chunk_ids.add(c_id)
-                merged_chunks.append(rc)
-
-        # 6. Searqon External Web Research (Triggered based on query intent & mode)
         if hasattr(self.query_router, "decide_external_search"):
             should_search_web, router_reason = self.query_router.decide_external_search(
                 query=retrieval_query,
@@ -282,6 +579,9 @@ class PaperRAGService:
             )
             router_reason = f"mode: {mode or 'auto'}"
 
+        if len(merged_chunks) == 0 and "no paper chunks found" in router_reason:
+            router_reason = f"no chunks found across {len(usable_ids)} papers"
+
         mode_used = "research" if should_search_web else "paper"
         web_results: List[WebSearchResult] = []
         web_search_latency = 0.0
@@ -289,48 +589,56 @@ class PaperRAGService:
 
         if should_search_web:
             await _safe_emit_status(on_status, "searching_web", "Searching recent external literature...")
-            paper_context = {"title": paper_title}
-            if self.active_cache:
-                try:
-                    c_data = await self.active_cache.get_paper(paper_id)
-                    if c_data:
-                        paper_context = c_data
-                except Exception:
-                    pass
-
-            generated_query = self.query_router.generate_search_query(retrieval_query, paper_context=paper_context)
+            titles_snippet = "; ".join(
+                (p["paper_title"] or "")[:60] for p in usable_papers[:3] if p.get("paper_title")
+            )
+            base_web_q = self.query_router.generate_search_query(retrieval_query, paper_context={"title": usable_papers[0]["paper_title"]})
+            generated_query = f"{base_web_q} ({titles_snippet})".strip() if titles_snippet else base_web_q
             t_web = time.perf_counter()
             try:
                 web_results = await self.searqon_client.search(
                     query=generated_query,
-                    paper_id=paper_id,
+                    paper_id=usable_ids[0],
                     limit=getattr(settings, "web_search_top_k", 5),
                 )
             except Exception as e:
                 logger.warning("[PaperRAGService] Searqon search failed or timed out: %s", e)
             web_search_latency = round((time.perf_counter() - t_web) * 1000, 2)
 
-        graph_entities_found = len(graph_evidence.get("entities", [])) if graph_evidence else 0
-        graph_relationships_found = len(graph_evidence.get("relationships", [])) if graph_evidence else 0
+        chunks_per_paper: Dict[str, int] = {}
+        for c in merged_chunks:
+            pid = c.get("paper_id")
+            if pid:
+                chunks_per_paper[pid] = chunks_per_paper.get(pid, 0) + 1
+        papers_summary = [
+            {
+                "paper_id": p["paper_id"],
+                "paper_title": p["paper_title"],
+                "paper_index": p["paper_index"],
+                "chunks_used": chunks_per_paper.get(p["paper_id"], 0),
+            }
+            for p in usable_papers
+        ]
 
-        if not merged_chunks and not (graph_evidence and graph_evidence.get("relationships")) and not web_results:
-            logger.info("[PaperRAGService] No relevant chunks, graph relationships, or web results found for '%s'", paper_id)
+        graph_entities_found = len(combined_entities)
+        graph_relationships_found = len(combined_relationships)
+
+        if not merged_chunks and not combined_relationships and not web_results:
             return PreparedContext(
-                paper_id=paper_id,
-                paper_title=paper_title,
+                paper_id=usable_ids[0],
+                paper_title=usable_papers[0]["paper_title"],
                 question=question,
                 messages=[],
                 citations=[],
                 web_sources=[],
+                paper_ids=usable_ids,
+                papers=papers_summary,
+                skipped_papers=skipped_papers,
                 mode_used=mode_used,
                 router_reason=router_reason,
                 status="no_relevant_information",
                 external_search_used=False,
-                cache_hit=cache_hit,
-                retrieval_source=retrieval_source,
                 retrieval_strategy=strategy,
-                sqlite_latency_ms=sqlite_lat,
-                redis_latency_ms=redis_lat,
                 retrieval_latency_ms=retrieval_latency,
                 graph_latency_ms=graph_latency,
                 web_search_latency_ms=web_search_latency,
@@ -339,19 +647,24 @@ class PaperRAGService:
                 graph_relationships_found=graph_relationships_found,
             )
 
-        # 7. Context Construction
         t_ctx_start = time.perf_counter()
         messages = self.context_builder.build_context(
             question=question,
             retrieved_chunks=merged_chunks,
-            paper_title=paper_title,
+            paper_title=usable_papers[0]["paper_title"],
             graph_evidence=graph_evidence,
             web_sources=web_results,
             history=history,
+            papers_meta=usable_papers,
         )
         context_latency = round((time.perf_counter() - t_ctx_start) * 1000, 2)
 
-        raw_citations = self.context_builder.extract_structured_citations("", merged_chunks)
+        raw_citations = self.context_builder.extract_structured_citations(
+            "",
+            merged_chunks,
+            paper_index_map=paper_index_map,
+            paper_title_map=paper_title_map,
+        )
         citations = [CitationItem(**c) for c in raw_citations]
         raw_web_cits = self.context_builder.extract_structured_web_citations("", web_results)
         web_sources = [
@@ -368,12 +681,15 @@ class PaperRAGService:
         ]
 
         return PreparedContext(
-            paper_id=paper_id,
-            paper_title=paper_title,
+            paper_id=usable_ids[0],
+            paper_title=usable_papers[0]["paper_title"],
             question=question,
             messages=messages,
             citations=citations,
             web_sources=web_sources,
+            paper_ids=usable_ids,
+            papers=papers_summary,
+            skipped_papers=skipped_papers,
             mode_used=mode_used,
             router_reason=router_reason,
             status="success",
@@ -381,11 +697,7 @@ class PaperRAGService:
             merged_chunks=merged_chunks,
             web_results=web_results,
             generated_query=generated_query,
-            cache_hit=cache_hit,
-            retrieval_source=retrieval_source,
             retrieval_strategy=strategy,
-            sqlite_latency_ms=sqlite_lat,
-            redis_latency_ms=redis_lat,
             retrieval_latency_ms=retrieval_latency,
             graph_latency_ms=graph_latency,
             web_search_latency_ms=web_search_latency,

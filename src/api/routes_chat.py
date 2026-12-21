@@ -93,6 +93,50 @@ async def _resolve_chat_provider(provider_name: Optional[str], model_name: Optio
     return effective_provider_id, active_model, provider
 
 
+MAX_CHAT_PAPER_IDS = 5
+
+
+def _resolve_paper_ids(
+    paper_id: Optional[str],
+    paper_ids: Optional[List[str]],
+) -> tuple[List[str], Optional[ChatError]]:
+    """Resolve and deduplicate paper_ids (else [paper_id]), enforcing MAX_CHAT_PAPER_IDS=5."""
+    raw = list(paper_ids) if (paper_ids is not None and len(paper_ids) > 0) else ([paper_id] if paper_id else [])
+    deduped: List[str] = []
+    seen: set[str] = set()
+    for p in raw:
+        clean = (p or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            deduped.append(clean)
+    if len(deduped) > MAX_CHAT_PAPER_IDS:
+        return [], ChatError(
+            ChatErrorCode.invalid_request,
+            "You can select up to 5 papers",
+            retryable=False,
+            http_status=400,
+        )
+    return deduped, None
+
+
+def _paper_ids_from_citations(citations: Optional[List[Dict[str, Any]]]) -> List[str]:
+    """Extract unique paper_ids ordered by paper_index from stored citations_json."""
+    if not citations:
+        return []
+    ordered = sorted(
+        (c for c in citations if isinstance(c, dict) and c.get("paper_id")),
+        key=lambda c: int(c.get("paper_index") or 1),
+    )
+    out: List[str] = []
+    seen: set[str] = set()
+    for c in ordered:
+        pid = str(c["paper_id"]).strip()
+        if pid and pid not in seen:
+            seen.add(pid)
+            out.append(pid)
+    return out[:MAX_CHAT_PAPER_IDS]
+
+
 class ResearchChatRequest(BaseModel):
     messages: List[ChatMessage]
     thread_id: Optional[str] = None
@@ -518,6 +562,7 @@ async def stream_chat_turn(
     active_model: str,
     preflight_error: Optional[ChatError] = None,
     target_paper_id: Optional[str] = None,
+    target_paper_ids: Optional[List[str]] = None,
     paper_referenced: Optional[str] = None,
     citations: Optional[List[Dict[str, Any]]] = None,
     web_sources: Optional[List[Dict[str, Any]]] = None,
@@ -556,7 +601,8 @@ async def stream_chat_turn(
         effective_paper_ref = paper_referenced
         effective_mode = mode
 
-        if target_paper_id:
+        resolved_ids = list(target_paper_ids) if target_paper_ids else ([target_paper_id] if target_paper_id else [])
+        if resolved_ids:
             user_msgs = [m for m in messages if m.role == "user"]
             latest_query = user_msgs[-1].content if user_msgs else ""
             rag_history = select_history(messages)
@@ -568,7 +614,8 @@ async def stream_chat_turn(
             async def _run_prepare():
                 return await rag_service.prepare(
                     question=latest_query,
-                    paper_id=target_paper_id,
+                    paper_id=resolved_ids[0],
+                    paper_ids=resolved_ids,
                     db=db,
                     mode=mode or "auto",
                     on_status=_on_status,
@@ -625,6 +672,12 @@ async def stream_chat_turn(
             effective_paper_ref = prepared.paper_title or paper_referenced
             effective_mode = prepared.mode_used
 
+            sources_meta = {
+                "paper_ids": getattr(prepared, "paper_ids", resolved_ids),
+                "papers": getattr(prepared, "papers", []),
+                "skipped_papers": getattr(prepared, "skipped_papers", []),
+            }
+
             if prepared.status == "no_relevant_information":
                 yield {
                     "event": "sources",
@@ -633,9 +686,14 @@ async def stream_chat_turn(
                         "web_sources": [],
                         "mode_used": prepared.mode_used,
                         "router_reason": prepared.router_reason,
+                        **sources_meta,
                     }),
                 }
-                guard_text = "I couldn't find enough information about this in the paper."
+                guard_text = (
+                    "I couldn't find enough information about this in the selected papers."
+                    if len(getattr(prepared, "paper_ids", resolved_ids)) > 1
+                    else "I couldn't find enough information about this in the paper."
+                )
                 await _run_before_save_once()
                 yield {"event": "delta", "data": json.dumps({"content": guard_text})}
                 guard_latency = int((time.monotonic() - req_start) * 1000)
@@ -674,6 +732,7 @@ async def stream_chat_turn(
                     "web_sources": effective_web_sources,
                     "mode_used": prepared.mode_used,
                     "router_reason": prepared.router_reason,
+                    **sources_meta,
                 }),
             }
             yield {
@@ -823,11 +882,13 @@ async def chat_stream_endpoint(
     db: AsyncSession = Depends(get_db),
 ):
     """Stream LLM responses using Server-Sent Events (SSE). Accepts ChatStreamRequest JSON body or ChatMessage list."""
+    paper_err: Optional[ChatError] = None
     if isinstance(req, list):
         messages = req
         model_name = model or ""
         provider_name = None
         req_thread_id = thread_id
+        target_paper_ids = []
         target_paper_id = None
         paper_referenced = None
         citations = None
@@ -838,14 +899,12 @@ async def chat_stream_endpoint(
         model_name = req.model or model or ""
         provider_name = req.provider
         req_thread_id = req.thread_id or thread_id
-        raw_paper_ids = [p.strip() for p in (req.paper_ids or []) if p and p.strip()]
-        if len(raw_paper_ids) > 1:
-            logger.warning("[ChatStream] Multiple paper_ids provided (%d); using primary paper_id='%s' (multi-paper RAG not yet enabled)", len(raw_paper_ids), raw_paper_ids[0])
-        target_paper_id = _normalize_optional_str(req.paper_id) or (raw_paper_ids[0] if raw_paper_ids else None)
+        target_paper_ids, paper_err = _resolve_paper_ids(req.paper_id, req.paper_ids)
+        target_paper_id = target_paper_ids[0] if target_paper_ids else None
         paper_referenced = req.paper_referenced
         citations = req.citations
         web_sources = req.web_sources
-        mode = req.mode if req.mode is not None else ("auto" if target_paper_id else None)
+        mode = req.mode if req.mode is not None else ("auto" if target_paper_ids else None)
 
     persisted_thread_id = await _validate_and_persist_user_message(
         db,
@@ -861,11 +920,11 @@ async def chat_stream_endpoint(
     )
 
     resolved_provider_id = _resolve_chat_provider_id(provider_name, model_name)
-    preflight_error: Optional[ChatError] = None
+    preflight_error: Optional[ChatError] = paper_err
     provider = None
     active_model = model_name or ""
 
-    if mode not in (None, "auto", "paper", "research"):
+    if preflight_error is None and mode not in (None, "auto", "paper", "research"):
         preflight_error = ChatError(
             ChatErrorCode.invalid_request,
             f"Invalid chat mode '{mode}'. Must be one of: auto, paper, research.",
@@ -893,6 +952,7 @@ async def chat_stream_endpoint(
             active_model=active_model,
             preflight_error=preflight_error,
             target_paper_id=target_paper_id,
+            target_paper_ids=target_paper_ids,
             paper_referenced=paper_referenced,
             citations=citations,
             web_sources=web_sources,
@@ -1426,13 +1486,17 @@ async def regenerate_chat_thread(
         if candidate_mode in ("auto", "paper", "research"):
             stored_mode = candidate_mode
 
-    raw_paper_ids = [p.strip() for p in (body.paper_ids or []) if p and p.strip()]
-    target_paper_id = (
-        _normalize_optional_str(body.paper_id)
-        or (raw_paper_ids[0] if raw_paper_ids else None)
-        or _normalize_optional_str(thread.paper_id)
-    )
-    effective_mode = body.mode if body.mode is not None else (stored_mode or ("auto" if target_paper_id else None))
+    default_paper_ids = _paper_ids_from_citations(last_assistant.citations_json if last_assistant else None)
+    if body.paper_ids is not None or body.paper_id is not None:
+        target_paper_ids, paper_err = _resolve_paper_ids(body.paper_id, body.paper_ids)
+    elif default_paper_ids:
+        target_paper_ids, paper_err = default_paper_ids, None
+    elif _normalize_optional_str(thread.paper_id):
+        target_paper_ids, paper_err = [_normalize_optional_str(thread.paper_id)], None
+    else:
+        target_paper_ids, paper_err = [], None
+    target_paper_id = target_paper_ids[0] if target_paper_ids else None
+    effective_mode = body.mode if body.mode is not None else (stored_mode or ("auto" if target_paper_ids else None))
 
     if effective_mode not in (None, "auto", "paper", "research"):
         _ACTIVE_THREAD_GENERATIONS.discard(thread_id)
@@ -1453,16 +1517,17 @@ async def regenerate_chat_thread(
     )
 
     resolved_provider_id = _resolve_chat_provider_id(body.provider, body.model)
-    preflight_error: Optional[ChatError] = None
+    preflight_error: Optional[ChatError] = paper_err
     provider = None
     active_model = body.model or ""
 
-    try:
-        resolved_provider_id, active_model, provider = await _resolve_chat_provider(
-            body.provider, body.model
-        )
-    except Exception as exc:
-        preflight_error = classify_provider_exception(exc, resolved_provider_id)
+    if preflight_error is None:
+        try:
+            resolved_provider_id, active_model, provider = await _resolve_chat_provider(
+                body.provider, body.model
+            )
+        except Exception as exc:
+            preflight_error = classify_provider_exception(exc, resolved_provider_id)
 
     # Defer deleting the old assistant message until the new generation produces at least
     # one delta (or finishes) so a pre-token failure never leaves the thread without a reply.
@@ -1486,6 +1551,7 @@ async def regenerate_chat_thread(
             active_model=active_model,
             preflight_error=preflight_error,
             target_paper_id=target_paper_id,
+            target_paper_ids=target_paper_ids,
             paper_referenced=last_assistant.paper_referenced if last_assistant else None,
             mode=effective_mode,
             on_before_save=_delete_old_assistants,
@@ -1531,20 +1597,6 @@ async def edit_chat_message(
     if busy_resp is not None:
         return busy_resp
 
-    raw_paper_ids = [p.strip() for p in (req.paper_ids or []) if p and p.strip()]
-    target_paper_id = (
-        _normalize_optional_str(req.paper_id)
-        or (raw_paper_ids[0] if raw_paper_ids else None)
-        or _normalize_optional_str(thread.paper_id)
-    )
-    effective_mode = req.mode if req.mode is not None else ("auto" if target_paper_id else None)
-    if effective_mode not in (None, "auto", "paper", "research"):
-        _ACTIVE_THREAD_GENERATIONS.discard(thread.id)
-        return JSONResponse(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            content={"error": {"code": "invalid_request", "message": f"Invalid chat mode '{effective_mode}'."}},
-        )
-
     rows = (
         await db.execute(
             select(ChatMessageModel)
@@ -1552,6 +1604,26 @@ async def edit_chat_message(
             .order_by(ChatMessageModel.id.asc())
         )
     ).scalars().all()
+
+    next_asst = next((m for m in rows if m.id > msg.id and m.role == "assistant"), None)
+    default_paper_ids = _paper_ids_from_citations(next_asst.citations_json if next_asst else None)
+    if req.paper_ids is not None or req.paper_id is not None:
+        target_paper_ids, paper_err = _resolve_paper_ids(req.paper_id, req.paper_ids)
+    elif default_paper_ids:
+        target_paper_ids, paper_err = default_paper_ids, None
+    elif _normalize_optional_str(thread.paper_id):
+        target_paper_ids, paper_err = [_normalize_optional_str(thread.paper_id)], None
+    else:
+        target_paper_ids, paper_err = [], None
+    target_paper_id = target_paper_ids[0] if target_paper_ids else None
+
+    effective_mode = req.mode if req.mode is not None else ("auto" if target_paper_ids else None)
+    if effective_mode not in (None, "auto", "paper", "research"):
+        _ACTIVE_THREAD_GENERATIONS.discard(thread.id)
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"error": {"code": "invalid_request", "message": f"Invalid chat mode '{effective_mode}'."}},
+        )
 
     first_user_id = next((m.id for m in rows if m.role == "user"), None)
     old_content = msg.content or ""
@@ -1584,16 +1656,17 @@ async def edit_chat_message(
     )
 
     resolved_provider_id = _resolve_chat_provider_id(req.provider, req.model)
-    preflight_error: Optional[ChatError] = None
+    preflight_error: Optional[ChatError] = paper_err
     provider = None
     active_model = req.model or ""
 
-    try:
-        resolved_provider_id, active_model, provider = await _resolve_chat_provider(
-            req.provider, req.model
-        )
-    except Exception as exc:
-        preflight_error = classify_provider_exception(exc, resolved_provider_id)
+    if preflight_error is None:
+        try:
+            resolved_provider_id, active_model, provider = await _resolve_chat_provider(
+                req.provider, req.model
+            )
+        except Exception as exc:
+            preflight_error = classify_provider_exception(exc, resolved_provider_id)
 
     return EventSourceResponse(
         stream_chat_turn(
@@ -1606,6 +1679,7 @@ async def edit_chat_message(
             active_model=active_model,
             preflight_error=preflight_error,
             target_paper_id=target_paper_id,
+            target_paper_ids=target_paper_ids,
             mode=effective_mode,
             busy_thread_id=thread.id,
         )

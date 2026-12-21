@@ -1,3 +1,12 @@
+"""
+src/rag/context_builder.py
+File use: Grounded prompt construction and structured citation extraction for single-paper and multi-paper RAG.
+- ContextBuilder.SYSTEM_TEMPLATE: Single-paper system prompt (unchanged).
+- ContextBuilder.MULTI_PAPER_SYSTEM_TEMPLATE: Multi-paper synthesis/comparison prompt requiring [P{n} p.{page}] citations.
+- ContextBuilder.build_context: Builds [system, ...history, user_with_context] for single or multiple papers.
+- ContextBuilder.extract_structured_citations: Maps [p.X] / [P{n} p.X] citations back to verified chunks with paper_id, paper_title, and paper_index.
+"""
+
 import re
 from typing import Any, Dict, List, Optional
 from src.providers.base import ChatMessage
@@ -17,6 +26,17 @@ STRICT GUIDELINES:
 5. If reliable evidence is absent from both the paper and external web results, state clearly: "I couldn't find enough information about this in the paper or external sources."
 6. Do NOT invent, assume, or hallucinate facts or citations."""
 
+    MULTI_PAPER_SYSTEM_TEMPLATE = """You are Research Copilot RAG Assistant, a precision scientific reasoning engineer.
+You are assisting a researcher comparing and synthesizing multiple selected papers (P1 through P{paper_count}).
+
+STRICT GUIDELINES:
+1. Ground your answer in the provided paper sources and external web sources below.
+2. For every claim from a paper, you MUST cite it using [P{n} p.{page}] or [P{n} p.{page} · {section}] where {n} is the paper number (P1, P2, ...).
+3. Never attribute a claim, method, or metric to the wrong paper. When a claim holds for only some of the papers, state explicitly which paper(s) support it.
+4. For claims from external web sources, cite the web source using [Web: {domain}] or [Web Source {index}]. Clearly distinguish external web findings from the selected papers.
+5. If reliable evidence is absent from both the selected papers and external web results, state clearly: "I couldn't find enough information about this in the selected papers."
+6. Do NOT invent, assume, or hallucinate facts or citations."""
+
     def build_context(
         self,
         question: str,
@@ -25,9 +45,31 @@ STRICT GUIDELINES:
         graph_evidence: Optional[Dict[str, Any]] = None,
         web_sources: Optional[List[Any]] = None,
         history: Optional[List[ChatMessage]] = None,
+        papers_meta: Optional[List[Dict[str, Any]]] = None,
     ) -> List[ChatMessage]:
-        title = paper_title or "Research Paper"
-        sys_msg = self.SYSTEM_TEMPLATE.format(paper_title=title, page="X", section="Section", domain="domain", index="N")
+        multi_papers = [p for p in (papers_meta or []) if p]
+        is_multi = len(multi_papers) > 1
+        paper_index_by_id = {p["paper_id"]: p["paper_index"] for p in multi_papers if p.get("paper_id")}
+        paper_title_by_id = {p["paper_id"]: p.get("paper_title") or "Research Paper" for p in multi_papers if p.get("paper_id")}
+
+        if is_multi:
+            sys_msg = self.MULTI_PAPER_SYSTEM_TEMPLATE.format(
+                paper_count=len(multi_papers),
+                n="{n}",
+                page="X",
+                section="Section",
+                domain="domain",
+                index="N",
+            )
+            papers_header = "Selected Papers:\n" + "\n".join(
+                f"P{p['paper_index']}: {p.get('paper_title') or p['paper_id']}"
+                for p in multi_papers
+            ) + "\n\n"
+        else:
+            title = paper_title or (multi_papers[0].get("paper_title") if multi_papers else None) or "Research Paper"
+            sys_msg = self.SYSTEM_TEMPLATE.format(paper_title=title, page="X", section="Section", domain="domain", index="N")
+            papers_header = ""
+
         history_msgs = [
             m for m in (history or []) if (m.role or "").strip().lower() in ("user", "assistant")
         ]
@@ -36,14 +78,19 @@ STRICT GUIDELINES:
         graph_section = ""
         if graph_evidence and graph_evidence.get("relationships"):
             rel_lines = ["--- KNOWLEDGE GRAPH EVIDENCE ---"]
-            for r in graph_evidence["relationships"][:8]:
+            limit = 12 if is_multi else 8
+            for r in graph_evidence["relationships"][:limit]:
                 src = r.get("source_name") or r.get("source")
                 tgt = r.get("target_name") or r.get("target")
                 rel = r.get("label") or r.get("relationship")
                 page = r.get("page", 1)
                 c_id = r.get("source_chunk_id", "")
                 chunk_str = f", chunk {c_id}" if c_id else ""
-                rel_lines.append(f"• {src} --[{rel}]--> {tgt} [p.{page}{chunk_str}]")
+                if is_multi and r.get("paper_index"):
+                    p_tag = f"P{r['paper_index']} "
+                else:
+                    p_tag = ""
+                rel_lines.append(f"• {src} --[{rel}]--> {tgt} [{p_tag}p.{page}{chunk_str}]")
             graph_section = "\n".join(rel_lines) + "\n\n"
 
         # 2. External Web Research Section
@@ -65,9 +112,15 @@ STRICT GUIDELINES:
             web_section = "\n".join(web_blocks) + "\n\n"
 
         if not retrieved_chunks and not graph_section and not web_section:
+            empty_msg = (
+                "[No relevant context was found in the selected papers or external web research for this query.]"
+                if is_multi
+                else "[No relevant context was found in the paper or external web research for this query.]"
+            )
             user_prompt = (
+                f"{papers_header}"
                 f"Question: {question}\n\n"
-                f"[No relevant context was found in the paper or external web research for this query.]"
+                f"{empty_msg}"
             )
             return [
                 ChatMessage(role="system", content=sys_msg),
@@ -77,8 +130,16 @@ STRICT GUIDELINES:
 
         context_blocks = []
         for i, c in enumerate(retrieved_chunks, 1):
+            if is_multi:
+                pid = c.get("paper_id")
+                p_idx = c.get("paper_index") or paper_index_by_id.get(pid, 1)
+                p_title = c.get("paper_title") or paper_title_by_id.get(pid, "Research Paper")
+                paper_line = f"Paper: P{p_idx} — {p_title}\n"
+            else:
+                paper_line = ""
             block = (
                 f"--- SOURCE {i} ---\n"
+                f"{paper_line}"
                 f"Page: {c.get('page_number')}\n"
                 f"Section: {c.get('section', 'General')}\n"
                 f"Chunk ID: {c.get('chunk_id')}\n"
@@ -87,13 +148,15 @@ STRICT GUIDELINES:
             context_blocks.append(block)
 
         formatted_sources = "\n".join(context_blocks)
+        cite_hint = "[P{n} p.X]" if is_multi else "[p.X]"
         user_prompt = (
+            f"{papers_header}"
             f"Question: {question}\n\n"
             f"{graph_section}"
             f"{web_section}"
             f"Retrieved Paper Evidence:\n"
             f"{formatted_sources}\n\n"
-            f"Please provide an accurate, grounded answer distinguishing paper findings [p.X] from external web findings [Web: domain]."
+            f"Please provide an accurate, grounded answer distinguishing paper findings {cite_hint} from external web findings [Web: domain]."
         )
 
         return [
@@ -106,11 +169,13 @@ STRICT GUIDELINES:
         self,
         llm_response: str,
         retrieved_chunks: List[Dict[str, Any]],
+        paper_index_map: Optional[Dict[str, int]] = None,
+        paper_title_map: Optional[Dict[str, str]] = None,
     ) -> List[Dict[str, Any]]:
         """Map text citations in the response back to exact verified retrieved chunks."""
         cited_pages = set()
-        # Find [p.X], [p. X], [Page X], [page X]
-        page_matches = re.findall(r"\[p\.?\s*(\d+)|\bpage\s*(\d+)", llm_response, re.IGNORECASE)
+        # Find [p.X], [P2 p.X], [Page X]
+        page_matches = re.findall(r"\[(?:P\d+\s+)?p\.?\s*(\d+)|\bpage\s*(\d+)", llm_response, re.IGNORECASE)
         for m in page_matches:
             p_str = m[0] or m[1]
             if p_str:
@@ -118,6 +183,22 @@ STRICT GUIDELINES:
                     cited_pages.add(int(p_str))
                 except ValueError:
                     pass
+
+        idx_map = paper_index_map or {}
+        title_map = paper_title_map or {}
+
+        def _format_cit(c: Dict[str, Any]) -> Dict[str, Any]:
+            pid = c.get("paper_id")
+            return {
+                "chunk_id": c.get("chunk_id"),
+                "page": c.get("page_number"),
+                "section": c.get("section", "General"),
+                "score": c.get("score", 0.0),
+                "excerpt": c.get("content", "")[:200],
+                "paper_id": pid,
+                "paper_title": c.get("paper_title") or title_map.get(pid),
+                "paper_index": c.get("paper_index") or idx_map.get(pid, 1),
+            }
 
         structured_citations: List[Dict[str, Any]] = []
         seen_chunks = set()
@@ -128,27 +209,16 @@ STRICT GUIDELINES:
             c_id = c.get("chunk_id")
             if c_page in cited_pages and c_id not in seen_chunks:
                 seen_chunks.add(c_id)
-                structured_citations.append({
-                    "chunk_id": c_id,
-                    "page": c_page,
-                    "section": c.get("section", "General"),
-                    "score": c.get("score", 0.0),
-                    "excerpt": c.get("content", "")[:200],
-                })
+                structured_citations.append(_format_cit(c))
 
-        # 2. If no explicit [p.X] citations were picked up but we have high-relevance chunks, include top chunks
+        # 2. If no explicit [p.X] citations were picked up, include top chunks
         if not structured_citations and retrieved_chunks:
-            for c in retrieved_chunks[:3]:
+            cap = 8 if len(idx_map) > 1 else 3
+            for c in retrieved_chunks[:cap]:
                 c_id = c.get("chunk_id")
                 if c_id not in seen_chunks:
                     seen_chunks.add(c_id)
-                    structured_citations.append({
-                        "chunk_id": c_id,
-                        "page": c.get("page_number"),
-                        "section": c.get("section", "General"),
-                        "score": c.get("score", 0.0),
-                        "excerpt": c.get("content", "")[:200],
-                    })
+                    structured_citations.append(_format_cit(c))
 
         return structured_citations
 
