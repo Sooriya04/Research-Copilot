@@ -29,6 +29,7 @@ import {
   getPaperIdentity,
   MAX_SELECTED_PAPERS,
 } from '../utils/researchState';
+import { normalizePapersList } from '../components/chat/citationHelpers';
 import { uploadSinglePdf } from '../utils/paperActions';
 
 const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
@@ -206,6 +207,9 @@ export default function ChatView() {
           ...m,
           citations: normalizeChatCitations(m.citations, activeReaderPaper),
           web_sources: Array.isArray(m.web_sources) ? m.web_sources : [],
+          papers: normalizePapersList(m.papers),
+          paper_ids: Array.isArray(m.paper_ids) ? m.paper_ids : [],
+          skipped_papers: Array.isArray(m.skipped_papers) ? m.skipped_papers : [],
           timestamp: m.created_at,
         }));
 
@@ -453,6 +457,12 @@ export default function ChatView() {
     const targetPaperId =
       cit.paper_id || primaryPaperId || getPaperIdentity(activeReaderPaper);
     if (targetPaperId) {
+      if (getPaperIdentity(activeReaderPaper) !== targetPaperId) {
+        const matched = (selectedPapers || []).find((p) => getPaperIdentity(p) === targetPaperId);
+        setActiveReaderPaper(
+          matched || { id: targetPaperId, paper_id: targetPaperId, title: cit.paper_title || targetPaperId }
+        );
+      }
       navigateToCitation({
         paperId: targetPaperId,
         page: cit.page || 1,
@@ -492,6 +502,7 @@ export default function ChatView() {
       );
     } else if (ev.type === 'sources') {
       const normCits = normalizeChatCitations(ev.payload.citations || [], activeReaderPaper);
+      const normPapers = normalizePapersList(ev.payload.papers);
       updateThreadMessages(targetThreadId, (prev) =>
         prev.map((m) =>
           m.id === assistantId
@@ -499,6 +510,9 @@ export default function ChatView() {
                 ...m,
                 citations: normCits,
                 web_sources: ev.payload.web_sources || [],
+                papers: normPapers,
+                paper_ids: Array.isArray(ev.payload.paper_ids) ? ev.payload.paper_ids : [],
+                skipped_papers: Array.isArray(ev.payload.skipped_papers) ? ev.payload.skipped_papers : [],
                 modeUsed: ev.payload.mode_used || '',
                 routerReason: ev.payload.router_reason || '',
               }
@@ -1005,10 +1019,12 @@ export default function ChatView() {
   };
 
   const handleSelectScopeMode = (mode) => {
-    setScopeMode(mode);
     if (mode === 'library') {
-      setPaperIds([]);
-    } else if (mode === 'single') {
+      // Whole-library scope is not yet supported by the backend
+      return;
+    }
+    setScopeMode(mode);
+    if (mode === 'single') {
       const id = getPaperIdentity(activeReaderPaper) || paperIds[0];
       setPaperIds(id ? [id] : []);
     } else if (mode === 'selected') {
@@ -1120,6 +1136,7 @@ export default function ChatView() {
           scopeMode={scopeMode}
           scopeTitle={scopeTitle}
           paperCount={paperIds.length}
+          selectedPapers={selectedPapers}
           onSendPrompt={handleSendMessage}
           onCopyMessage={handleCopyMessage}
           onRegenerate={handleRegenerate}

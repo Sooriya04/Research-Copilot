@@ -112,7 +112,9 @@ test('Claude-style Chat UI components and citation shielding are wired', () => {
   assert.match(composer, /ModelPickerPopover/);
   assert.match(composer, /isComposing/);
   assert.doesNotMatch(header, /SettingsPopover/);
-  assert.match(md, /HTML_CODE_/);
+  const citHelpers = fs.readFileSync(path.join(chatDir, 'citationHelpers.js'), 'utf8');
+  assert.match(md, /injectCitationChips/);
+  assert.match(citHelpers, /HTML_CODE_/);
 });
 
 test('parsePreStreamError maps 404, 409 busy, and 409 invalid_request cleanly', async () => {
@@ -307,4 +309,140 @@ test('runMockStream handles mock noinfo case cleanly', async () => {
   assert.deepEqual(srcEv?.payload?.citations, []);
   const deltaEv = events.find((e) => e.type === 'delta');
   assert.match(deltaEv?.payload?.content || '', /couldn't find enough information/i);
+});
+
+import {
+  normalizePapersList,
+  getPaperTintIndex,
+  groupCitationsByPaper,
+  resolveCitationTarget,
+  togglePaperSelection,
+  injectCitationChips,
+} from '../src/components/chat/citationHelpers.js';
+
+test('injectCitationChips parses multi-paper, single-paper, adjacent, shielded, and unknown chips', () => {
+  const papers = [
+    { index: 1, paper_id: 'p1', title: 'Alpha Attention' },
+    { index: 2, paper_id: 'p2', title: 'Beta Transformers' },
+  ];
+
+  const html1 = injectCitationChips('<p>See [P2 p.4]</p>', { papers });
+  assert.match(html1, /class="rc-inline-cite paper rc-cite-tint-2"/);
+  assert.match(html1, />P2 · p\.4<\/button>/);
+
+  const html2 = injectCitationChips('<p>See [P2 p.4 · Methods]</p>', { papers });
+  assert.match(html2, /data-cite-section="Methods"/);
+  assert.match(html2, /title="Beta Transformers · p\.4 · Methods"/);
+  assert.match(html2, />P2 · p\.4<\/button>/);
+
+  const htmlSingle = injectCitationChips('<p>Single [p.4]</p>', { papers });
+  assert.match(htmlSingle, /class="rc-inline-cite paper" data-cite-type="paper" data-cite-page="4">p\.4<\/button>/);
+
+  const htmlAdj = injectCitationChips('<p>Compare [P1 p.3][P2 p.5]</p>', { papers });
+  assert.match(htmlAdj, /data-cite-paper-idx="1"[^>]*data-cite-page="3"/);
+  assert.match(htmlAdj, /data-cite-paper-idx="2"[^>]*data-cite-page="5"/);
+
+  const htmlCode = injectCitationChips('<p><code>[P1 p.3]</code></p><pre><code>[P2 p.4]</code></pre>', { papers });
+  assert.doesNotMatch(htmlCode, /rc-inline-cite/);
+
+  const htmlUnknown = injectCitationChips('<p>Unknown [P9 p.2]</p>', { papers });
+  assert.match(htmlUnknown, /<span class="rc-inline-cite paper untinted"/);
+  assert.doesNotMatch(htmlUnknown, /<button/);
+
+  const htmlLegacy = injectCitationChips('<p>Legacy [P2 p.4]</p>', { papers: [] });
+  assert.match(htmlLegacy, /<span class="rc-inline-cite paper untinted"/);
+});
+
+test('normalizePapersList and normalizeSseEvent handle both naming variants, missing arrays, and legacy messages', () => {
+  assert.deepEqual(
+    normalizePapersList([{ index: 1, paper_id: 'p1', title: 'Paper One' }]),
+    [{ paperId: 'p1', index: 1, title: 'Paper One' }]
+  );
+  assert.deepEqual(
+    normalizePapersList([{ paper_index: 2, paperId: 'p2', paper_title: 'Paper Two' }]),
+    [{ paperId: 'p2', index: 2, title: 'Paper Two' }]
+  );
+  assert.deepEqual(normalizePapersList(undefined), []);
+
+  const ev = normalizeSseEvent('sources', JSON.stringify({
+    citations: [{ chunk_id: 'c1', paper_id: 'p1', paper_index: 1, page: 3 }],
+    paper_ids: ['p1', 'p2'],
+    papers: [{ index: 1, paper_id: 'p1', title: 'One' }],
+    skipped_papers: [{ paper_id: 'p2', reason: 'Unreadable' }],
+  }));
+  assert.equal(ev.payload.papers[0].paperId, 'p1');
+  assert.equal(ev.payload.skipped_papers.length, 1);
+
+  const legacyEv = normalizeSseEvent('sources', JSON.stringify({ citations: [{ page: 2 }] }));
+  assert.deepEqual(legacyEv.payload.papers, []);
+  assert.deepEqual(legacyEv.payload.paper_ids, []);
+  assert.deepEqual(legacyEv.payload.skipped_papers, []);
+});
+
+test('getPaperTintIndex is stable and cycles safely beyond 5', () => {
+  assert.equal(getPaperTintIndex(1), 1);
+  assert.equal(getPaperTintIndex(5), 5);
+  assert.equal(getPaperTintIndex(6), 1);
+  assert.equal(getPaperTintIndex(7), 2);
+  assert.equal(getPaperTintIndex(0), null);
+});
+
+test('groupCitationsByPaper groups citations by paper in paper order', () => {
+  const papers = [
+    { index: 1, paper_id: 'p1', title: 'First' },
+    { index: 2, paper_id: 'p2', title: 'Second' },
+  ];
+  const cits = [
+    { chunk_id: 'c2', paper_id: 'p2', paper_index: 2, page: 5 },
+    { chunk_id: 'c1', paper_id: 'p1', paper_index: 1, page: 2 },
+    { chunk_id: 'c3', paper_id: 'p1', paper_index: 1, page: 4 },
+  ];
+  const groups = groupCitationsByPaper(cits, papers);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].paperId, 'p1');
+  assert.equal(groups[0].items.length, 2);
+  assert.equal(groups[1].paperId, 'p2');
+  assert.equal(groups[1].items.length, 1);
+});
+
+test('togglePaperSelection enforces max 5 limit and ChatMessage hides Retry for invalid_request', () => {
+  let sel = ['p1', 'p2', 'p3', 'p4', 'p5'];
+  assert.deepEqual(togglePaperSelection(sel, 'p6', 5), sel);
+  sel = togglePaperSelection(sel, 'p3', 5);
+  assert.equal(sel.length, 4);
+  sel = togglePaperSelection(sel, 'p6', 5);
+  assert.equal(sel.length, 5);
+
+  const chatMsgSrc = fs.readFileSync(path.join(chatDir, 'ChatMessage.jsx'), 'utf8');
+  assert.match(chatMsgSrc, /errorInfo\.code !== 'invalid_request'/);
+});
+
+test('resolveCitationTarget maps clicked chip to paperId, page, and section', () => {
+  const papers = [
+    { index: 1, paper_id: 'p1', title: 'Alpha' },
+    { index: 2, paper_id: 'p2', title: 'Beta' },
+  ];
+  const citations = [
+    { chunk_id: 'c2', paper_id: 'p2', paper_index: 2, paper_title: 'Beta', page: 5, section: 'Experiments', excerpt: 'Result' },
+  ];
+  const target = resolveCitationTarget({ paperIndex: 2, paperId: 'p2', page: 5, section: 'Experiments' }, citations, papers);
+  assert.equal(target.paperId, 'p2');
+  assert.equal(target.page, 5);
+  assert.equal(target.section, 'Experiments');
+});
+
+test('runMockStream handles mock multi case with 3 papers, 1 skipped, and P1..P3 citations', async () => {
+  const events = [];
+  await runMockStream({
+    query: 'mock multi',
+    mode: 'auto',
+    onEvent: (ev) => events.push(ev),
+  });
+  const srcEv = events.find((e) => e.type === 'sources');
+  assert.equal(srcEv.payload.papers.length, 3);
+  assert.equal(srcEv.payload.skipped_papers.length, 1);
+  const fullText = events.filter((e) => e.type === 'delta').map((e) => e.payload.content).join('');
+  assert.match(fullText, /\[P1 p\.3\]/);
+  assert.match(fullText, /\[P2 p\.5 · Experiments\]/);
+  assert.match(fullText, /\[Web: arxiv\.org\]/);
 });

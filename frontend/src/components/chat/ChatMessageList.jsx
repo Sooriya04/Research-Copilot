@@ -17,6 +17,7 @@ export default function ChatMessageList({
   scopeMode = 'single',
   scopeTitle = '',
   paperCount = 0,
+  selectedPapers = [],
   onSendPrompt,
   onCopyMessage,
   onRegenerate,
@@ -166,6 +167,7 @@ export default function ChatMessageList({
                 isStreamingLast={streaming && idx === messages.length - 1}
                 isBusy={loading}
                 feedbackValue={feedbackMap[msg.id] || null}
+                selectedPapers={selectedPapers}
                 onCopy={() => onCopyMessage(msg.content, idx)}
                 onRegenerate={idx === lastAssistantIdx && activeThreadId ? onRegenerate : undefined}
                 onEditSave={msg.role === 'user' ? onEditSave : undefined}

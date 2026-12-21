@@ -247,6 +247,7 @@ export function normalizeChatCitations(citations, paper = null) {
         highlight_rects: Array.isArray(c.highlight_rects) ? c.highlight_rects : [],
         paper_id: c.paper_id || defaultPaperId,
         paper_title: c.paper_title || defaultPaperTitle,
+        paper_index: c.paper_index ?? c.index ?? null,
       };
     });
 }

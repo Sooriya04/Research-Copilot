@@ -15,6 +15,13 @@ import {
 } from 'lucide-react';
 import MarkdownRenderer from '../common/MarkdownRenderer';
 import { formatAutoModeTag } from './streamClient';
+import {
+  normalizePapersList,
+  getPaperTintIndex,
+  groupCitationsByPaper,
+  resolveCitationTarget,
+  truncateTitle,
+} from './citationHelpers';
 
 function isRealMessageId(id) {
   return typeof id === 'number' || /^\d+$/.test(String(id || ''));
@@ -46,6 +53,7 @@ function ChatMessage({
   isStreamingLast,
   isBusy = false,
   feedbackValue,
+  selectedPapers = [],
   onCopy,
   onRegenerate,
   onEditSave,
@@ -74,26 +82,40 @@ function ChatMessage({
 
   const citations = Array.isArray(msg.citations) ? msg.citations : [];
   const webSources = Array.isArray(msg.web_sources) ? msg.web_sources : [];
+  const papers = normalizePapersList(msg.papers);
+  const skippedPapers = Array.isArray(msg.skipped_papers) ? msg.skipped_papers : [];
+  const isMultiPaper = papers.length >= 2 || new Set(citations.map((c) => c.paper_id).filter(Boolean)).size >= 2;
   const totalSources = citations.length + webSources.length;
 
   const formattedTime = msg.timestamp
     ? new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : '';
 
-  const handleInlinePaperClick = ({ page, section }) => {
-    const match =
-      citations.find((c) => Number(c.page) === Number(page)) || {
-        page,
-        section,
-        paper_id: msg.paper_id || null,
-        paper_title: msg.paper_referenced || null,
-      };
-    if (onOpenCitationInReader && (match.paper_id || msg.paper_id)) {
-      onOpenCitationInReader(match);
+  const handleInlinePaperClick = (chip) => {
+    const target = resolveCitationTarget(
+      chip,
+      citations,
+      papers,
+      msg.paper_id || null,
+      msg.paper_referenced || null
+    );
+    if (onOpenCitationInReader && target.paperId) {
+      onOpenCitationInReader(target.citation);
     } else if (onOpenCitation) {
-      onOpenCitation(match);
+      onOpenCitation(target.citation);
     }
   };
+
+  const skippedTooltip = skippedPapers
+    .map((sp) => {
+      const pid = sp?.paper_id || sp?.paperId || '';
+      const found = (selectedPapers || []).find(
+        (p) => (p?.id || p?.paper_id || p?.paperId) === pid
+      );
+      const title = found?.title || pid || 'Unknown paper';
+      return sp?.reason ? `${title}: ${sp.reason}` : title;
+    })
+    .join('\n');
 
   const handleInlineWebClick = ({ domain, index }) => {
     let target = null;
@@ -226,6 +248,37 @@ function ChatMessage({
         </div>
       )}
 
+      {skippedPapers.length > 0 && (
+        <div className="rc-chat-skipped-note" title={skippedTooltip}>
+          Couldn&apos;t read {skippedPapers.length} {skippedPapers.length === 1 ? 'paper' : 'papers'}
+        </div>
+      )}
+
+      {papers.length >= 2 && (
+        <div className="rc-chat-papers-legend" role="list" aria-label="Cited papers">
+          {papers.map((p) => {
+            const tint = getPaperTintIndex(p.index);
+            return (
+              <button
+                key={p.paperId || p.index}
+                type="button"
+                role="listitem"
+                className={`rc-chat-paper-pill rc-cite-tint-${tint}`}
+                title={p.title}
+                onClick={() =>
+                  onOpenCitationInReader && p.paperId
+                    ? onOpenCitationInReader({ paper_id: p.paperId, paper_title: p.title, page: 1 })
+                    : onOpenCitation?.({ paper_id: p.paperId, paper_title: p.title, page: 1 })
+                }
+              >
+                <span className="rc-chat-paper-pill-idx">P{p.index}</span>
+                <span className="rc-chat-paper-pill-title">{truncateTitle(p.title, 32)}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {waitingFirstToken ? (
         <div className="rc-chat-status-line">
           {msg.statusMessage ? (
@@ -246,6 +299,7 @@ function ChatMessage({
           >
             <MarkdownRenderer
               content={renderedContent}
+              papers={papers}
               onPaperCitationClick={handleInlinePaperClick}
               onWebCitationClick={handleInlineWebClick}
             />
@@ -275,6 +329,7 @@ function ChatMessage({
             </button>
           ) : (
             msg.errorInfo.code !== 'busy' &&
+            msg.errorInfo.code !== 'invalid_request' &&
             msg.errorInfo.retryable !== false &&
             onRegenerate && (
               <button
@@ -361,45 +416,108 @@ function ChatMessage({
 
       {sourcesExpanded && totalSources > 0 && (
         <div className="rc-chat-sources-list">
-          {citations.map((c, idx) => (
-            <button
-              key={c.id || c.chunk_id || idx}
-              type="button"
-              className="rc-chat-source-row"
-              onClick={() =>
-                onOpenCitationInReader && (c.paper_id || msg.paper_id)
-                  ? onOpenCitationInReader(c)
-                  : onOpenCitation?.(c)
-              }
-            >
-              <div className="rc-chat-source-head">
-                <FileText size={12} />
-                <span className="rc-chat-source-title">
-                  {c.paper_title || msg.paper_referenced || 'Paper'}
-                </span>
-                <span className="rc-chat-source-loc">
-                  p.{c.page || 1}{c.section ? ` · ${c.section}` : ''}
-                </span>
-              </div>
-              {c.excerpt && <div className="rc-chat-source-excerpt">{c.excerpt}</div>}
-            </button>
-          ))}
+          {isMultiPaper ? (
+            <>
+              {groupCitationsByPaper(citations, papers).map((grp) => (
+                <div key={grp.key} className="rc-chat-sources-group">
+                  <div className={`rc-chat-sources-group-header rc-cite-tint-${grp.tintIndex}`}>
+                    <span className="rc-chat-paper-pill-idx">P{grp.paperIndex}</span>
+                    <span className="rc-chat-sources-group-title" title={grp.title}>
+                      {grp.title}
+                    </span>
+                    <span className="rc-chat-sources-group-count">{grp.items.length}</span>
+                  </div>
+                  {grp.items.map((c, idx) => (
+                    <button
+                      key={c.id || c.chunk_id || idx}
+                      type="button"
+                      className="rc-chat-source-row"
+                      onClick={() =>
+                        onOpenCitationInReader && (c.paper_id || grp.paperId || msg.paper_id)
+                          ? onOpenCitationInReader({ ...c, paper_id: c.paper_id || grp.paperId })
+                          : onOpenCitation?.(c)
+                      }
+                    >
+                      <div className="rc-chat-source-head">
+                        <FileText size={12} />
+                        <span className="rc-chat-source-title">
+                          p.{c.page || 1}{c.section ? ` · ${c.section}` : ''}
+                        </span>
+                      </div>
+                      {c.excerpt && <div className="rc-chat-source-excerpt">{c.excerpt}</div>}
+                    </button>
+                  ))}
+                </div>
+              ))}
 
-          {webSources.map((w, idx) => (
-            <a
-              key={w.url || idx}
-              href={/^https?:\/\//i.test(w.url || '') ? w.url : '#'}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="rc-chat-source-row web"
-            >
-              <div className="rc-chat-source-head">
-                <Globe size={12} />
-                <span className="rc-chat-source-title">{w.title || w.domain || w.url}</span>
-                {w.domain && <span className="rc-chat-source-loc">{w.domain}</span>}
-              </div>
-            </a>
-          ))}
+              {webSources.length > 0 && (
+                <div className="rc-chat-sources-group">
+                  <div className="rc-chat-sources-group-header web">
+                    <Globe size={12} />
+                    <span className="rc-chat-sources-group-title">Web sources</span>
+                    <span className="rc-chat-sources-group-count">{webSources.length}</span>
+                  </div>
+                  {webSources.map((w, idx) => (
+                    <a
+                      key={w.url || idx}
+                      href={/^https?:\/\//i.test(w.url || '') ? w.url : '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rc-chat-source-row web"
+                    >
+                      <div className="rc-chat-source-head">
+                        <Globe size={12} />
+                        <span className="rc-chat-source-title">{w.title || w.domain || w.url}</span>
+                        {w.domain && <span className="rc-chat-source-loc">{w.domain}</span>}
+                      </div>
+                    </a>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {citations.map((c, idx) => (
+                <button
+                  key={c.id || c.chunk_id || idx}
+                  type="button"
+                  className="rc-chat-source-row"
+                  onClick={() =>
+                    onOpenCitationInReader && (c.paper_id || msg.paper_id)
+                      ? onOpenCitationInReader(c)
+                      : onOpenCitation?.(c)
+                  }
+                >
+                  <div className="rc-chat-source-head">
+                    <FileText size={12} />
+                    <span className="rc-chat-source-title">
+                      {c.paper_title || msg.paper_referenced || 'Paper'}
+                    </span>
+                    <span className="rc-chat-source-loc">
+                      p.{c.page || 1}{c.section ? ` · ${c.section}` : ''}
+                    </span>
+                  </div>
+                  {c.excerpt && <div className="rc-chat-source-excerpt">{c.excerpt}</div>}
+                </button>
+              ))}
+
+              {webSources.map((w, idx) => (
+                <a
+                  key={w.url || idx}
+                  href={/^https?:\/\//i.test(w.url || '') ? w.url : '#'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rc-chat-source-row web"
+                >
+                  <div className="rc-chat-source-head">
+                    <Globe size={12} />
+                    <span className="rc-chat-source-title">{w.title || w.domain || w.url}</span>
+                    {w.domain && <span className="rc-chat-source-loc">{w.domain}</span>}
+                  </div>
+                </a>
+              ))}
+            </>
+          )}
         </div>
       )}
     </div>

@@ -8,10 +8,10 @@ const SINGLE_SUGGESTIONS = [
 ];
 
 const MULTI_SUGGESTIONS = [
-  'Compare the core methods across these papers',
-  'What are the shared limitations?',
-  'Which benchmarks and metrics do they use?',
-  'Synthesize the main empirical findings',
+  'How do these papers differ in their approach?',
+  'Which paper has the strongest results, and why?',
+  'What do these papers agree on?',
+  'What gaps remain across these papers?',
 ];
 
 const LIBRARY_SUGGESTIONS = [
@@ -36,7 +36,7 @@ export default function EmptyState({
     heading = 'Whole library';
     subtitle = 'Ask questions across your saved papers and research collection.';
     suggestions = LIBRARY_SUGGESTIONS;
-  } else if (scopeMode === 'selected' && paperCount > 1) {
+  } else if (paperCount > 1) {
     heading = `${paperCount} selected papers`;
     subtitle = 'Compare methods, baselines, and findings across your selection.';
     suggestions = MULTI_SUGGESTIONS;

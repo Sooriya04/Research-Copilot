@@ -11,6 +11,24 @@
  * @typedef {{ status?: string, message_id?: string | number, usage?: Object, model?: string, provider?: string }} DonePayload
  */
 
+import {
+  normalizePapersList,
+  getPaperTintIndex,
+  groupCitationsByPaper,
+  resolveCitationTarget,
+  togglePaperSelection,
+  injectCitationChips,
+} from './citationHelpers.js';
+
+export {
+  normalizePapersList,
+  getPaperTintIndex,
+  groupCitationsByPaper,
+  resolveCitationTarget,
+  togglePaperSelection,
+  injectCitationChips,
+};
+
 const MODEL_CACHE_TTL_MS = 5 * 60 * 1000;
 const modelCache = new Map();
 
@@ -76,6 +94,9 @@ export function normalizeSseEvent(rawEvent, rawData) {
         web_sources: Array.isArray(parsed.web_sources) ? parsed.web_sources : [],
         mode_used: typeof parsed.mode_used === 'string' ? parsed.mode_used : '',
         router_reason: typeof parsed.router_reason === 'string' ? parsed.router_reason : '',
+        paper_ids: Array.isArray(parsed.paper_ids) ? parsed.paper_ids : [],
+        papers: normalizePapersList(parsed.papers),
+        skipped_papers: Array.isArray(parsed.skipped_papers) ? parsed.skipped_papers : [],
       },
     };
   }
@@ -264,6 +285,97 @@ export async function runMockStream({ query = '', mode = 'auto', provider = 'agy
 
   onEvent({ type: 'status', payload: { stage: 'retrieving', message: 'Searching paper chunks…' } });
   await waitMs(220, signal);
+
+  if (qLower.includes('mock multi')) {
+    onEvent({ type: 'status', payload: { stage: 'retrieving_paper', message: 'Searching 3 papers...' } });
+    await waitMs(180, signal);
+    onEvent({ type: 'status', payload: { stage: 'retrieving_paper', message: 'Skipped 1 paper (could not be read)' } });
+    await waitMs(160, signal);
+
+    onEvent({
+      type: 'sources',
+      payload: {
+        mode_used: mode === 'paper' ? 'paper' : 'research',
+        router_reason: mode === 'auto' ? 'Auto selected multi-paper + web' : '',
+        paper_ids: ['mock-p1', 'mock-p2', 'mock-p3'],
+        papers: [
+          { index: 1, paper_id: 'mock-p1', title: 'Sparse Attention for Long Contexts' },
+          { index: 2, paper_id: 'mock-p2', title: 'FlashAttention-3: Fast and Accurate' },
+          { index: 3, paper_id: 'mock-p3', title: 'Ring Attention with Blockwise Transformers' },
+        ],
+        skipped_papers: [
+          { paper_id: 'mock-p4', reason: 'Could not index or read paper' },
+        ],
+        citations: [
+          {
+            chunk_id: 'mock-m1',
+            paper_id: 'mock-p1',
+            paper_title: 'Sparse Attention for Long Contexts',
+            paper_index: 1,
+            page: 3,
+            section: 'Architecture',
+            score: 0.94,
+            excerpt: 'Block-sparse attention lowers KV-cache memory by 4.2x on 64k sequences.',
+          },
+          {
+            chunk_id: 'mock-m2',
+            paper_id: 'mock-p2',
+            paper_title: 'FlashAttention-3: Fast and Accurate',
+            paper_index: 2,
+            page: 5,
+            section: 'Experiments',
+            score: 0.91,
+            excerpt: 'Asynchronous warp specialization achieves 740 TFLOPS on H100 GPUs.',
+          },
+          {
+            chunk_id: 'mock-m3',
+            paper_id: 'mock-p3',
+            paper_title: 'Ring Attention with Blockwise Transformers',
+            paper_index: 3,
+            page: 2,
+            section: 'Method',
+            score: 0.87,
+            excerpt: 'Ring communication overlaps key-value block transfers with attention computation.',
+          },
+        ],
+        web_sources:
+          mode === 'paper'
+            ? []
+            : [
+                {
+                  title: 'Long-Context Attention Survey (2025)',
+                  url: 'https://arxiv.org/abs/2501.00002',
+                  domain: 'arxiv.org',
+                },
+              ],
+      },
+    });
+
+    const multiTokens = [
+      'Across the three papers, **Sparse Attention** reduces KV memory [P1 p.3] ',
+      'while **FlashAttention-3** maximizes GPU tensor-core throughput [P2 p.5 · Experiments].\n\n',
+      'For distributed training across devices, **Ring Attention** overlaps communication with blockwise compute [P3 p.2]. ',
+      mode === 'paper'
+        ? 'All claims are grounded in the selected papers.\n'
+        : 'Recent benchmarks also confirm these scaling trends [Web: arxiv.org].\n',
+    ];
+    for (const chunk of multiTokens) {
+      await waitMs(80, signal);
+      onEvent({ type: 'delta', payload: { content: chunk } });
+    }
+    mockMsgSeq += 1;
+    onEvent({
+      type: 'done',
+      payload: {
+        status: 'completed',
+        message_id: mockMsgSeq,
+        model,
+        provider,
+        usage: { duration_ms: 1120 },
+      },
+    });
+    return;
+  }
 
   if (qLower.includes('mock noinfo')) {
     onEvent({

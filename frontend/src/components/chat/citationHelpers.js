@@ -1,0 +1,238 @@
+/**
+ * Pure multi-paper citation, grouping, tinting, and scope-limit helpers.
+ * Kept framework-free so both React components and node --test can import directly.
+ */
+
+export const MAX_CHAT_PAPERS = 5;
+
+/**
+ * Normalize backend `papers[]` array into `[{ paperId, index, title }]`.
+ * Tolerates both `{index, paper_id, title}` and `{paper_index, paper_title, paperId}`,
+ * as well as missing/non-array inputs.
+ */
+export function normalizePapersList(papers) {
+  if (!Array.isArray(papers)) return [];
+  const out = [];
+  for (let i = 0; i < papers.length; i += 1) {
+    const p = papers[i];
+    if (!p || typeof p !== 'object') continue;
+    const rawIdx = p.index ?? p.paper_index;
+    const parsedIdx = Number.parseInt(rawIdx, 10);
+    const index = Number.isFinite(parsedIdx) && parsedIdx > 0 ? parsedIdx : i + 1;
+    const paperId = p.paper_id || p.paperId || p.id || null;
+    const title = p.title || p.paper_title || paperId || `Paper ${index}`;
+    out.push({ paperId, index, title });
+  }
+  return out;
+}
+
+/**
+ * Stable 1..5 tint slot for a 1-based paper index, cycling safely beyond 5.
+ * Returns null if index is not a positive integer.
+ */
+export function getPaperTintIndex(paperIndex) {
+  const n = Number.parseInt(paperIndex, 10);
+  if (!Number.isFinite(n) || n < 1) return null;
+  return ((n - 1) % 5) + 1;
+}
+
+export function truncateTitle(title, maxLen = 60) {
+  const s = String(title || '').trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+function escapeAttr(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Replace inline citation tags outside <pre>/<code> blocks with clickable chips.
+ * Supports multi-paper `[P2 p.4]` / `[P2 p.4 · Methods]`, single-paper `[p.4]` / `[p.4 · Methods]`,
+ * and web `[Web: domain]` / `[Web Source N]`.
+ */
+export function injectCitationChips(
+  html,
+  { papers = [], enablePaper = true, enableWeb = true } = {}
+) {
+  if (!html) return '';
+  if (!enablePaper && !enableWeb) return html;
+
+  const normPapers = normalizePapersList(papers);
+  const paperByIndex = new Map(normPapers.map((p) => [p.index, p]));
+
+  const preStash = [];
+  let out = String(html).replace(/<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>/gi, (m) => {
+    const ph = `@@@HTML_CODE_${preStash.length}@@@`;
+    preStash.push(m);
+    return ph;
+  });
+
+  if (enablePaper) {
+    // Multi-paper: [P2 p.4] or [P2 p.4 · Methods]
+    out = out.replace(
+      /\[P(\d+)\s+p\.?\s*(\d+)(?:\s*[·•-]\s*([^\]]+))?\]/gi,
+      (_, pIdxRaw, page, section) => {
+        const pIdx = Number.parseInt(pIdxRaw, 10);
+        const sec = (section || '').trim();
+        const label = `P${pIdx} · p.${page}`;
+        const resolved = paperByIndex.get(pIdx);
+
+        if (!resolved) {
+          const tip = sec ? `p.${page} · ${sec}` : `p.${page}`;
+          return `<span class="rc-inline-cite paper untinted" title="${escapeAttr(tip)}">${label}</span>`;
+        }
+
+        const tint = getPaperTintIndex(pIdx);
+        const shortTitle = truncateTitle(resolved.title, 60);
+        const tip = sec
+          ? `${shortTitle} · p.${page} · ${sec}`
+          : `${shortTitle} · p.${page}`;
+        const secAttr = sec ? ` data-cite-section="${escapeAttr(sec)}"` : '';
+        const pidAttr = resolved.paperId ? ` data-cite-paper-id="${escapeAttr(resolved.paperId)}"` : '';
+        return `<button type="button" class="rc-inline-cite paper rc-cite-tint-${tint}" data-cite-type="paper" data-cite-paper-idx="${pIdx}"${pidAttr} data-cite-page="${page}"${secAttr} title="${escapeAttr(tip)}">${label}</button>`;
+      }
+    );
+
+    // Single-paper: [p.4] or [p.4 · Methods]
+    out = out.replace(
+      /\[p\.?\s*(\d+)(?:\s*[·•-]\s*([^\]]+))?\]/gi,
+      (_, page, section) => {
+        const sec = (section || '').trim();
+        const secAttr = sec ? ` data-cite-section="${escapeAttr(sec)}"` : '';
+        const label = sec ? `p.${page} · ${sec}` : `p.${page}`;
+        return `<button type="button" class="rc-inline-cite paper" data-cite-type="paper" data-cite-page="${page}"${secAttr}>${label}</button>`;
+      }
+    );
+  }
+
+  if (enableWeb) {
+    out = out.replace(/\[Web:\s*([^\]]+)\]/gi, (_, domain) => {
+      const cleanDom = domain.trim();
+      return `<button type="button" class="rc-inline-cite web" data-cite-type="web" data-cite-domain="${escapeAttr(cleanDom)}"><span class="rc-inline-cite-globe" aria-hidden="true">🌐</span><span>${cleanDom}</span></button>`;
+    });
+
+    out = out.replace(/\[Web Source\s+(\d+)\]/gi, (_, idx) => {
+      return `<button type="button" class="rc-inline-cite web" data-cite-type="web-idx" data-cite-index="${idx}"><span class="rc-inline-cite-globe" aria-hidden="true">🌐</span><span>Web ${idx}</span></button>`;
+    });
+  }
+
+  return out.replace(/@@@HTML_CODE_(\d+)@@@/g, (_, idx) => preStash[Number(idx)] || '');
+}
+
+/**
+ * Resolve a clicked inline citation chip to a target `{ paperId, page, section, title, citation }`.
+ */
+export function resolveCitationTarget(
+  chip,
+  citations = [],
+  papers = [],
+  fallbackPaperId = null,
+  fallbackPaperTitle = null
+) {
+  const page = Number(chip?.page) || 1;
+  const section = chip?.section || '';
+  const paperIndex = chip?.paperIndex != null ? Number(chip.paperIndex) : null;
+  const normPapers = normalizePapersList(papers);
+  const paperMeta =
+    (paperIndex != null ? normPapers.find((p) => p.index === paperIndex) : null) ||
+    (chip?.paperId ? normPapers.find((p) => p.paperId === chip.paperId) : null) ||
+    null;
+
+  const targetPaperId = chip?.paperId || paperMeta?.paperId || null;
+
+  const match =
+    (Array.isArray(citations)
+      ? citations.find((c) => {
+          const samePage = Number(c.page) === page;
+          if (!samePage) return false;
+          if (paperIndex != null && c.paper_index != null) {
+            return Number(c.paper_index) === paperIndex;
+          }
+          if (targetPaperId && c.paper_id) {
+            return c.paper_id === targetPaperId;
+          }
+          return true;
+        })
+      : null) || null;
+
+  const resolvedPaperId =
+    match?.paper_id || targetPaperId || (paperIndex == null ? fallbackPaperId : null);
+  const resolvedTitle =
+    match?.paper_title || paperMeta?.title || (paperIndex == null ? fallbackPaperTitle : null);
+
+  return {
+    paperId: resolvedPaperId,
+    paperIndex: match?.paper_index ?? paperIndex,
+    page: match?.page || page,
+    section: match?.section || section,
+    title: resolvedTitle,
+    excerpt: match?.excerpt || match?.quote || '',
+    highlight_rects: match?.highlight_rects || [],
+    citation: match || {
+      page,
+      section,
+      paper_id: resolvedPaperId,
+      paper_title: resolvedTitle,
+      paper_index: paperIndex,
+      excerpt: '',
+    },
+  };
+}
+
+/**
+ * Group citations by paper for multi-paper sources list.
+ * Preserves paper order from `papers` when available.
+ */
+export function groupCitationsByPaper(citations = [], papers = []) {
+  const normPapers = normalizePapersList(papers);
+  const metaById = new Map();
+  const metaByIndex = new Map();
+  for (const p of normPapers) {
+    if (p.paperId) metaById.set(p.paperId, p);
+    metaByIndex.set(p.index, p);
+  }
+
+  const groups = new Map();
+  for (const c of citations || []) {
+    if (!c) continue;
+    const pIdx = c.paper_index != null ? Number(c.paper_index) : null;
+    const meta =
+      (pIdx != null ? metaByIndex.get(pIdx) : null) ||
+      (c.paper_id ? metaById.get(c.paper_id) : null) ||
+      null;
+    const key = c.paper_id || (meta ? `idx:${meta.index}` : `title:${c.paper_title || 'Paper'}`);
+    if (!groups.has(key)) {
+      const idx = meta?.index ?? pIdx ?? groups.size + 1;
+      groups.set(key, {
+        key,
+        paperId: c.paper_id || meta?.paperId || null,
+        paperIndex: idx,
+        tintIndex: getPaperTintIndex(idx),
+        title: c.paper_title || meta?.title || `Paper ${idx}`,
+        items: [],
+      });
+    }
+    groups.get(key).items.push(c);
+  }
+
+  return Array.from(groups.values()).sort((a, b) => (a.paperIndex || 99) - (b.paperIndex || 99));
+}
+
+/**
+ * Enforce max-5 paper selection limit for UI checkboxes.
+ */
+export function togglePaperSelection(selectedIds = [], paperId, max = MAX_CHAT_PAPERS) {
+  const list = Array.isArray(selectedIds) ? selectedIds : [];
+  if (list.includes(paperId)) {
+    return list.filter((id) => id !== paperId);
+  }
+  if (list.length >= max) {
+    return list;
+  }
+  return [...list, paperId];
+}

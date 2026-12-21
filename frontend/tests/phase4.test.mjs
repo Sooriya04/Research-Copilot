@@ -121,7 +121,7 @@ test('ChatView composes modular chat components with stop, retry, citations, str
   assert.ok(sidebarSrc.includes('New chat'));
 
   const ctxSrc = fs.readFileSync(path.resolve('src/components/chat/ContextChip.jsx'), 'utf8');
-  assert.ok(ctxSrc.includes('multi-paper RAG not yet supported'));
+  assert.ok(ctxSrc.includes('Up to 5 papers'));
 
   const msgSrc = fs.readFileSync(path.resolve('src/components/chat/ChatMessage.jsx'), 'utf8');
   assert.ok(msgSrc.includes('rc-chat-sources-toggle'));

@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { BookOpen, ChevronDown, Layers, Library, X, Check, AlertTriangle } from 'lucide-react';
+import { BookOpen, ChevronDown, Layers, Library, X, Check } from 'lucide-react';
 import { MAX_SELECTED_PAPERS, getPaperIdentity } from '../../utils/researchState';
 
 export default function ContextChip({
@@ -46,7 +46,7 @@ export default function ContextChip({
     const firstPaper =
       selectedPapers.find((p) => getPaperIdentity(p) === paperIds[0]) || activeReaderPaper;
     label = firstPaper?.title || 'Selected papers';
-    if (count > 1) badge = `${count}`;
+    if (count > 1) badge = `${count} papers`;
   } else if (activeReaderPaper) {
     label = activeReaderPaper.title;
   }
@@ -126,16 +126,14 @@ export default function ContextChip({
               <button
                 type="button"
                 role="radio"
-                aria-checked={scopeMode === 'library'}
-                className={`rc-chat-scope-option ${scopeMode === 'library' ? 'active' : ''}`}
-                onClick={() => {
-                  onSelectScopeMode('library');
-                  setOpen(false);
-                }}
+                aria-checked={false}
+                disabled
+                title="Whole library scope coming soon"
+                className="rc-chat-scope-option disabled"
               >
                 <Library size={13} />
                 <span>Whole library</span>
-                {scopeMode === 'library' && <Check size={13} className="rc-chat-scope-check" />}
+                <span className="rc-chat-scope-soon">Coming soon</span>
               </button>
             </div>
           </div>
@@ -158,28 +156,22 @@ export default function ContextChip({
                     return (
                       <label
                         key={pId}
-                        className={`rc-chat-selected-row ${checked ? 'primary' : ''}`}
+                        className={`rc-chat-selected-row ${checked ? 'primary' : ''} ${atLimit ? 'disabled' : ''}`}
+                        title={atLimit ? 'Up to 5 papers' : p.title}
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           disabled={atLimit}
+                          title={atLimit ? 'Up to 5 papers' : undefined}
                           onChange={() => onTogglePaperId(pId, p)}
                         />
-                        <span className="rc-chat-selected-title" title={p.title}>
+                        <span className="rc-chat-selected-title" title={atLimit ? 'Up to 5 papers' : p.title}>
                           {p.title}
                         </span>
                       </label>
                     );
                   })}
-                </div>
-              )}
-              {count > 1 && (
-                <div className="rc-chat-rag-note">
-                  <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: 1 }} />
-                  <span>
-                    Grounded on primary paper; multi-paper RAG not yet supported by the backend.
-                  </span>
                 </div>
               )}
             </div>
