@@ -106,8 +106,10 @@ test('ChatView composes modular chat components with stop, retry, citations, str
   assert.ok(chatSrc.includes('handleStop'));
   assert.ok(chatSrc.includes('handleRegenerate'));
   assert.ok(chatSrc.includes('loadedWsKeyRef'));
-  assert.ok(chatSrc.includes('/api/v1/chat/stream'));
-  assert.ok(chatSrc.includes('/api/v1/chat/message'));
+  const streamSrc = fs.readFileSync(path.resolve('src/components/chat/streamClient.js'), 'utf8');
+  assert.ok(chatSrc.includes('sendChatWithStreamFallback'));
+  assert.ok(streamSrc.includes('/api/v1/chat/stream'));
+  assert.ok(streamSrc.includes('/api/v1/chat/message'));
   assert.ok(chatSrc.includes('/api/v1/settings/providers'));
   assert.ok(chatSrc.includes('ModelConfigModal'));
   assert.ok(chatSrc.includes('EvidenceInspectionPanel'));

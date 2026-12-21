@@ -265,6 +265,27 @@ export async function runMockStream({ query = '', mode = 'auto', provider = 'agy
   onEvent({ type: 'status', payload: { stage: 'retrieving', message: 'Searching paper chunks…' } });
   await waitMs(220, signal);
 
+  if (qLower.includes('mock noinfo')) {
+    onEvent({
+      type: 'sources',
+      payload: {
+        mode_used: mode === 'paper' ? 'paper' : 'paper',
+        router_reason: 'paper-structure query',
+        citations: [],
+        web_sources: [],
+      },
+    });
+    const guard = "I couldn't find enough information about this in the paper.";
+    await waitMs(80, signal);
+    onEvent({ type: 'delta', payload: { content: guard } });
+    mockMsgSeq += 1;
+    onEvent({
+      type: 'done',
+      payload: { status: 'completed', message_id: mockMsgSeq, model, provider },
+    });
+    return;
+  }
+
   if (qLower.includes('mock error bad_key')) {
     onEvent({
       type: 'error',
@@ -355,6 +376,82 @@ async function* _mockGenerator({ query = '', mode = 'auto', provider = 'agy', mo
   for (const ev of queue) {
     yield ev;
   }
+}
+
+export function buildStreamRequestBody({
+  threadId,
+  messages,
+  provider,
+  model,
+  mode = 'auto',
+  primaryPaperId = null,
+  paperIds = [],
+  paperTitle = null,
+} = {}) {
+  const body = {
+    thread_id: threadId || undefined,
+    messages: messages || [],
+    mode: mode || 'auto',
+  };
+  if (provider) body.provider = provider;
+  if (model) body.model = model;
+  if (paperTitle) body.paper_referenced = paperTitle;
+  if (primaryPaperId) body.paper_id = primaryPaperId;
+  if (Array.isArray(paperIds) && paperIds.length > 0) {
+    body.paper_ids = paperIds;
+  }
+  return body;
+}
+
+export async function* streamChatSend(body = {}, { signal, fetchFn = fetch } = {}) {
+  const res = await fetchFn('/api/v1/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify(body || {}),
+  });
+  if (!res.ok) {
+    throw await parsePreStreamError(res);
+  }
+  if (!res.body) {
+    throw new ChatApiError('provider_error', 'Empty stream response body', res.status);
+  }
+  yield* iterateSseStream(res.body, signal);
+}
+
+export async function sendChatWithStreamFallback({
+  streamBody,
+  fallbackPayload,
+  signal,
+  fetchFn = fetch,
+  onEvent,
+}) {
+  try {
+    for await (const ev of streamChatSend(streamBody, { signal, fetchFn })) {
+      if (onEvent) onEvent(ev);
+    }
+    return { transport: 'stream' };
+  } catch (err) {
+    if (err?.status !== 404 && err?.status !== 405) {
+      throw err;
+    }
+    const res = await fetchFn('/api/v1/chat/message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal,
+      body: JSON.stringify(fallbackPayload),
+    });
+    if (!res.ok) {
+      throw await parsePreStreamError(res);
+    }
+    return { transport: 'legacy', data: await res.json() };
+  }
+}
+
+export function formatAutoModeTag(modeUsed, routerReason) {
+  if (!modeUsed) return '';
+  const scopeLabel = modeUsed === 'research' ? 'searched paper + web' : 'searched paper only';
+  return routerReason ? `Auto → ${scopeLabel}: ${routerReason}` : `Auto → ${scopeLabel}`;
 }
 
 export async function* streamRegenerate(threadId, body = {}, { signal, fetchFn = fetch } = {}) {

@@ -13,6 +13,9 @@ import {
   uiFeedbackToValue,
   apiFeedbackToUi,
   parsePreStreamError,
+  buildStreamRequestBody,
+  sendChatWithStreamFallback,
+  formatAutoModeTag,
 } from '../src/components/chat/streamClient.js';
 
 const chatDir = path.resolve(process.cwd(), 'src/components/chat');
@@ -202,4 +205,106 @@ test('ChatView wires SSE regenerate, PUT edit, and server feedback without local
   assert.match(chatView, /streamEdit/);
   assert.match(chatView, /sendFeedback/);
   assert.match(chatView, /reconcileThreadMessageIds/);
+});
+
+test('paper-scoped send hits /chat/stream with paper_id, paper_ids, mode and never /chat/message', async () => {
+  const calls = [];
+  const encoder = new TextEncoder();
+  const streamBody = buildStreamRequestBody({
+    threadId: 't-1',
+    messages: [{ role: 'user', content: 'Summarize' }],
+    provider: 'agy',
+    model: 'gemini-4-hydrogen-medium',
+    mode: 'paper',
+    primaryPaperId: 'p-1',
+    paperIds: ['p-1', 'p-2'],
+    paperTitle: 'Paper One',
+  });
+  assert.equal(streamBody.paper_id, 'p-1');
+  assert.deepEqual(streamBody.paper_ids, ['p-1', 'p-2']);
+  assert.equal(streamBody.mode, 'paper');
+
+  const events = [];
+  const res = await sendChatWithStreamFallback({
+    streamBody,
+    fallbackPayload: {},
+    onEvent: (ev) => events.push(ev),
+    fetchFn: async (url, init) => {
+      calls.push({ url, body: JSON.parse(init.body) });
+      return {
+        ok: true,
+        status: 200,
+        body: new ReadableStream({
+          start(c) {
+            c.enqueue(encoder.encode('event: status\ndata: {"stage":"routing","message":"Routing"}\n\n'));
+            c.enqueue(encoder.encode('event: sources\ndata: {"citations":[{"chunk_id":"c1","page":2}],"web_sources":[],"mode_used":"paper","router_reason":"mode: paper"}\n\n'));
+            c.enqueue(encoder.encode('event: delta\ndata: {"content":"Answer"}\n\n'));
+            c.enqueue(encoder.encode('event: done\ndata: {"status":"completed","message_id":99}\n\n'));
+            c.close();
+          },
+        }),
+      };
+    },
+  });
+
+  assert.equal(res.transport, 'stream');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/api/v1/chat/stream');
+  assert.equal(calls[0].body.paper_id, 'p-1');
+  const types = events.map((e) => e.type);
+  assert.ok(types.indexOf('sources') < types.indexOf('delta'));
+});
+
+test('404/405 from /chat/stream triggers /chat/message fallback exactly once', async () => {
+  for (const status of [404, 405]) {
+    const urls = [];
+    const out = await sendChatWithStreamFallback({
+      streamBody: { messages: [{ role: 'user', content: 'Hi' }], mode: 'auto' },
+      fallbackPayload: { messages: [{ role: 'user', content: 'Hi' }], paper_id: 'p-1', mode: 'auto' },
+      fetchFn: async (url) => {
+        urls.push(url);
+        if (url === '/api/v1/chat/stream') {
+          return { ok: false, status, async json() { return {}; } };
+        }
+        return { ok: true, status: 200, async json() { return { response: 'Legacy reply', citations: [] }; } };
+      },
+    });
+    assert.deepEqual(urls, ['/api/v1/chat/stream', '/api/v1/chat/message']);
+    assert.equal(out.transport, 'legacy');
+    assert.equal(out.data.response, 'Legacy reply');
+  }
+});
+
+test('formatAutoModeTag formats mode_used + router_reason and general body omits paper_id/paper_ids', () => {
+  assert.equal(
+    formatAutoModeTag('research', "matched external pattern 'latest'"),
+    "Auto → searched paper + web: matched external pattern 'latest'"
+  );
+  assert.equal(
+    formatAutoModeTag('paper', 'paper-structure query'),
+    'Auto → searched paper only: paper-structure query'
+  );
+
+  const generalBody = buildStreamRequestBody({
+    threadId: 't-2',
+    messages: [{ role: 'user', content: 'General question' }],
+    mode: 'auto',
+    primaryPaperId: null,
+    paperIds: [],
+  });
+  assert.equal('paper_id' in generalBody, false);
+  assert.equal('paper_ids' in generalBody, false);
+});
+
+test('runMockStream handles mock noinfo case cleanly', async () => {
+  const events = [];
+  await runMockStream({
+    query: 'mock noinfo',
+    mode: 'paper',
+    onEvent: (ev) => events.push(ev),
+  });
+  const srcEv = events.find((e) => e.type === 'sources');
+  assert.deepEqual(srcEv?.payload?.citations, []);
+  const deltaEv = events.find((e) => e.type === 'delta');
+  assert.match(deltaEv?.payload?.content || '', /couldn't find enough information/i);
 });

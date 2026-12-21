@@ -9,9 +9,10 @@ import ChatMessageList from '../components/chat/ChatMessageList';
 import ChatComposer from '../components/chat/ChatComposer';
 import LibraryPaperPickerModal from '../components/chat/LibraryPaperPickerModal';
 import {
-  consumeSseStream,
   runMockStream,
   isChatMockEnabled,
+  buildStreamRequestBody,
+  sendChatWithStreamFallback,
   streamRegenerate,
   streamEdit,
   sendFeedback,
@@ -570,6 +571,7 @@ export default function ChatView() {
           content: '',
           citations: [],
           web_sources: [],
+          mode: researchMode,
           timestamp: new Date().toISOString(),
         },
       ]);
@@ -592,67 +594,21 @@ export default function ChatView() {
         return;
       }
 
-      // General/library SSE stream when no single primaryPaperId is active
-      if (!primaryPaperId) {
-        appendPlaceholder();
-        setStreaming(true);
-        let receivedAny = false;
-        let receivedError = false;
-        try {
-          const streamRes = await fetch('/api/v1/chat/stream', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              thread_id: targetThreadId,
-              messages: sanitizedHistory,
-              provider: selectedProviderId || undefined,
-              model: selectedModel || undefined,
-              paper_referenced: activeReaderPaper?.title || null,
-              paper_ids: paperIds,
-              mode: researchMode,
-            }),
-          });
-          if (!streamRes.ok || !streamRes.body) {
-            throw new Error(`Stream request failed (${streamRes.status})`);
-          }
-          await consumeSseStream(
-            streamRes.body,
-            (ev) => {
-              if (ev.type === 'delta' && ev.payload.content) receivedAny = true;
-              if (ev.type === 'error') receivedError = true;
-              applyStreamEvent(targetThreadId, assistantId, ev);
-            },
-            controller.signal
-          );
-          if (receivedAny || receivedError) {
-            refreshThreadMetadataQuietly();
-            reconcileThreadMessageIds(targetThreadId);
-            return;
-          }
-          updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
-        } catch (streamErr) {
-          if (streamErr?.name === 'AbortError') return;
-          if (receivedAny) {
-            applyStreamEvent(targetThreadId, assistantId, {
-              type: 'error',
-              payload: {
-                code: 'provider_error',
-                message: streamErr?.message || 'Stream interrupted',
-                retryable: true,
-              },
-            });
-            return;
-          }
-          updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
-        } finally {
-          setStreaming(false);
-        }
-      }
-
-      // Grounded single-paper RAG / non-stream fallback
+      // Route ALL sends (single-paper, multi-paper, library, general) through /api/v1/chat/stream
       appendPlaceholder();
-      const chatPayload = {
+      setStreaming(true);
+      const streamBody = buildStreamRequestBody({
+        threadId: targetThreadId,
+        messages: sanitizedHistory,
+        provider: selectedProviderId || undefined,
+        model: selectedModel || undefined,
+        mode: researchMode,
+        primaryPaperId: primaryPaperId || null,
+        paperIds,
+        paperTitle: activeReaderPaper?.title || null,
+      });
+
+      const fallbackPayload = {
         thread_id: targetThreadId,
         messages: sanitizedHistory,
         paper_id: primaryPaperId || null,
@@ -668,46 +624,35 @@ export default function ChatView() {
         mode: researchMode,
       };
 
-      const res = await fetch('/api/v1/chat/message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      const result = await sendChatWithStreamFallback({
+        streamBody,
+        fallbackPayload,
         signal: controller.signal,
-        body: JSON.stringify(chatPayload),
+        onEvent: (ev) => applyStreamEvent(targetThreadId, assistantId, ev),
       });
 
-      if (!res.ok) {
-        const errTxt = await res.text();
-        throw new Error(errTxt || `Request failed (${res.status})`);
+      if (result.transport === 'legacy' && result.data) {
+        const data = result.data;
+        const normCits = normalizeChatCitations(data.citations, activeReaderPaper);
+        const elapsedMs = Math.round(performance.now() - startTs);
+        updateThreadMessages(targetThreadId, (prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: data.response,
+                  citations: normCits,
+                  web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
+                  paper_referenced: data.paper_referenced,
+                  mode: data.mode || researchMode,
+                  model: selectedModel || m.model || '',
+                  usage: { duration_ms: elapsedMs },
+                }
+              : m
+          )
+        );
       }
 
-      const data = await res.json();
-      const normCits = normalizeChatCitations(data.citations, activeReaderPaper);
-      const elapsedMs = Math.round(performance.now() - startTs);
-
-      updateThreadMessages(targetThreadId, (prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? {
-                ...m,
-                content: data.response,
-                citations: normCits,
-                web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
-                paper_referenced: data.paper_referenced,
-                mode: data.mode || researchMode,
-                model: selectedModel || m.model || '',
-                usage: { duration_ms: elapsedMs },
-                errorInfo:
-                  data.status === 'fallback'
-                    ? {
-                        code: 'provider_error',
-                        message: 'Provider fallback response returned',
-                        retryable: true,
-                      }
-                    : null,
-              }
-            : m
-        )
-      );
       refreshThreadMetadataQuietly();
       reconcileThreadMessageIds(targetThreadId);
     } catch (err) {
@@ -718,10 +663,10 @@ export default function ChatView() {
             ? {
                 ...m,
                 errorInfo: {
-                  code: 'provider_error',
+                  code: err?.code || 'provider_error',
                   message: err?.message || 'Unable to reach backend.',
                   provider: selectedProviderId,
-                  retryable: true,
+                  retryable: err?.code !== 'busy',
                 },
               }
             : m

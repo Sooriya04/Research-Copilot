@@ -14,6 +14,7 @@ import {
   Settings,
 } from 'lucide-react';
 import MarkdownRenderer from '../common/MarkdownRenderer';
+import { formatAutoModeTag } from './streamClient';
 
 function isRealMessageId(id) {
   return typeof id === 'number' || /^\d+$/.test(String(id || ''));
@@ -204,15 +205,24 @@ function ChatMessage({
       ? `${msg.model} · ${(msg.usage.duration_ms / 1000).toFixed(1)}s`
       : msg.model || '';
 
+  const autoModeText =
+    msg.modeUsed && (!msg.mode || msg.mode === 'auto')
+      ? formatAutoModeTag(msg.modeUsed, msg.routerReason)
+      : '';
+
   return (
     <div
       className={`rc-chat-msg assistant ${isLastAssistant ? 'is-last' : ''}`}
       title={formattedTime || undefined}
       aria-live={isStreamingLast ? 'polite' : undefined}
     >
-      {msg.modeUsed && (
-        <div className="rc-chat-mode-tag">
-          {msg.routerReason || `Auto → ${msg.modeUsed}`}
+      {autoModeText && (
+        <div
+          className="rc-chat-mode-tag"
+          title={autoModeText}
+          style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}
+        >
+          {autoModeText}
         </div>
       )}
 
