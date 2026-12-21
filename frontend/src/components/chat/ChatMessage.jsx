@@ -15,10 +15,17 @@ import {
 } from 'lucide-react';
 import MarkdownRenderer from '../common/MarkdownRenderer';
 
+function isRealMessageId(id) {
+  return typeof id === 'number' || /^\d+$/.test(String(id || ''));
+}
+
 function formatErrorCopy(errObj) {
   if (!errObj) return 'Request failed.';
   const code = errObj.code || 'provider_error';
   const provider = errObj.provider || 'provider';
+  if (code === 'busy') {
+    return 'Another response is still generating in this chat';
+  }
   if (code === 'bad_key') {
     return `API key rejected for ${provider}`;
   }
@@ -36,6 +43,7 @@ function ChatMessage({
   isLastAssistant,
   isCopied,
   isStreamingLast,
+  isBusy = false,
   feedbackValue,
   onCopy,
   onRegenerate,
@@ -103,6 +111,8 @@ function ChatMessage({
     }
   };
 
+  const hasRealId = isRealMessageId(msg.id);
+
   if (isUser) {
     return (
       <div className="rc-chat-msg user" title={formattedTime || undefined}>
@@ -118,6 +128,12 @@ function ChatMessage({
                 if (e.key === 'Escape') {
                   setEditing(false);
                   setDraftText(msg.content || '');
+                } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  if (draftText.trim() && onEditSave && !isBusy) {
+                    setEditing(false);
+                    onEditSave(msg, draftText.trim());
+                  }
                 }
               }}
             />
@@ -135,7 +151,7 @@ function ChatMessage({
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
-                disabled={!draftText.trim()}
+                disabled={!draftText.trim() || isBusy}
                 onClick={() => {
                   setEditing(false);
                   if (draftText.trim() && onEditSave) {
@@ -164,12 +180,13 @@ function ChatMessage({
                 <button
                   type="button"
                   className="rc-chat-msg-action"
+                  disabled={isBusy || !hasRealId}
                   onClick={() => {
                     setDraftText(msg.content || '');
                     setEditing(true);
                   }}
                   aria-label="Edit message"
-                  title="Edit"
+                  title={!hasRealId ? 'Saving message…' : 'Edit'}
                 >
                   <Pencil size={12} />
                 </button>
@@ -213,7 +230,10 @@ function ChatMessage({
         </div>
       ) : (
         renderedContent && (
-          <div className={`rc-chat-ai-body ${isStreamingLast ? 'streaming' : ''}`}>
+          <div
+            className={`rc-chat-ai-body ${isStreamingLast ? 'streaming' : ''}`}
+            style={msg.isRegenerating ? { opacity: 0.5, transition: 'opacity 150ms ease' } : undefined}
+          >
             <MarkdownRenderer
               content={renderedContent}
               onPaperCitationClick={handleInlinePaperClick}
@@ -244,11 +264,13 @@ function ChatMessage({
               <span>Configure providers</span>
             </button>
           ) : (
+            msg.errorInfo.code !== 'busy' &&
             msg.errorInfo.retryable !== false &&
             onRegenerate && (
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
+                disabled={isBusy}
                 onClick={onRegenerate}
               >
                 <RefreshCw size={12} />
@@ -259,7 +281,7 @@ function ChatMessage({
         </div>
       )}
 
-      {!isStreamingLast && (renderedContent || totalSources > 0) && (
+      {!isStreamingLast && !msg.isRegenerating && (renderedContent || totalSources > 0) && (
         <div className="rc-chat-msg-actions assistant">
           <button
             type="button"
@@ -275,6 +297,7 @@ function ChatMessage({
             <button
               type="button"
               className="rc-chat-msg-action"
+              disabled={isBusy}
               onClick={onRegenerate}
               aria-label="Regenerate response"
               title="Regenerate"
@@ -288,20 +311,22 @@ function ChatMessage({
               <button
                 type="button"
                 className={`rc-chat-msg-action ${feedbackValue === 'up' ? 'active' : ''}`}
+                disabled={!hasRealId}
                 onClick={() => onFeedback(msg, 'up')}
                 aria-label="Helpful"
                 aria-pressed={feedbackValue === 'up'}
-                title="Good response"
+                title={!hasRealId ? 'Saving message…' : 'Good response'}
               >
                 <ThumbsUp size={13} />
               </button>
               <button
                 type="button"
                 className={`rc-chat-msg-action ${feedbackValue === 'down' ? 'active' : ''}`}
+                disabled={!hasRealId}
                 onClick={() => onFeedback(msg, 'down')}
                 aria-label="Not helpful"
                 aria-pressed={feedbackValue === 'down'}
-                title="Poor response"
+                title={!hasRealId ? 'Saving message…' : 'Poor response'}
               >
                 <ThumbsDown size={13} />
               </button>

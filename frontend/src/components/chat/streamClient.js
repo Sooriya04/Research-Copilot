@@ -121,18 +121,18 @@ export function normalizeSseEvent(rawEvent, rawData) {
 }
 
 /**
- * Parse an SSE byte stream and invoke onEvent for each normalized event.
+ * Parse an SSE byte stream and yield normalized events.
  *
  * @param {ReadableStream<Uint8Array>} body
- * @param {(ev: { type: StreamEventType, payload: Object }) => void} onEvent
  * @param {AbortSignal} [signal]
+ * @returns {AsyncGenerator<{ type: StreamEventType, payload: Object }, void, void>}
  */
-export async function consumeSseStream(body, onEvent, signal) {
+export async function* iterateSseStream(body, signal) {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
 
-  const flushBlock = (block) => {
+  const parseBlock = (block) => {
     const lines = block.split(/\r?\n/);
     let evName = 'message';
     const dataLines = [];
@@ -143,9 +143,8 @@ export async function consumeSseStream(body, onEvent, signal) {
         dataLines.push(line.slice(5).trim());
       }
     }
-    if (dataLines.length === 0) return;
-    const normalized = normalizeSseEvent(evName, dataLines.join('\n'));
-    if (normalized) onEvent(normalized);
+    if (dataLines.length === 0) return null;
+    return normalizeSseEvent(evName, dataLines.join('\n'));
   };
 
   while (true) {
@@ -165,12 +164,28 @@ export async function consumeSseStream(body, onEvent, signal) {
     const parts = buffer.split(/\r?\n\r?\n/);
     buffer = parts.pop() || '';
     for (const part of parts) {
-      if (part.trim()) flushBlock(part);
+      if (!part.trim()) continue;
+      const normalized = parseBlock(part);
+      if (normalized) yield normalized;
     }
   }
 
   if (buffer.trim()) {
-    flushBlock(buffer);
+    const normalized = parseBlock(buffer);
+    if (normalized) yield normalized;
+  }
+}
+
+/**
+ * Parse an SSE byte stream and invoke onEvent for each normalized event.
+ *
+ * @param {ReadableStream<Uint8Array>} body
+ * @param {(ev: { type: StreamEventType, payload: Object }) => void} onEvent
+ * @param {AbortSignal} [signal]
+ */
+export async function consumeSseStream(body, onEvent, signal) {
+  for await (const normalized of iterateSseStream(body, signal)) {
+    onEvent(normalized);
   }
 }
 
@@ -198,12 +213,54 @@ function waitMs(ms, signal) {
   });
 }
 
+let mockMsgSeq = 1000;
+
+export class ChatApiError extends Error {
+  constructor(code, message, status) {
+    super(message);
+    this.name = 'ChatApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export async function parsePreStreamError(res) {
+  let payload = null;
+  try {
+    payload = await res.json();
+  } catch {
+    payload = null;
+  }
+  const errObj = payload?.error || payload || {};
+  const rawCode = typeof errObj.code === 'string' ? errObj.code : '';
+  const rawMsg = typeof errObj.message === 'string' ? errObj.message : '';
+
+  if (res.status === 409 && rawCode === 'busy') {
+    return new ChatApiError('busy', 'Another response is still generating in this chat', 409);
+  }
+  if (res.status === 409 && rawCode === 'invalid_request') {
+    return new ChatApiError('nothing_to_regenerate', rawMsg || 'Nothing to regenerate', 409);
+  }
+  if (res.status === 404) {
+    return new ChatApiError('not_found', rawMsg || 'Not found', 404);
+  }
+  return new ChatApiError(
+    rawCode || (res.status === 400 ? 'invalid_request' : 'provider_error'),
+    rawMsg || `Request failed (${res.status})`,
+    res.status
+  );
+}
+
 /**
  * Mock SSE stream emitter when VITE_CHAT_MOCK=1.
  * Emits status -> sources -> delta* -> done, or error if prompt triggers it.
  */
 export async function runMockStream({ query = '', mode = 'auto', provider = 'agy', model = 'gemini-4-hydrogen-medium', signal, onEvent }) {
   const qLower = String(query).toLowerCase();
+
+  if (qLower.includes('mock busy')) {
+    throw new ChatApiError('busy', 'Another response is still generating in this chat', 409);
+  }
 
   onEvent({ type: 'status', payload: { stage: 'retrieving', message: 'Searching paper chunks…' } });
   await waitMs(220, signal);
@@ -272,15 +329,122 @@ export async function runMockStream({ query = '', mode = 'auto', provider = 'agy
     onEvent({ type: 'delta', payload: { content: chunk } });
   }
 
+  mockMsgSeq += 1;
   onEvent({
     type: 'done',
     payload: {
       status: 'completed',
+      message_id: mockMsgSeq,
       model,
       provider,
       usage: { duration_ms: 920 },
     },
   });
+}
+
+async function* _mockGenerator({ query = '', mode = 'auto', provider = 'agy', model = 'gemini-4-hydrogen-medium', signal }) {
+  const queue = [];
+  await runMockStream({
+    query,
+    mode,
+    provider,
+    model,
+    signal,
+    onEvent: (ev) => queue.push(ev),
+  });
+  for (const ev of queue) {
+    yield ev;
+  }
+}
+
+export async function* streamRegenerate(threadId, body = {}, { signal, fetchFn = fetch } = {}) {
+  if (isChatMockEnabled()) {
+    yield* _mockGenerator({
+      query: body?.query || 'Regenerate mock response',
+      mode: body?.mode || 'auto',
+      provider: body?.provider || 'agy',
+      model: body?.model || 'gemini-4-hydrogen-medium',
+      signal,
+    });
+    return;
+  }
+
+  const res = await fetchFn(`/api/v1/chat/threads/${encodeURIComponent(threadId)}/regenerate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify(body || {}),
+  });
+  if (!res.ok) {
+    throw await parsePreStreamError(res);
+  }
+  if (!res.body) {
+    throw new ChatApiError('provider_error', 'Empty stream response body', res.status);
+  }
+  yield* iterateSseStream(res.body, signal);
+}
+
+export async function* streamEdit(messageId, body = {}, { signal, fetchFn = fetch } = {}) {
+  if (isChatMockEnabled()) {
+    yield* _mockGenerator({
+      query: body?.content || 'Edited mock response',
+      mode: body?.mode || 'auto',
+      provider: body?.provider || 'agy',
+      model: body?.model || 'gemini-4-hydrogen-medium',
+      signal,
+    });
+    return;
+  }
+
+  const res = await fetchFn(`/api/v1/chat/messages/${encodeURIComponent(messageId)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify(body || {}),
+  });
+  if (!res.ok) {
+    throw await parsePreStreamError(res);
+  }
+  if (!res.body) {
+    throw new ChatApiError('provider_error', 'Empty stream response body', res.status);
+  }
+  yield* iterateSseStream(res.body, signal);
+}
+
+export function uiFeedbackToValue(uiVal) {
+  if (uiVal === 'up' || uiVal === 1) return 1;
+  if (uiVal === 'down' || uiVal === -1) return -1;
+  return 0;
+}
+
+export function apiFeedbackToUi(val) {
+  if (val === 1) return 'up';
+  if (val === -1) return 'down';
+  return null;
+}
+
+export async function sendFeedback(messageId, uiOrNumericValue, comment = null, fetchFn = fetch) {
+  const value = uiFeedbackToValue(uiOrNumericValue);
+  if (isChatMockEnabled()) {
+    const fb = value === 0 ? null : value;
+    return { id: messageId, feedback: apiFeedbackToUi(fb), rawFeedback: fb, comment: comment || null };
+  }
+
+  const res = await fetchFn(`/api/v1/chat/messages/${encodeURIComponent(messageId)}/feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value, comment: comment || undefined }),
+  });
+  if (!res.ok) {
+    throw await parsePreStreamError(res);
+  }
+  const data = await res.json();
+  return {
+    id: data.id,
+    feedback: apiFeedbackToUi(data.feedback),
+    rawFeedback: data.feedback ?? null,
+    comment: data.comment ?? null,
+  };
 }
 
 /**

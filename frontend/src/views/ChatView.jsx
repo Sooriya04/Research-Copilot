@@ -12,6 +12,10 @@ import {
   consumeSseStream,
   runMockStream,
   isChatMockEnabled,
+  streamRegenerate,
+  streamEdit,
+  sendFeedback,
+  apiFeedbackToUi,
 } from '../components/chat/streamClient';
 import {
   fetchChatThreads,
@@ -30,7 +34,6 @@ const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : n
 
 const PROVIDER_STORAGE_KEY = 'rc_chat_provider';
 const MODEL_STORAGE_KEY = 'rc_chat_model';
-const FEEDBACK_STORAGE_KEY = 'rc_chat_feedback_v1';
 
 const EMPTY_THREAD_META = {
   messages: [],
@@ -42,13 +45,8 @@ const EMPTY_THREAD_META = {
   error: null,
 };
 
-function loadFeedbackMap() {
-  try {
-    const raw = getStorage()?.getItem(FEEDBACK_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
-  } catch {
-    return {};
-  }
+function isRealMessageId(id) {
+  return typeof id === 'number' || /^\d+$/.test(String(id || ''));
 }
 
 export default function ChatView() {
@@ -125,7 +123,7 @@ export default function ChatView() {
 
   const [researchMode, setResearchMode] = useState('auto');
   const [activeCitation, setActiveCitation] = useState(null);
-  const [feedbackMap, setFeedbackMap] = useState(loadFeedbackMap);
+  const [feedbackMap, setFeedbackMap] = useState({});
 
   const [providers, setProviders] = useState([]);
   const [selectedProviderId, setSelectedProviderId] = useState(
@@ -209,6 +207,18 @@ export default function ChatView() {
           web_sources: Array.isArray(m.web_sources) ? m.web_sources : [],
           timestamp: m.created_at,
         }));
+
+        setFeedbackMap((prev) => {
+          const next = { ...prev };
+          for (const m of normalized) {
+            if (isRealMessageId(m.id) && m.feedback !== undefined) {
+              const uiVal = apiFeedbackToUi(m.feedback);
+              if (uiVal) next[m.id] = uiVal;
+              else delete next[m.id];
+            }
+          }
+          return next;
+        });
 
         setThreadMessagesMap((prev) => {
           const cur = prev[threadId] || EMPTY_THREAD_META;
@@ -344,6 +354,38 @@ export default function ChatView() {
       // non-fatal
     }
   }, [activeWsId]);
+
+  const reconcileThreadMessageIds = useCallback(
+    async (targetThreadId) => {
+      if (!targetThreadId || isChatMockEnabled()) return;
+      try {
+        const page = await fetchThreadMessages(targetThreadId, { limit: 50 });
+        const serverMsgs = Array.isArray(page?.messages) ? page.messages : [];
+        if (serverMsgs.length === 0) return;
+        setThreadMessagesMap((prev) => {
+          const cur = prev[targetThreadId];
+          if (!cur || !Array.isArray(cur.messages)) return prev;
+          const localMsgs = cur.messages;
+          const offset = Math.max(0, serverMsgs.length - localMsgs.length);
+          const reconciled = localMsgs.map((m, idx) => {
+            if (isRealMessageId(m.id)) return m;
+            const match = serverMsgs[offset + idx];
+            if (match && match.role === m.role) {
+              return { ...m, id: match.id };
+            }
+            return m;
+          });
+          return {
+            ...prev,
+            [targetThreadId]: { ...cur, messages: reconciled },
+          };
+        });
+      } catch {
+        // non-fatal
+      }
+    },
+    []
+  );
 
   const handleNewThread = async () => {
     if (abortControllerRef.current) abortControllerRef.current.abort();
@@ -585,6 +627,7 @@ export default function ChatView() {
           );
           if (receivedAny || receivedError) {
             refreshThreadMetadataQuietly();
+            reconcileThreadMessageIds(targetThreadId);
             return;
           }
           updateThreadMessages(targetThreadId, (prev) => prev.filter((m) => m.id !== assistantId));
@@ -666,6 +709,7 @@ export default function ChatView() {
         )
       );
       refreshThreadMetadataQuietly();
+      reconcileThreadMessageIds(targetThreadId);
     } catch (err) {
       if (err?.name === 'AbortError') return;
       updateThreadMessages(targetThreadId, (prev) =>
@@ -730,92 +774,237 @@ export default function ChatView() {
   };
 
   const handleRegenerate = async () => {
-    if (loading || !activeThread) return;
-    const withoutLastAssistant = [...messages];
-    if (
-      withoutLastAssistant.length > 0 &&
-      withoutLastAssistant[withoutLastAssistant.length - 1].role !== 'user'
-    ) {
-      withoutLastAssistant.pop();
-    }
+    if (loading || !activeThread?.id) return;
+    const threadId = activeThread.id;
+    const snapshot = [...messages];
+    const lastIdx = snapshot.length - 1;
+    const oldAssistant = lastIdx >= 0 && snapshot[lastIdx].role !== 'user' ? snapshot[lastIdx] : null;
+    const withoutLastAssistant = oldAssistant ? snapshot.slice(0, lastIdx) : snapshot;
     const lastUser = [...withoutLastAssistant].reverse().find((m) => m.role === 'user');
     if (!lastUser) return;
 
-    updateThreadMessages(activeThread.id, withoutLastAssistant);
+    if (abortControllerRef.current) abortControllerRef.current.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setLoading(true);
+    setStreaming(true);
+    setChatError(null);
 
-    // Feature-detect POST /api/v1/chat/threads/{id}/regenerate; fall back cleanly on 404/405
-    try {
-      const regenRes = await fetch(
-        `/api/v1/chat/threads/${encodeURIComponent(activeThread.id)}/regenerate`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            provider: selectedProviderId || undefined,
-            model: selectedModel || undefined,
-            mode: researchMode,
-            paper_id: primaryPaperId || null,
-            paper_ids: paperIds,
-          }),
-        }
+    const targetId = oldAssistant ? oldAssistant.id : `assistant-${Date.now()}`;
+    if (oldAssistant) {
+      updateThreadMessages(threadId, (prev) =>
+        prev.map((m, idx) =>
+          idx === prev.length - 1 ? { ...m, isRegenerating: true, errorInfo: null } : m
+        )
       );
-      if (regenRes.ok) {
-        const data = await regenRes.json();
-        updateThreadMessages(activeThread.id, (prev) => [
-          ...prev,
-          {
-            id: data.message_id || `assistant-${Date.now()}`,
-            role: 'assistant',
-            content: data.response || '',
-            citations: normalizeChatCitations(data.citations, activeReaderPaper),
-            web_sources: Array.isArray(data.web_sources) ? data.web_sources : [],
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-        return;
-      }
-    } catch {
-      // Fall back to client-side resend without duplicating user bubble
+    } else {
+      updateThreadMessages(threadId, (prev) => [
+        ...prev,
+        {
+          id: targetId,
+          role: 'assistant',
+          content: '',
+          citations: [],
+          web_sources: [],
+          timestamp: new Date().toISOString(),
+        },
+      ]);
     }
 
-    await sendMessageInternal(lastUser.content, withoutLastAssistant, activeThread.id);
+    let firstDeltaSeen = false;
+    let streamErrored = false;
+
+    try {
+      for await (const ev of streamRegenerate(
+        threadId,
+        {
+          provider: selectedProviderId || undefined,
+          model: selectedModel || undefined,
+          mode: researchMode,
+          paper_id: primaryPaperId || null,
+          paper_ids: paperIds,
+          query: lastUser.content,
+        },
+        { signal: controller.signal }
+      )) {
+        if (ev.type === 'delta' && ev.payload.content) {
+          if (!firstDeltaSeen) {
+            firstDeltaSeen = true;
+            updateThreadMessages(threadId, (prev) =>
+              prev.map((m) =>
+                m.id === targetId
+                  ? {
+                      ...m,
+                      content: ev.payload.content,
+                      isRegenerating: false,
+                      errorInfo: null,
+                      statusMessage: '',
+                    }
+                  : m
+              )
+            );
+          } else {
+            applyStreamEvent(threadId, targetId, ev);
+          }
+        } else if (ev.type === 'error') {
+          streamErrored = true;
+          if (!firstDeltaSeen && oldAssistant) {
+            updateThreadMessages(threadId, (prev) =>
+              prev.map((m) =>
+                m.id === targetId
+                  ? { ...oldAssistant, isRegenerating: false, errorInfo: ev.payload, statusMessage: '' }
+                  : m
+              )
+            );
+          } else {
+            applyStreamEvent(threadId, targetId, ev);
+          }
+        } else {
+          applyStreamEvent(threadId, targetId, ev);
+        }
+      }
+      if (!streamErrored) {
+        refreshThreadMetadataQuietly();
+        reconcileThreadMessageIds(threadId);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (err?.status === 404) {
+        // Old backend fallback: client-side replace + resend
+        updateThreadMessages(threadId, withoutLastAssistant);
+        setLoading(false);
+        setStreaming(false);
+        abortControllerRef.current = null;
+        await sendMessageInternal(lastUser.content, withoutLastAssistant, threadId);
+        return;
+      }
+      const errPayload =
+        err?.code === 'busy'
+          ? { code: 'busy', message: 'Another response is still generating in this chat', retryable: false }
+          : { code: err?.code || 'provider_error', message: err?.message || 'Regenerate failed', retryable: true };
+      if (oldAssistant) {
+        updateThreadMessages(threadId, (prev) =>
+          prev.map((m) =>
+            m.id === targetId ? { ...oldAssistant, isRegenerating: false, errorInfo: errPayload } : m
+          )
+        );
+      } else {
+        updateThreadMessages(threadId, snapshot);
+        setChatError(errPayload.message);
+      }
+    } finally {
+      setLoading(false);
+      setStreaming(false);
+      abortControllerRef.current = null;
+    }
   };
 
   const handleEditUserMessage = async (targetMsg, newText) => {
     if (loading || !activeThread) return;
+    const threadId = activeThread.id;
     const idx = messages.findIndex((m) => m.id === targetMsg.id);
     if (idx === -1) return;
 
+    const snapshot = [...messages];
     const truncated = [
       ...messages.slice(0, idx),
       { ...targetMsg, content: newText, timestamp: new Date().toISOString() },
     ];
-    updateThreadMessages(activeThread.id, truncated);
-    await sendMessageInternal(newText, truncated, activeThread.id);
+
+    if (!isRealMessageId(targetMsg.id)) {
+      updateThreadMessages(threadId, truncated);
+      await sendMessageInternal(newText, truncated, threadId);
+      return;
+    }
+
+    if (abortControllerRef.current) abortControllerRef.current.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setLoading(true);
+    setStreaming(true);
+    setChatError(null);
+
+    const assistantId = `assistant-${Date.now()}`;
+    updateThreadMessages(threadId, [
+      ...truncated,
+      {
+        id: assistantId,
+        role: 'assistant',
+        content: '',
+        citations: [],
+        web_sources: [],
+        timestamp: new Date().toISOString(),
+      },
+    ]);
+
+    try {
+      for await (const ev of streamEdit(
+        targetMsg.id,
+        {
+          content: newText,
+          provider: selectedProviderId || undefined,
+          model: selectedModel || undefined,
+          mode: researchMode,
+          paper_id: primaryPaperId || null,
+          paper_ids: paperIds,
+        },
+        { signal: controller.signal }
+      )) {
+        applyStreamEvent(threadId, assistantId, ev);
+      }
+      refreshThreadMetadataQuietly();
+      reconcileThreadMessageIds(threadId);
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      updateThreadMessages(threadId, snapshot);
+      setChatError(
+        err?.code === 'busy'
+          ? 'Another response is still generating in this chat'
+          : err?.message || 'Failed to edit message.'
+      );
+    } finally {
+      setLoading(false);
+      setStreaming(false);
+      abortControllerRef.current = null;
+    }
   };
 
   const handleFeedback = async (msg, value) => {
-    const nextVal = feedbackMap[msg.id] === value ? null : value;
-    const updated = { ...feedbackMap };
-    if (nextVal) updated[msg.id] = nextVal;
-    else delete updated[msg.id];
-    setFeedbackMap(updated);
-    try {
-      getStorage()?.setItem(FEEDBACK_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore storage quota
-    }
+    if (!isRealMessageId(msg.id)) return;
+    const prevVal = feedbackMap[msg.id] || null;
+    const nextVal = prevVal === value ? null : value;
 
-    if (typeof msg.id === 'number' || /^\d+$/.test(String(msg.id))) {
-      try {
-        await fetch(`/api/v1/chat/messages/${encodeURIComponent(msg.id)}/feedback`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rating: nextVal }),
-        });
-      } catch {
-        // Feature-detected optional endpoint; silent no-op
+    const applyLocal = (val) => {
+      setFeedbackMap((prev) => {
+        const next = { ...prev };
+        if (val) next[msg.id] = val;
+        else delete next[msg.id];
+        return next;
+      });
+    };
+
+    applyLocal(nextVal);
+    setChatError(null);
+
+    try {
+      const res = await sendFeedback(msg.id, nextVal);
+      applyLocal(res.feedback);
+    } catch (err) {
+      if (err?.status === 404) {
+        // Old backend fallback: persist locally only on 404
+        try {
+          const raw = getStorage()?.getItem('rc_chat_feedback_v1');
+          const map = raw ? JSON.parse(raw) : {};
+          if (nextVal) map[msg.id] = nextVal;
+          else delete map[msg.id];
+          getStorage()?.setItem('rc_chat_feedback_v1', JSON.stringify(map));
+        } catch {
+          // ignore quota
+        }
+        return;
       }
+      applyLocal(prevVal);
+      setChatError(err?.message || 'Failed to save feedback.');
     }
   };
 
@@ -974,6 +1163,7 @@ export default function ChatView() {
 
         <ChatMessageList
           messages={messages}
+          activeThreadId={activeThread?.id || null}
           loading={loading}
           streaming={streaming}
           loadingMessages={activeThreadState.loading}

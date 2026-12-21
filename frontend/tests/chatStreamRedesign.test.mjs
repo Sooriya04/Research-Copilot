@@ -7,6 +7,12 @@ import {
   consumeSseStream,
   runMockStream,
   fetchProviderModelsMap,
+  streamRegenerate,
+  streamEdit,
+  sendFeedback,
+  uiFeedbackToValue,
+  apiFeedbackToUi,
+  parsePreStreamError,
 } from '../src/components/chat/streamClient.js';
 
 const chatDir = path.resolve(process.cwd(), 'src/components/chat');
@@ -104,4 +110,96 @@ test('Claude-style Chat UI components and citation shielding are wired', () => {
   assert.match(composer, /isComposing/);
   assert.doesNotMatch(header, /SettingsPopover/);
   assert.match(md, /HTML_CODE_/);
+});
+
+test('parsePreStreamError maps 404, 409 busy, and 409 invalid_request cleanly', async () => {
+  const mkRes = (status, body) => ({
+    status,
+    ok: false,
+    async json() {
+      return body;
+    },
+  });
+
+  const eBusy = await parsePreStreamError(mkRes(409, { error: { code: 'busy', message: 'Busy' } }));
+  assert.equal(eBusy.code, 'busy');
+  assert.equal(eBusy.status, 409);
+  assert.match(eBusy.message, /Another response is still generating/);
+
+  const eEmpty = await parsePreStreamError(mkRes(409, { error: { code: 'invalid_request', message: 'Nothing to regenerate' } }));
+  assert.equal(eEmpty.code, 'nothing_to_regenerate');
+  assert.equal(eEmpty.status, 409);
+
+  const e404 = await parsePreStreamError(mkRes(404, { error: { code: 'not_found', message: 'Missing' } }));
+  assert.equal(e404.code, 'not_found');
+  assert.equal(e404.status, 404);
+});
+
+test('streamRegenerate and streamEdit yield normalized SSE events via mocked fetch', async () => {
+  const encoder = new TextEncoder();
+  const mkSseFetch = (expectedMethod, expectedUrlPart) => async (url, init) => {
+    assert.equal(init.method, expectedMethod);
+    assert.ok(url.includes(expectedUrlPart));
+    return {
+      ok: true,
+      status: 200,
+      body: new ReadableStream({
+        start(c) {
+          c.enqueue(encoder.encode('event: status\ndata: {"stage":"generating","message":"Working"}\n\n'));
+          c.enqueue(encoder.encode('event: delta\ndata: {"content":"Updated"}\n\n'));
+          c.enqueue(encoder.encode('event: done\ndata: {"status":"completed","message_id":77}\n\n'));
+          c.close();
+        },
+      }),
+    };
+  };
+
+  const regenEvents = [];
+  for await (const ev of streamRegenerate('t-1', { mode: 'paper' }, { fetchFn: mkSseFetch('POST', '/threads/t-1/regenerate') })) {
+    regenEvents.push(ev);
+  }
+  assert.deepEqual(regenEvents.map((e) => e.type), ['status', 'delta', 'done']);
+  assert.equal(regenEvents[2].payload.message_id, 77);
+
+  const editEvents = [];
+  for await (const ev of streamEdit(42, { content: 'Edited' }, { fetchFn: mkSseFetch('PUT', '/messages/42') })) {
+    editEvents.push(ev);
+  }
+  assert.deepEqual(editEvents.map((e) => e.type), ['status', 'delta', 'done']);
+  assert.equal(editEvents[1].payload.content, 'Updated');
+});
+
+test('feedback mapping converts both directions and sendFeedback posts {value}', async () => {
+  assert.equal(uiFeedbackToValue('up'), 1);
+  assert.equal(uiFeedbackToValue('down'), -1);
+  assert.equal(uiFeedbackToValue(null), 0);
+  assert.equal(apiFeedbackToUi(1), 'up');
+  assert.equal(apiFeedbackToUi(-1), 'down');
+  assert.equal(apiFeedbackToUi(null), null);
+
+  let sentBody = null;
+  const res = await sendFeedback(12, 'up', 'Nice', async (url, init) => {
+    assert.ok(url.endsWith('/api/v1/chat/messages/12/feedback'));
+    assert.equal(init.method, 'POST');
+    sentBody = JSON.parse(init.body);
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { id: 12, feedback: 1, comment: 'Nice' };
+      },
+    };
+  });
+  assert.deepEqual(sentBody, { value: 1, comment: 'Nice' });
+  assert.equal(res.feedback, 'up');
+});
+
+test('ChatView wires SSE regenerate, PUT edit, and server feedback without localStorage source of truth', () => {
+  const chatView = fs.readFileSync(chatViewPath, 'utf8');
+  assert.doesNotMatch(chatView, /regenRes\.json/);
+  assert.doesNotMatch(chatView, /loadFeedbackMap/);
+  assert.match(chatView, /streamRegenerate/);
+  assert.match(chatView, /streamEdit/);
+  assert.match(chatView, /sendFeedback/);
+  assert.match(chatView, /reconcileThreadMessageIds/);
 });

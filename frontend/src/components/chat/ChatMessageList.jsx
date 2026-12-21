@@ -5,6 +5,7 @@ import EmptyState from './EmptyState';
 
 export default function ChatMessageList({
   messages,
+  activeThreadId = null,
   loading,
   streaming,
   loadingMessages = false,
@@ -163,9 +164,10 @@ export default function ChatMessageList({
                 isLastAssistant={idx === lastAssistantIdx}
                 isCopied={copiedIndex === idx}
                 isStreamingLast={streaming && idx === messages.length - 1}
+                isBusy={loading}
                 feedbackValue={feedbackMap[msg.id] || null}
                 onCopy={() => onCopyMessage(msg.content, idx)}
-                onRegenerate={idx === lastAssistantIdx ? onRegenerate : undefined}
+                onRegenerate={idx === lastAssistantIdx && activeThreadId ? onRegenerate : undefined}
                 onEditSave={msg.role === 'user' ? onEditSave : undefined}
                 onFeedback={msg.role !== 'user' ? onFeedback : undefined}
                 onOpenCitation={onOpenCitation}
