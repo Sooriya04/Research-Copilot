@@ -146,6 +146,8 @@ async def openai_stream_chat_ex(
 class BaseLLMProvider(abc.ABC):
     """Abstract interface for LLM chat completion & streaming."""
 
+    unsupported_params: frozenset = frozenset()
+
     @abc.abstractmethod
     async def complete(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any) -> str:
         """Generate non-streaming text completion."""

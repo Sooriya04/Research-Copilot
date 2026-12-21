@@ -111,7 +111,9 @@ class GeminiFlashLiteProvider(BaseLLMProvider):
             contents.append({"role": "user", "parts": system_parts})
             system_parts = []
 
-        gen_config = {"temperature": temperature}
+        gen_config: Dict[str, Any] = {"temperature": 0.2 if temperature is None else temperature}
+        if kwargs.get("max_tokens") is not None:
+            gen_config["maxOutputTokens"] = int(kwargs["max_tokens"])
         if effective_mime:
             gen_config["responseMimeType"] = effective_mime
 

@@ -333,6 +333,7 @@ class ChatThreadModel(Base):
     workspace_id = Column(String, ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True)
     title = Column(String, nullable=False, default="New Chat")
     paper_id = Column(String, nullable=True, index=True)
+    system_prompt = Column(Text, nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 

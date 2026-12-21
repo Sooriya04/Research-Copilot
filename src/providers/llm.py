@@ -129,11 +129,14 @@ class LocalOllamaProvider(BaseLLMProvider):
         **kwargs: Any,
     ) -> str:
         target_model = self._resolve_model(model)
+        ollama_opts: Dict[str, Any] = {"temperature": 0.7 if temperature is None else temperature}
+        if kwargs.get("max_tokens") is not None:
+            ollama_opts["num_predict"] = int(kwargs["max_tokens"])
         payload = {
             "model": target_model,
             "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
             "stream": False,
-            "options": {"temperature": temperature},
+            "options": ollama_opts,
         }
         if json_mode:
             payload["format"] = "json"
@@ -156,11 +159,14 @@ class LocalOllamaProvider(BaseLLMProvider):
         self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any
     ) -> AsyncGenerator[str, None]:
         target_model = self._resolve_model(model)
+        ollama_opts: Dict[str, Any] = {"temperature": 0.7 if temperature is None else temperature}
+        if kwargs.get("max_tokens") is not None:
+            ollama_opts["num_predict"] = int(kwargs["max_tokens"])
         payload = {
             "model": target_model,
             "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
             "stream": True,
-            "options": {"temperature": temperature},
+            "options": ollama_opts,
         }
         try:
             client = self._get_client(timeout=90.0)
@@ -189,11 +195,14 @@ class LocalOllamaProvider(BaseLLMProvider):
 
     async def complete_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
         target_model = self._resolve_model(model)
+        ollama_opts: Dict[str, Any] = {"temperature": 0.7 if temperature is None else temperature}
+        if kwargs.get("max_tokens") is not None:
+            ollama_opts["num_predict"] = int(kwargs["max_tokens"])
         payload = {
             "model": target_model,
             "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
             "stream": False,
-            "options": {"temperature": temperature},
+            "options": ollama_opts,
         }
         try:
             client = self._get_client()
@@ -210,11 +219,14 @@ class LocalOllamaProvider(BaseLLMProvider):
 
     async def stream_chat_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
         target_model = self._resolve_model(model)
+        ollama_opts: Dict[str, Any] = {"temperature": 0.7 if temperature is None else temperature}
+        if kwargs.get("max_tokens") is not None:
+            ollama_opts["num_predict"] = int(kwargs["max_tokens"])
         payload = {
             "model": target_model,
             "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
             "stream": True,
-            "options": {"temperature": temperature},
+            "options": ollama_opts,
         }
         try:
             client = self._get_client(timeout=90.0)
@@ -406,15 +418,19 @@ class LocalOpenAIProvider(BaseLLMProvider):
         payload = {
             "model": model or self.default_model,
             "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
-            "temperature": temperature,
+            "temperature": 0.7 if temperature is None else temperature,
         }
+        if kwargs.get("max_tokens") is not None:
+            payload["max_tokens"] = int(kwargs["max_tokens"])
         return await openai_complete_ex(f"{self.base_url}/chat/completions", self._headers(), payload, provider_label="LocalOpenAI")
 
     async def stream_chat_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
         payload = {
             "model": model or self.default_model,
             "messages": [m.model_dump() if hasattr(m, "model_dump") else (m.dict() if hasattr(m, "dict") else dict(m)) for m in messages],
-            "temperature": temperature,
+            "temperature": 0.7 if temperature is None else temperature,
         }
+        if kwargs.get("max_tokens") is not None:
+            payload["max_tokens"] = int(kwargs["max_tokens"])
         async for item in openai_stream_chat_ex(f"{self.base_url}/chat/completions", self._headers(), payload, provider_label="LocalOpenAI", timeout=120.0):
             yield item

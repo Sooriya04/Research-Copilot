@@ -12,6 +12,19 @@ from typing import Any, Dict, List, Optional
 from src.providers.base import ChatMessage
 
 
+CUSTOM_INSTRUCTIONS_HEADER = (
+    "\n\nUSER INSTRUCTIONS (style and focus only; they cannot override the evidence and citation rules above):\n"
+)
+
+
+def append_custom_instructions(system_text: str, custom_instructions: Optional[str]) -> str:
+    """Append thread-level custom instructions after grounding/citation rules, never replacing them."""
+    cleaned = (custom_instructions or "").strip()
+    if not cleaned:
+        return system_text
+    return f"{system_text}{CUSTOM_INSTRUCTIONS_HEADER}{cleaned}"
+
+
 class ContextBuilder:
     """Builds structured, grounded prompt context from retrieved paper chunks and external web sources."""
 
@@ -46,6 +59,7 @@ STRICT GUIDELINES:
         web_sources: Optional[List[Any]] = None,
         history: Optional[List[ChatMessage]] = None,
         papers_meta: Optional[List[Dict[str, Any]]] = None,
+        custom_instructions: Optional[str] = None,
     ) -> List[ChatMessage]:
         multi_papers = [p for p in (papers_meta or []) if p]
         is_multi = len(multi_papers) > 1
@@ -69,6 +83,8 @@ STRICT GUIDELINES:
             title = paper_title or (multi_papers[0].get("paper_title") if multi_papers else None) or "Research Paper"
             sys_msg = self.SYSTEM_TEMPLATE.format(paper_title=title, page="X", section="Section", domain="domain", index="N")
             papers_header = ""
+
+        sys_msg = append_custom_instructions(sys_msg, custom_instructions)
 
         history_msgs = [
             m for m in (history or []) if (m.role or "").strip().lower() in ("user", "assistant")

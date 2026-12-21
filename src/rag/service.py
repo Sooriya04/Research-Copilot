@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from src.chat.budget import count_tokens, fit_messages, get_context_window
 from src.chat.history import build_retrieval_query
 from src.core.config import settings
 from src.core.logger import logger
@@ -186,6 +187,7 @@ class PaperRAGService:
         history: Optional[List[ChatMessage]] = None,
         provider_name: Optional[str] = None,
         paper_ids: Optional[List[str]] = None,
+        custom_instructions: Optional[str] = None,
     ) -> PreparedContext:
         """Prepare grounded RAG context, citations, and routing metadata for 1..5 papers without invoking the LLM."""
         overall_start = time.perf_counter()
@@ -381,6 +383,7 @@ class PaperRAGService:
                 graph_evidence=graph_evidence,
                 web_sources=web_results,
                 history=history,
+                custom_instructions=custom_instructions,
             )
             context_latency = round((time.perf_counter() - t_ctx_start) * 1000, 2)
 
@@ -656,6 +659,7 @@ class PaperRAGService:
             web_sources=web_results,
             history=history,
             papers_meta=usable_papers,
+            custom_instructions=custom_instructions,
         )
         context_latency = round((time.perf_counter() - t_ctx_start) * 1000, 2)
 
@@ -717,6 +721,9 @@ class PaperRAGService:
         mode: str = "auto",
         provider_name: Optional[str] = None,
         history: Optional[List[ChatMessage]] = None,
+        custom_instructions: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
     ) -> PaperRAGResponse:
         """Executes hybrid retrieval, builds grounded context, queries LLM, and formats structured citations."""
         prepared = await self.prepare(
@@ -727,6 +734,7 @@ class PaperRAGService:
             mode=mode,
             history=history,
             provider_name=provider_name,
+            custom_instructions=custom_instructions,
         )
 
         if prepared.status == "paper_not_found":
@@ -791,12 +799,21 @@ class PaperRAGService:
             provider = get_llm_provider(provider_name=provider_name or "", model=llm_model or "")
         else:
             provider = await get_llm_provider_async(provider_name=provider_name or "", model=llm_model or "")
+        window = get_context_window(provider_name, llm_model)
+        reserve_output = min(max_tokens, max(16, window // 2)) if max_tokens is not None else min(2048, window // 4)
+        fitted_messages, budget_report = fit_messages(prepared.messages, window, reserve_output)
+        call_kwargs: Dict[str, Any] = {}
+        if temperature is not None:
+            call_kwargs["temperature"] = temperature
+        if max_tokens is not None:
+            max_allowed = max(16, window - budget_report["prompt_tokens_est"] - 256)
+            call_kwargs["max_tokens"] = min(int(max_tokens), max_allowed)
         reported_usage = None
         try:
             if isinstance(provider, BaseLLMProvider):
-                raw_reply, reported_usage = await provider.complete_ex(prepared.messages, model=llm_model)
+                raw_reply, reported_usage = await provider.complete_ex(fitted_messages, model=llm_model, **call_kwargs)
             else:
-                raw_reply = await provider.complete(prepared.messages, model=llm_model)
+                raw_reply = await provider.complete(fitted_messages, model=llm_model, **call_kwargs)
             llm_latency = round((time.perf_counter() - t_llm_start) * 1000, 2)
         except Exception as e:
             logger.warning("[PaperRAGService] LLM provider failed (%s), falling back to extractive synthesis", e)
@@ -832,8 +849,8 @@ class PaperRAGService:
             ct = reported_usage.completion_tokens
             est = False
         else:
-            pt = sum(len(m.content or "") for m in prepared.messages) // 4
-            ct = len(raw_reply or "") // 4
+            pt = sum(count_tokens(m.content or "") for m in fitted_messages)
+            ct = count_tokens(raw_reply or "")
             est = True
         usage_dict = {
             "prompt_tokens": pt,

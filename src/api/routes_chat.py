@@ -25,14 +25,17 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sse_starlette.sse import EventSourceResponse
+from src.chat.budget import count_tokens, fit_messages, get_context_window
 from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
 from src.chat.history import select_history
+from src.chat.limits import MAX_THREAD_SYSTEM_PROMPT_CHARS, validate_chat_request_limits
 from src.core.config import settings
 from src.core.database import get_db
 from src.core.logger import logger
 from src.core.models import ChatMessageModel, ChatThreadModel, WorkspaceModel, utcnow
 from src.providers.base import BaseLLMProvider, ChatMessage, Usage
 from src.providers.factory import get_llm_provider, instantiate_llm_provider
+from src.rag.context_builder import append_custom_instructions
 from src.rag.service import PaperRAGService
 
 _DEFAULT_GET_LLM_PROVIDER = get_llm_provider
@@ -150,6 +153,8 @@ class ResearchChatRequest(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = None
     mode: Optional[str] = "auto"  # "auto" | "paper" | "research"
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
 
 
 class ChatStreamRequest(BaseModel):
@@ -163,6 +168,8 @@ class ChatStreamRequest(BaseModel):
     citations: Optional[List[Dict[str, Any]]] = None
     web_sources: Optional[List[Dict[str, Any]]] = None
     mode: Optional[str] = None
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
 
 
 def _build_usage_dict(
@@ -204,14 +211,77 @@ def _finalize_usage(
         pt = reported_usage.prompt_tokens
         ct = reported_usage.completion_tokens
         if pt is None:
-            pt = sum(len(m.content or "") for m in prompt_messages) // 4
+            pt = sum(count_tokens(m.content or "") for m in prompt_messages)
         if ct is None:
-            ct = len(reply_text or "") // 4
+            ct = count_tokens(reply_text or "")
         return _build_usage_dict(pt, ct, latency_ms, first_token_ms, False)
 
-    pt = sum(len(m.content or "") for m in prompt_messages) // 4
-    ct = len(reply_text or "") // 4
+    pt = sum(count_tokens(m.content or "") for m in prompt_messages)
+    ct = count_tokens(reply_text or "")
     return _build_usage_dict(pt, ct, latency_ms, first_token_ms, True)
+
+
+def _prepare_generation_params(
+    provider: Any,
+    temperature: Optional[float],
+    max_tokens: Optional[int],
+    window: int,
+    prompt_tokens_est: int,
+) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    """Clamp max_tokens to available window and record provider-ignored params."""
+    max_allowed = max(16, window - prompt_tokens_est - 256)
+    effective_max_tokens = max_tokens
+    max_tokens_clamped = False
+    if max_tokens is not None and max_tokens > max_allowed:
+        effective_max_tokens = max_allowed
+        max_tokens_clamped = True
+
+    unsupported = set(getattr(provider, "unsupported_params", ()) or ())
+    params_ignored: List[str] = []
+    call_kwargs: Dict[str, Any] = {}
+    if temperature is not None:
+        if "temperature" in unsupported:
+            params_ignored.append("temperature")
+        else:
+            call_kwargs["temperature"] = float(temperature)
+    if effective_max_tokens is not None:
+        if "max_tokens" in unsupported:
+            params_ignored.append("max_tokens")
+        else:
+            call_kwargs["max_tokens"] = int(effective_max_tokens)
+
+    params_meta: Dict[str, Any] = {
+        "temperature": temperature,
+        "max_tokens": effective_max_tokens,
+        "params_ignored": params_ignored,
+    }
+    if max_tokens_clamped:
+        params_meta["max_tokens_clamped"] = True
+    return call_kwargs, params_meta
+
+
+def _format_trimming_message(report: Dict[str, Any]) -> str:
+    h_drop = int(report.get("history_dropped") or 0)
+    s_drop = int(report.get("sources_dropped") or 0)
+    parts: List[str] = []
+    if h_drop > 0:
+        parts.append(f"{h_drop} older {'message' if h_drop == 1 else 'messages'}")
+    if s_drop > 0:
+        parts.append(f"{s_drop} {'source' if s_drop == 1 else 'sources'}")
+    return f"Trimmed {' and '.join(parts)} to fit the model's context"
+
+
+async def _load_thread_custom_instructions(
+    db: AsyncSession,
+    thread_id: Optional[str],
+) -> Optional[str]:
+    if not thread_id:
+        return None
+    thread = await db.get(ChatThreadModel, thread_id)
+    if thread is None:
+        return None
+    cleaned = (thread.system_prompt or "").strip()
+    return cleaned or None
 
 
 class ResearchChatResponse(BaseModel):
@@ -388,6 +458,15 @@ async def _persist_assistant_message_new_session(
 @router.post("/message", response_model=ResearchChatResponse)
 async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Depends(get_db)):
     """Context-aware conversational research Q&A assistant with long-term workspace memory & Paper RAG."""
+    limit_err = validate_chat_request_limits(
+        req.messages,
+        workspace_memories=req.workspace_memories,
+        temperature=req.temperature,
+        max_tokens=req.max_tokens,
+    )
+    if limit_err is not None:
+        return JSONResponse(status_code=limit_err.http_status, content={"error": limit_err.to_dict()})
+
     persisted_thread_id = await _validate_and_persist_user_message(
         db,
         req.thread_id,
@@ -395,6 +474,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
         paper_referenced=req.paper_title,
         mode=req.mode,
     )
+    custom_instructions = await _load_thread_custom_instructions(db, persisted_thread_id)
 
     response_obj: Optional[ResearchChatResponse] = None
     target_provider_id = _resolve_chat_provider_id(req.provider, req.model)
@@ -415,6 +495,9 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                     mode=req.mode or "auto",
                     provider_name=target_provider_id,
                     history=rag_history,
+                    custom_instructions=custom_instructions,
+                    temperature=req.temperature,
+                    max_tokens=req.max_tokens,
                 )
                 if rag_res.status == "success":
                     response_obj = ResearchChatResponse(
@@ -448,6 +531,10 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                                 0, 0, int((time.monotonic() - req_start) * 1000), None, False
                             ),
                         )
+            except ChatError as ce:
+                if ce.code == ChatErrorCode.context_too_large:
+                    return JSONResponse(status_code=ce.http_status, content={"error": ce.to_dict()})
+                logger.warning("[ChatEndpoint] RAG pipeline fallback: %s", ce)
             except Exception as ex:
                 logger.warning("[ChatEndpoint] RAG pipeline fallback: %s", ex)
 
@@ -483,18 +570,38 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
         if req.paper_markdown:
             context_parts.append(f"\nRelevant Paper Sections:\n{req.paper_markdown[:4000]}")
 
-        augmented_messages.append(ChatMessage(role="system", content="\n".join(context_parts)))
+        augmented_messages.append(
+            ChatMessage(
+                role="system",
+                content=append_custom_instructions("\n".join(context_parts), custom_instructions),
+            )
+        )
 
         for m in req.messages:
-            augmented_messages.append(m)
+            if (m.role or "").lower() != "system":
+                augmented_messages.append(m)
 
         target_model = req.model or getattr(provider, "model", None) or getattr(provider, "default_model", None)
+        window = get_context_window(effective_provider_id, target_model)
+        reserve_output = min(req.max_tokens, max(16, window // 2)) if req.max_tokens is not None else min(2048, window // 4)
+        try:
+            fitted_messages, budget_report = fit_messages(augmented_messages, window, reserve_output)
+        except ChatError as ce:
+            return JSONResponse(status_code=ce.http_status, content={"error": ce.to_dict()})
+
+        call_kwargs, _ = _prepare_generation_params(
+            provider,
+            req.temperature,
+            req.max_tokens,
+            window,
+            budget_report["prompt_tokens_est"],
+        )
         try:
             reported_usage = None
             if hasattr(provider, "complete_ex") and callable(getattr(provider, "complete_ex")):
-                reply, reported_usage = await provider.complete_ex(augmented_messages, model=target_model, json_mode=False)
+                reply, reported_usage = await provider.complete_ex(fitted_messages, model=target_model, json_mode=False, **call_kwargs)
             else:
-                reply = await provider.complete(augmented_messages, model=target_model, json_mode=False)
+                reply = await provider.complete(fitted_messages, model=target_model, json_mode=False, **call_kwargs)
             # Clean JSON wrappers if LLM returned JSON formatted text
             if reply.strip().startswith("{"):
                 try:
@@ -505,7 +612,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                     pass
             latency_ms = int((time.monotonic() - req_start) * 1000)
             usage_dict = _finalize_usage(
-                augmented_messages,
+                fitted_messages,
                 reply,
                 reported_usage,
                 latency_ms=latency_ms,
@@ -567,6 +674,9 @@ async def stream_chat_turn(
     citations: Optional[List[Dict[str, Any]]] = None,
     web_sources: Optional[List[Dict[str, Any]]] = None,
     mode: Optional[str] = None,
+    temperature: Optional[float] = None,
+    max_tokens: Optional[int] = None,
+    custom_instructions: Optional[str] = None,
     on_before_save: Optional[Callable[[], Awaitable[None]]] = None,
     busy_thread_id: Optional[str] = None,
 ):
@@ -621,6 +731,7 @@ async def stream_chat_turn(
                     on_status=_on_status,
                     history=rag_history,
                     provider_name=resolved_provider_id,
+                    custom_instructions=custom_instructions,
                 )
 
             prep_task = asyncio.create_task(_run_prepare())
@@ -725,6 +836,44 @@ async def stream_chat_turn(
                 }
                 return
 
+            stream_messages = prepared.messages
+        elif custom_instructions:
+            has_sys = any((m.role or "").lower() == "system" for m in stream_messages)
+            if has_sys:
+                stream_messages = [
+                    ChatMessage(
+                        role="system",
+                        content=append_custom_instructions(m.content or "", custom_instructions),
+                    )
+                    if (m.role or "").lower() == "system"
+                    else m
+                    for m in stream_messages
+                ]
+            else:
+                stream_messages = [
+                    ChatMessage(
+                        role="system",
+                        content=append_custom_instructions(SYSTEM_RESEARCH_PROMPT, custom_instructions),
+                    ),
+                    *stream_messages,
+                ]
+
+        window = get_context_window(resolved_provider_id, active_model)
+        reserve_output = min(max_tokens, max(16, window // 2)) if max_tokens is not None else min(2048, window // 4)
+        try:
+            stream_messages, budget_report = fit_messages(stream_messages, window, reserve_output)
+        except ChatError as ce:
+            yield {"event": "error", "data": json.dumps(ce.to_dict())}
+            yield {"event": "done", "data": json.dumps({"status": "error"})}
+            return
+
+        if resolved_ids:
+            if budget_report["sources_dropped"] > 0 and effective_citations:
+                final_txt = stream_messages[-1].content if stream_messages else ""
+                effective_citations = [
+                    c for c in effective_citations
+                    if c.get("chunk_id") and str(c.get("chunk_id")) in final_txt
+                ]
             yield {
                 "event": "sources",
                 "data": json.dumps({
@@ -735,19 +884,37 @@ async def stream_chat_turn(
                     **sources_meta,
                 }),
             }
+
+        if budget_report["history_dropped"] > 0 or budget_report["sources_dropped"] > 0:
+            yield {
+                "event": "status",
+                "data": json.dumps({
+                    "stage": "trimming",
+                    "message": _format_trimming_message(budget_report),
+                }),
+            }
+
+        if resolved_ids:
             yield {
                 "event": "status",
                 "data": json.dumps({"stage": "generating", "message": "Generating answer..."}),
             }
-            stream_messages = prepared.messages
+
+        call_kwargs, params_meta = _prepare_generation_params(
+            provider,
+            temperature,
+            max_tokens,
+            window,
+            budget_report["prompt_tokens_est"],
+        )
 
         reported_usage: Optional[Usage] = None
         try:
             use_ex = hasattr(provider, "stream_chat_ex") and callable(getattr(provider, "stream_chat_ex"))
             stream_iter = (
-                provider.stream_chat_ex(stream_messages, model=active_model)
+                provider.stream_chat_ex(stream_messages, model=active_model, **call_kwargs)
                 if use_ex
-                else provider.stream_chat(stream_messages, model=active_model)
+                else provider.stream_chat(stream_messages, model=active_model, **call_kwargs)
             )
             async for item in stream_iter:
                 if isinstance(item, Usage):
@@ -800,6 +967,12 @@ async def stream_chat_turn(
                     "model": active_model,
                     "provider": resolved_provider_id,
                     "usage": usage_dict,
+                    "context": {
+                        "history_dropped": budget_report["history_dropped"],
+                        "sources_dropped": budget_report["sources_dropped"],
+                        "window": budget_report["window"],
+                    },
+                    "params": params_meta,
                 })
             }
         except asyncio.CancelledError:
@@ -894,6 +1067,8 @@ async def chat_stream_endpoint(
         citations = None
         web_sources = None
         mode = None
+        temperature = None
+        max_tokens = None
     else:
         messages = req.messages
         model_name = req.model or model or ""
@@ -905,14 +1080,26 @@ async def chat_stream_endpoint(
         citations = req.citations
         web_sources = req.web_sources
         mode = req.mode if req.mode is not None else ("auto" if target_paper_ids else None)
+        temperature = req.temperature
+        max_tokens = req.max_tokens
 
-    persisted_thread_id = await _validate_and_persist_user_message(
-        db,
-        req_thread_id,
+    limit_err = validate_chat_request_limits(
         messages,
-        paper_referenced=paper_referenced,
-        mode=mode,
+        temperature=temperature,
+        max_tokens=max_tokens,
     )
+    preflight_error: Optional[ChatError] = paper_err or limit_err
+
+    persisted_thread_id: Optional[str] = None
+    if preflight_error is None:
+        persisted_thread_id = await _validate_and_persist_user_message(
+            db,
+            req_thread_id,
+            messages,
+            paper_referenced=paper_referenced,
+            mode=mode,
+        )
+    custom_instructions = await _load_thread_custom_instructions(db, persisted_thread_id)
     stream_session_factory = (
         async_sessionmaker(bind=db.bind, class_=AsyncSession, expire_on_commit=False, autoflush=False)
         if persisted_thread_id is not None and db.bind is not None
@@ -920,7 +1107,6 @@ async def chat_stream_endpoint(
     )
 
     resolved_provider_id = _resolve_chat_provider_id(provider_name, model_name)
-    preflight_error: Optional[ChatError] = paper_err
     provider = None
     active_model = model_name or ""
 
@@ -957,6 +1143,9 @@ async def chat_stream_endpoint(
             citations=citations,
             web_sources=web_sources,
             mode=mode,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            custom_instructions=custom_instructions,
         )
     )
 
@@ -980,6 +1169,7 @@ def _thread_to_out(thread: ChatThreadModel) -> "ChatThreadOut":
         workspace_id=thread.workspace_id,
         title=thread.title,
         paper_id=thread.paper_id,
+        system_prompt=thread.system_prompt,
         created_at=thread.created_at.isoformat() if thread.created_at else "",
         updated_at=thread.updated_at.isoformat() if thread.updated_at else "",
     )
@@ -1035,6 +1225,7 @@ class ChatThreadOut(BaseModel):
     workspace_id: Optional[str] = None
     title: str
     paper_id: Optional[str] = None
+    system_prompt: Optional[str] = None
     created_at: str
     updated_at: str
 
@@ -1051,6 +1242,7 @@ class ChatThreadCreate(BaseModel):
     workspace_id: Optional[str] = None
     paper_id: Optional[str] = None
     client_id: Optional[str] = None
+    system_prompt: Optional[str] = None
 
     @field_validator("title")
     @classmethod
@@ -1064,18 +1256,49 @@ class ChatThreadCreate(BaseModel):
             raise ValueError(f"Thread title cannot exceed {MAX_THREAD_TITLE_LEN} characters.")
         return cleaned
 
+    @field_validator("system_prompt")
+    @classmethod
+    def validate_system_prompt(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > MAX_THREAD_SYSTEM_PROMPT_CHARS:
+            raise ValueError(
+                f"Custom instructions cannot exceed {MAX_THREAD_SYSTEM_PROMPT_CHARS} characters."
+            )
+        return cleaned
+
 
 class ChatThreadUpdate(BaseModel):
-    title: str
+    title: Optional[str] = None
+    system_prompt: Optional[str] = None
 
     @field_validator("title")
     @classmethod
-    def validate_title(cls, v: str) -> str:
+    def validate_title(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
         cleaned = v.strip()
         if not cleaned:
             raise ValueError("Thread title cannot be empty.")
         if len(cleaned) > MAX_THREAD_TITLE_LEN:
             raise ValueError(f"Thread title cannot exceed {MAX_THREAD_TITLE_LEN} characters.")
+        return cleaned
+
+    @field_validator("system_prompt")
+    @classmethod
+    def validate_system_prompt(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if len(cleaned) > MAX_THREAD_SYSTEM_PROMPT_CHARS:
+            raise ValueError(
+                f"Custom instructions cannot exceed {MAX_THREAD_SYSTEM_PROMPT_CHARS} characters."
+            )
         return cleaned
 
 
@@ -1225,6 +1448,7 @@ async def create_chat_thread(
         workspace_id=ws_id,
         title=req.title,
         paper_id=paper_id,
+        system_prompt=req.system_prompt,
         created_at=now,
         updated_at=now,
     )
@@ -1342,7 +1566,10 @@ async def rename_chat_thread(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Chat thread '{thread_id}' not found.",
         )
-    thread.title = req.title
+    if req.title is not None:
+        thread.title = req.title
+    if "system_prompt" in req.model_fields_set:
+        thread.system_prompt = req.system_prompt
     thread.updated_at = utcnow()
     await db.commit()
     await db.refresh(thread)
@@ -1411,6 +1638,8 @@ class RegenerateRequest(BaseModel):
     mode: Optional[str] = None
     paper_id: Optional[str] = None
     paper_ids: Optional[List[str]] = None
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
 
 
 class EditMessageRequest(BaseModel):
@@ -1420,6 +1649,8 @@ class EditMessageRequest(BaseModel):
     mode: Optional[str] = None
     paper_id: Optional[str] = None
     paper_ids: Optional[List[str]] = None
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
 
 
 class MessageFeedbackRequest(BaseModel):
@@ -1517,7 +1748,12 @@ async def regenerate_chat_thread(
     )
 
     resolved_provider_id = _resolve_chat_provider_id(body.provider, body.model)
-    preflight_error: Optional[ChatError] = paper_err
+    limit_err = validate_chat_request_limits(
+        None,
+        temperature=body.temperature,
+        max_tokens=body.max_tokens,
+    )
+    preflight_error: Optional[ChatError] = paper_err or limit_err
     provider = None
     active_model = body.model or ""
 
@@ -1554,6 +1790,9 @@ async def regenerate_chat_thread(
             target_paper_ids=target_paper_ids,
             paper_referenced=last_assistant.paper_referenced if last_assistant else None,
             mode=effective_mode,
+            temperature=body.temperature,
+            max_tokens=body.max_tokens,
+            custom_instructions=(thread.system_prompt or "").strip() or None,
             on_before_save=_delete_old_assistants,
             busy_thread_id=thread_id,
         )
@@ -1656,7 +1895,12 @@ async def edit_chat_message(
     )
 
     resolved_provider_id = _resolve_chat_provider_id(req.provider, req.model)
-    preflight_error: Optional[ChatError] = paper_err
+    limit_err = validate_chat_request_limits(
+        None,
+        temperature=req.temperature,
+        max_tokens=req.max_tokens,
+    )
+    preflight_error: Optional[ChatError] = paper_err or limit_err
     provider = None
     active_model = req.model or ""
 
@@ -1681,6 +1925,9 @@ async def edit_chat_message(
             target_paper_id=target_paper_id,
             target_paper_ids=target_paper_ids,
             mode=effective_mode,
+            temperature=req.temperature,
+            max_tokens=req.max_tokens,
+            custom_instructions=(thread.system_prompt or "").strip() or None,
             busy_thread_id=thread.id,
         )
     )

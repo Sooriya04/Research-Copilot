@@ -244,8 +244,10 @@ class GroqProvider(BaseLLMProvider):
         payload = {
             "model": model or self.default_model,
             "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
-            "temperature": temperature,
+            "temperature": 0.7 if temperature is None else temperature,
         }
+        if kwargs.get("max_tokens") is not None:
+            payload["max_tokens"] = int(kwargs["max_tokens"])
         return await openai_complete_ex(f"{self.base_url}/chat/completions", headers, payload, provider_label="Groq")
 
     async def stream_chat_ex(self, messages: List[ChatMessage], model: Optional[str] = None, temperature: float = 0.7, **kwargs: Any):
@@ -256,7 +258,9 @@ class GroqProvider(BaseLLMProvider):
         payload = {
             "model": model or self.default_model,
             "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
-            "temperature": temperature,
+            "temperature": 0.7 if temperature is None else temperature,
         }
+        if kwargs.get("max_tokens") is not None:
+            payload["max_tokens"] = int(kwargs["max_tokens"])
         async for item in openai_stream_chat_ex(f"{self.base_url}/chat/completions", headers, payload, provider_label="Groq"):
             yield item

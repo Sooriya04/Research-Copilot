@@ -69,6 +69,8 @@ def _map_agy_error(exc: Exception) -> ProviderError:
 class AgyProvider(BaseLLMProvider):
     """Antigravity (agy) headless CLI provider backed by antigravity-sdk."""
 
+    unsupported_params: frozenset = frozenset({"temperature", "max_tokens"})
+
     def __init__(
         self,
         model: Optional[str] = None,

@@ -71,6 +71,10 @@ def migrate_sqlite_columns(sync_conn):
             cursor.execute("ALTER TABLE chat_messages ADD COLUMN first_token_ms INTEGER")
         if cm_cols and "usage_estimated" not in cm_cols:
             cursor.execute("ALTER TABLE chat_messages ADD COLUMN usage_estimated BOOLEAN")
+        cursor.execute("PRAGMA table_info(chat_threads)")
+        ct_cols = {row[1] for row in cursor.fetchall()}
+        if ct_cols and "system_prompt" not in ct_cols:
+            cursor.execute("ALTER TABLE chat_threads ADD COLUMN system_prompt TEXT")
     except Exception as e:
         logger.debug("Column migration note: %s", e)
 

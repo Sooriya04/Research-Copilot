@@ -142,9 +142,11 @@ async def test_stream_without_reported_usage_estimates_tokens_and_latency(client
     )
     done_ev = next(d for e, d in _parse_sse(resp.text) if e == "done")
     u = done_ev["usage"]
+    from src.chat.budget import count_tokens
+
     assert u["estimated"] is True
-    assert u["prompt_tokens"] >= 10
-    assert u["completion_tokens"] >= 10
+    assert u["prompt_tokens"] == count_tokens("B" * 40)
+    assert u["completion_tokens"] == count_tokens("A" * 40)
     assert u["latency_ms"] >= u["first_token_ms"]
 
 
