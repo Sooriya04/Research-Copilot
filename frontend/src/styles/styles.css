@@ -7754,6 +7754,47 @@ body.dark-theme .cfg-btn.primary:disabled {
   flex-shrink: 0;
 }
 
+/* Task I1b: Abstract-only chips, source pills, and scope tags */
+.rc-inline-cite.paper.abstract-only {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.rc-cite-abs-tag {
+  margin-left: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  opacity: 0.78;
+  text-transform: lowercase;
+}
+
+.rc-chat-source-abs-pill {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.rc-chat-scope-tag {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rc-chat-scope-tag.muted {
+  color: var(--text-muted);
+}
+
 /* Claude-style 2-row Composer */
 .rc-chat-composer-wrap {
   padding: 6px 16px 12px;

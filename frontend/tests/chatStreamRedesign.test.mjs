@@ -336,7 +336,7 @@ test('injectCitationChips parses multi-paper, single-paper, adjacent, shielded, 
   assert.match(html2, />P2 · p\.4<\/button>/);
 
   const htmlSingle = injectCitationChips('<p>Single [p.4]</p>', { papers });
-  assert.match(htmlSingle, /class="rc-inline-cite paper" data-cite-type="paper" data-cite-page="4">p\.4<\/button>/);
+  assert.match(htmlSingle, /class="rc-inline-cite paper" data-cite-type="paper" data-cite-page="4" data-cite-evidence="full_text">p\.4<\/button>/);
 
   const htmlAdj = injectCitationChips('<p>Compare [P1 p.3][P2 p.5]</p>', { papers });
   assert.match(htmlAdj, /data-cite-paper-idx="1"[^>]*data-cite-page="3"/);
@@ -654,4 +654,118 @@ test('Task 8c: mock modes (mock trim, mock toolong, mock ignored, mock PATCH) an
   assert.match(msgSrc, /Change model/);
   assert.match(sidebarSrc, /Custom instructions/);
   assert.match(headerSrc, /Custom instructions on/);
+});
+
+import {
+  formatPaperStatesNotice,
+  removePaperFromScope,
+  isDiscoveryPaperId,
+} from '../src/components/chat/citationHelpers.js';
+import { resolvePaper, clearResolvePaperCache } from '../src/components/chat/streamClient.js';
+
+test('Task I1b: normalizePapersList handles all three variants and sources normalizer preserves paper_states/evidence_level', () => {
+  assert.deepEqual(
+    normalizePapersList([
+      { index: 1, paper_id: 'p1', title: 'Alpha' },
+      { paper_index: 2, paper_id: 'p2', paper_title: 'Beta', chunks_used: 3 },
+      { paperIndex: 3, paperId: 'p3', paperTitle: 'Gamma' },
+    ]),
+    [
+      { paperId: 'p1', index: 1, title: 'Alpha' },
+      { paperId: 'p2', index: 2, title: 'Beta', chunksUsed: 3 },
+      { paperId: 'p3', index: 3, title: 'Gamma' },
+    ]
+  );
+
+  const srcEv = normalizeSseEvent('sources', JSON.stringify({
+    citations: [
+      { chunk_id: 'c1', page: 1, evidence_level: 'abstract_only' },
+      { chunk_id: 'c2', page: 4 },
+    ],
+    paper_states: [{ paper_id: 'p1', state: 'abstract_only', title: 'Alpha' }],
+  }));
+  assert.equal(srcEv.payload.citations[0].evidence_level, 'abstract_only');
+  assert.equal(srcEv.payload.citations[1].evidence_level, 'full_text');
+  assert.equal(srcEv.payload.paper_states[0].state, 'abstract_only');
+
+  const legacyEv = normalizeSseEvent('sources', JSON.stringify({ citations: [{ page: 2 }] }));
+  assert.deepEqual(legacyEv.payload.paper_states, []);
+  assert.equal(legacyEv.payload.citations[0].evidence_level, 'full_text');
+});
+
+test('Task I1b: notice text, abstract chip click routing, scope removal, paper_not_found, and resolvePaper', async () => {
+  assert.equal(formatPaperStatesNotice([{ paper_id: 'p1', state: 'full_text', title: 'A' }]), null);
+  assert.equal(
+    formatPaperStatesNotice([{ paper_id: 'p1', state: 'abstract_only', title: 'Alpha' }]).text,
+    "Answering from the abstract only (full text isn't indexed)"
+  );
+  assert.equal(
+    formatPaperStatesNotice([{ paper_id: 'p1', state: 'title_only', title: 'Alpha' }]).text,
+    'Only the title is available for this paper'
+  );
+  assert.equal(
+    formatPaperStatesNotice([
+      { paper_id: 'p1', state: 'full_text', title: 'A' },
+      { paper_id: 'p2', state: 'abstract_only', title: 'B' },
+      { paper_id: 'p3', state: 'abstract_only', title: 'C' },
+      { paper_id: 'p4', state: 'missing', title: '' },
+    ]).text,
+    '2 of 3 papers: abstract only'
+  );
+
+  // Chip HTML marks abstract-only citations and routes click to drawer
+  const htmlAbs = injectCitationChips('<p>See [P1 p.1 · Abstract]</p>', {
+    papers: [{ index: 1, paper_id: 'p1', title: 'Alpha' }],
+    citations: [{ paper_id: 'p1', paper_index: 1, page: 1, section: 'Abstract', evidence_level: 'abstract_only' }],
+  });
+  assert.match(htmlAbs, /abstract-only/);
+  assert.match(htmlAbs, /\(from abstract\)/);
+  assert.match(htmlAbs, /rc-cite-abs-tag/);
+
+  const targetAbs = resolveCitationTarget(
+    { paperIndex: 1, paperId: 'p1', page: 1, section: 'Abstract', evidenceLevel: 'abstract_only' },
+    [{ paper_id: 'p1', paper_index: 1, page: 1, section: 'Abstract', excerpt: 'Abs', evidence_level: 'abstract_only' }],
+    [{ index: 1, paper_id: 'p1', title: 'Alpha' }]
+  );
+  assert.equal(targetAbs.openIn, 'drawer');
+
+  // Remove paper from scope (single and multi)
+  assert.deepEqual(removePaperFromScope(['p1'], 'p1'), { nextPaperIds: [], nextScopeMode: 'single' });
+  assert.deepEqual(removePaperFromScope(['p1', 'p2', 'p3'], 'p2'), { nextPaperIds: ['p1', 'p3'], nextScopeMode: 'selected' });
+  assert.deepEqual(removePaperFromScope(['p1', 'p2'], 'p2'), { nextPaperIds: ['p1'], nextScopeMode: 'single' });
+
+  // HTTP 404 paper_not_found mapping
+  const err404 = await parsePreStreamError({
+    status: 404,
+    json: async () => ({ error: { code: 'paper_not_found', message: 'Missing paper' } }),
+  });
+  assert.equal(err404.code, 'paper_not_found');
+
+  // resolvePaper returns null on 404 and network errors
+  clearResolvePaperCache();
+  assert.equal(await resolvePaper('https://openalex.org/W1', null, async () => ({ ok: false, status: 404 })), null);
+  assert.equal(await resolvePaper('https://openalex.org/W2', null, async () => { throw new Error('offline'); }), null);
+  assert.equal(isDiscoveryPaperId('https://openalex.org/W4412945475'), true);
+  assert.equal(isDiscoveryPaperId('upload-abc'), false);
+
+  // Mock modes
+  const absEvs = [];
+  await runMockStream({ query: 'mock abstract', onEvent: (ev) => absEvs.push(ev) });
+  const absSrc = absEvs.find((e) => e.type === 'sources');
+  assert.equal(absSrc.payload.paper_states[0].state, 'abstract_only');
+  assert.equal(absSrc.payload.citations[0].evidence_level, 'abstract_only');
+
+  const nfEvs = [];
+  await runMockStream({ query: 'mock notfound', onEvent: (ev) => nfEvs.push(ev) });
+  assert.equal(nfEvs[0].payload.code, 'paper_not_found');
+
+  const maEvs = [];
+  await runMockStream({ query: 'mock multi abstract', onEvent: (ev) => maEvs.push(ev) });
+  const maSrc = maEvs.find((e) => e.type === 'sources');
+  assert.equal(maSrc.payload.paper_states.length, 3);
+  assert.equal(maSrc.payload.skipped_papers.length, 1);
+
+  const msgSrc = fs.readFileSync(path.join(chatDir, 'ChatMessage.jsx'), 'utf8');
+  assert.match(msgSrc, /Remove paper from scope/);
+  assert.match(msgSrc, /Choose another paper/);
 });

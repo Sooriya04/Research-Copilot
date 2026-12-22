@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { BookOpen, ChevronDown, Layers, Library, X, Check } from 'lucide-react';
 import { MAX_SELECTED_PAPERS, getPaperIdentity } from '../../utils/researchState';
+import { isAbstractEvidence, isDiscoveryPaperId } from './citationHelpers';
+import { resolvePaper } from './streamClient';
 
 export default function ContextChip({
   scopeMode = 'single',
@@ -9,6 +11,8 @@ export default function ContextChip({
   activeWorkspace,
   workspaces,
   selectedPapers = [],
+  paperStatesMap = {},
+  openScopeSignal = 0,
   onSelectWorkspace,
   onDeactivateWorkspace,
   onSelectScopeMode,
@@ -16,7 +20,24 @@ export default function ContextChip({
   onClearScope,
 }) {
   const [open, setOpen] = useState(false);
+  const [unresolvedMap, setUnresolvedMap] = useState({});
   const rootRef = useRef(null);
+
+  useEffect(() => {
+    if (openScopeSignal > 0) {
+      setOpen(true);
+    }
+  }, [openScopeSignal]);
+
+  const checkDiscoveryPaper = (pId) => {
+    if (!pId || paperStatesMap[pId] || unresolvedMap[pId]) return;
+    if (!isDiscoveryPaperId(pId)) return;
+    resolvePaper(pId, activeWorkspace?.id).then((res) => {
+      if (res && res.found === false) {
+        setUnresolvedMap((prev) => ({ ...prev, [pId]: 'not_found' }));
+      }
+    });
+  };
 
   useEffect(() => {
     if (!open) return undefined;
@@ -164,11 +185,19 @@ export default function ContextChip({
                           checked={checked}
                           disabled={atLimit}
                           title={atLimit ? 'Up to 5 papers' : undefined}
-                          onChange={() => onTogglePaperId(pId, p)}
+                          onChange={() => {
+                            if (!checked) checkDiscoveryPaper(pId);
+                            onTogglePaperId(pId, p);
+                          }}
                         />
                         <span className="rc-chat-selected-title" title={atLimit ? 'Up to 5 papers' : p.title}>
                           {p.title}
                         </span>
+                        {isAbstractEvidence(paperStatesMap[pId]) ? (
+                          <span className="rc-chat-scope-tag">Abstract only</span>
+                        ) : unresolvedMap[pId] === 'not_found' ? (
+                          <span className="rc-chat-scope-tag muted">Not in library yet</span>
+                        ) : null}
                       </label>
                     );
                   })}

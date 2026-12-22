@@ -102,6 +102,7 @@ export default function MarkdownRenderer({
   content,
   className = '',
   papers = [],
+  citations = [],
   onImageClick,
   onPaperCitationClick,
   onWebCitationClick,
@@ -218,12 +219,13 @@ export default function MarkdownRenderer({
     // 5. Render inline citation chips outside code/pre blocks
     html = injectCitationChips(html, {
       papers,
+      citations,
       enablePaper: Boolean(onPaperCitationClick),
       enableWeb: Boolean(onWebCitationClick),
     });
 
     return DOMPurify.sanitize(html, {
-      ADD_TAGS: ['button'],
+      ADD_TAGS: ['button', 'span'],
       ADD_ATTR: [
         'target',
         'rel',
@@ -235,9 +237,10 @@ export default function MarkdownRenderer({
         'data-cite-section',
         'data-cite-domain',
         'data-cite-index',
+        'data-cite-evidence',
       ],
     });
-  }, [content, papers, Boolean(onPaperCitationClick || onWebCitationClick)]);
+  }, [content, papers, citations, Boolean(onPaperCitationClick || onWebCitationClick)]);
 
   // Click handler for code copy buttons, inline citations, and figure image lightbox
   const handleClick = (e) => {
@@ -250,6 +253,7 @@ export default function MarkdownRenderer({
           section: citeBtn.dataset.citeSection || '',
           paperIndex: citeBtn.dataset.citePaperIdx ? Number(citeBtn.dataset.citePaperIdx) : null,
           paperId: citeBtn.dataset.citePaperId || null,
+          evidenceLevel: citeBtn.dataset.citeEvidence || 'full_text',
         });
       } else if ((cType === 'web' || cType === 'web-idx') && onWebCitationClick) {
         onWebCitationClick({

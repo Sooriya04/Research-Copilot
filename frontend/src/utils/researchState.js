@@ -248,6 +248,7 @@ export function normalizeChatCitations(citations, paper = null) {
         paper_id: c.paper_id || defaultPaperId,
         paper_title: c.paper_title || defaultPaperTitle,
         paper_index: c.paper_index ?? c.index ?? null,
+        evidence_level: c.evidence_level || 'full_text',
       };
     });
 }

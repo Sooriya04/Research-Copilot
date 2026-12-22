@@ -36,7 +36,7 @@ import {
   getPaperIdentity,
   MAX_SELECTED_PAPERS,
 } from '../utils/researchState';
-import { normalizePapersList } from '../components/chat/citationHelpers';
+import { normalizePapersList, removePaperFromScope } from '../components/chat/citationHelpers';
 import { uploadSinglePdf } from '../utils/paperActions';
 
 const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
@@ -150,7 +150,23 @@ export default function ChatView() {
   const [draftSystemPrompt, setDraftSystemPrompt] = useState('');
   const [instructionsOpenSignal, setInstructionsOpenSignal] = useState(0);
   const [openModelSignal, setOpenModelSignal] = useState(0);
+  const [openScopeSignal, setOpenScopeSignal] = useState(0);
+  const [paperStatesMap, setPaperStatesMap] = useState({});
   const composerTextareaRef = useRef(null);
+
+  const handleRemoveFailingPaper = (msg) => {
+    const failingId = msg?.paper_id || primaryPaperId || paperIds[0] || null;
+    const { nextPaperIds, nextScopeMode } = removePaperFromScope(paperIds, failingId);
+    setPaperIds(nextPaperIds);
+    setScopeMode(nextScopeMode);
+    if (nextPaperIds.length === 0) {
+      setActiveReaderPaper(null);
+    } else if (getPaperIdentity(activeReaderPaper) === failingId) {
+      const nextPaper = (selectedPapers || []).find((p) => getPaperIdentity(p) === nextPaperIds[0]) || null;
+      setActiveReaderPaper(nextPaper);
+    }
+    requestAnimationFrame(() => composerTextareaRef.current?.focus());
+  };
 
   useEffect(() => {
     setGenParams(loadGenParams(selectedProviderId, selectedModel));
@@ -245,6 +261,7 @@ export default function ChatView() {
           papers: normalizePapersList(m.papers),
           paper_ids: Array.isArray(m.paper_ids) ? m.paper_ids : [],
           skipped_papers: Array.isArray(m.skipped_papers) ? m.skipped_papers : [],
+          paper_states: Array.isArray(m.paper_states) ? m.paper_states : [],
           timestamp: m.created_at,
         }));
 
@@ -544,6 +561,16 @@ export default function ChatView() {
     } else if (ev.type === 'sources') {
       const normCits = normalizeChatCitations(ev.payload.citations || [], activeReaderPaper);
       const normPapers = normalizePapersList(ev.payload.papers);
+      const pStates = Array.isArray(ev.payload.paper_states) ? ev.payload.paper_states : [];
+      if (pStates.length > 0) {
+        setPaperStatesMap((prev) => {
+          const next = { ...prev };
+          for (const ps of pStates) {
+            if (ps?.paper_id && ps?.state) next[ps.paper_id] = ps.state;
+          }
+          return next;
+        });
+      }
       updateThreadMessages(targetThreadId, (prev) =>
         prev.map((m) =>
           m.id === assistantId
@@ -554,6 +581,7 @@ export default function ChatView() {
                 papers: normPapers,
                 paper_ids: Array.isArray(ev.payload.paper_ids) ? ev.payload.paper_ids : [],
                 skipped_papers: Array.isArray(ev.payload.skipped_papers) ? ev.payload.skipped_papers : [],
+                paper_states: pStates,
                 modeUsed: ev.payload.mode_used || '',
                 routerReason: ev.payload.router_reason || '',
               }
@@ -1177,6 +1205,8 @@ export default function ChatView() {
           activeThread={activeThread}
           draftSystemPrompt={draftSystemPrompt}
           instructionsOpenSignal={instructionsOpenSignal}
+          paperStatesMap={paperStatesMap}
+          openScopeSignal={openScopeSignal}
           onSelectWorkspace={switchWorkspace}
           onDeactivateWorkspace={deactivateWorkspace}
           onSelectScopeMode={handleSelectScopeMode}
@@ -1232,6 +1262,8 @@ export default function ChatView() {
           onOpenConfigModal={() => setConfigModalOpen(true)}
           onNewChat={handleNewThread}
           onOpenModelPicker={() => setOpenModelSignal((n) => n + 1)}
+          onRemoveFailingPaper={handleRemoveFailingPaper}
+          onOpenScopePopover={() => setOpenScopeSignal((n) => n + 1)}
         />
 
         <ChatComposer

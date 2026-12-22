@@ -21,6 +21,8 @@ import {
   groupCitationsByPaper,
   resolveCitationTarget,
   truncateTitle,
+  formatPaperStatesNotice,
+  isAbstractEvidence,
 } from './citationHelpers';
 import {
   formatUsageLatency,
@@ -75,6 +77,8 @@ function ChatMessage({
   onOpenConfigModal,
   onNewChat,
   onOpenModelPicker,
+  onRemoveFailingPaper,
+  onOpenScopePopover,
 }) {
   const isUser = msg.role === 'user';
   const [editing, setEditing] = useState(false);
@@ -98,6 +102,7 @@ function ChatMessage({
   const webSources = Array.isArray(msg.web_sources) ? msg.web_sources : [];
   const papers = normalizePapersList(msg.papers);
   const skippedPapers = Array.isArray(msg.skipped_papers) ? msg.skipped_papers : [];
+  const paperStatesNotice = formatPaperStatesNotice(msg.paper_states);
   const isMultiPaper = papers.length >= 2 || new Set(citations.map((c) => c.paper_id).filter(Boolean)).size >= 2;
   const totalSources = citations.length + webSources.length;
 
@@ -113,10 +118,10 @@ function ChatMessage({
       msg.paper_id || null,
       msg.paper_referenced || null
     );
-    if (onOpenCitationInReader && target.paperId) {
+    if (target.openIn === 'drawer' || !onOpenCitationInReader || !target.paperId) {
+      onOpenCitation?.(target.citation);
+    } else {
       onOpenCitationInReader(target.citation);
-    } else if (onOpenCitation) {
-      onOpenCitation(target.citation);
     }
   };
 
@@ -310,6 +315,12 @@ function ChatMessage({
         </div>
       )}
 
+      {paperStatesNotice && (
+        <div className="rc-chat-skipped-note" title={paperStatesNotice.tooltip}>
+          {paperStatesNotice.text}
+        </div>
+      )}
+
       {waitingFirstToken ? (
         <div className="rc-chat-status-line">
           {msg.statusMessage ? (
@@ -331,6 +342,7 @@ function ChatMessage({
             <MarkdownRenderer
               content={renderedContent}
               papers={papers}
+              citations={citations}
               onPaperCitationClick={handleInlinePaperClick}
               onWebCitationClick={handleInlineWebClick}
             />
@@ -358,6 +370,27 @@ function ChatMessage({
               <Settings size={12} />
               <span>Configure providers</span>
             </button>
+          ) : msg.errorInfo.code === 'paper_not_found' ? (
+            <div className="rc-chat-error-actions">
+              {onRemoveFailingPaper && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onRemoveFailingPaper(msg)}
+                >
+                  <span>Remove paper from scope</span>
+                </button>
+              )}
+              {onOpenScopePopover && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={onOpenScopePopover}
+                >
+                  <span>Choose another paper</span>
+                </button>
+              )}
+            </div>
           ) : msg.errorInfo.code === 'context_too_large' ? (
             <div className="rc-chat-error-actions">
               {onNewChat && (
@@ -505,6 +538,9 @@ function ChatMessage({
                         <span className="rc-chat-source-title">
                           p.{c.page || 1}{c.section ? ` · ${c.section}` : ''}
                         </span>
+                        {isAbstractEvidence(c.evidence_level) && (
+                          <span className="rc-chat-source-abs-pill">Abstract</span>
+                        )}
                       </div>
                       {c.excerpt && <div className="rc-chat-source-excerpt">{c.excerpt}</div>}
                     </button>
@@ -545,7 +581,9 @@ function ChatMessage({
                   type="button"
                   className="rc-chat-source-row"
                   onClick={() =>
-                    onOpenCitationInReader && (c.paper_id || msg.paper_id)
+                    !isAbstractEvidence(c.evidence_level) &&
+                    onOpenCitationInReader &&
+                    (c.paper_id || msg.paper_id)
                       ? onOpenCitationInReader(c)
                       : onOpenCitation?.(c)
                   }
@@ -555,6 +593,9 @@ function ChatMessage({
                     <span className="rc-chat-source-title">
                       {c.paper_title || msg.paper_referenced || 'Paper'}
                     </span>
+                    {isAbstractEvidence(c.evidence_level) && (
+                      <span className="rc-chat-source-abs-pill">Abstract</span>
+                    )}
                     <span className="rc-chat-source-loc">
                       p.{c.page || 1}{c.section ? ` · ${c.section}` : ''}
                     </span>

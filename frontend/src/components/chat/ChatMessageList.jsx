@@ -30,6 +30,8 @@ export default function ChatMessageList({
   onOpenConfigModal,
   onNewChat,
   onOpenModelPicker,
+  onRemoveFailingPaper,
+  onOpenScopePopover,
 }) {
   const containerRef = useRef(null);
   const bottomRef = useRef(null);
@@ -179,6 +181,8 @@ export default function ChatMessageList({
                 onOpenConfigModal={onOpenConfigModal}
                 onNewChat={onNewChat}
                 onOpenModelPicker={onOpenModelPicker}
+                onRemoveFailingPaper={onRemoveFailingPaper}
+                onOpenScopePopover={onOpenScopePopover}
               />
             ))
           )}

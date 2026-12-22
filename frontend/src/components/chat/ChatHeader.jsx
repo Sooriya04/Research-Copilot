@@ -16,6 +16,8 @@ export default function ChatHeader({
   activeThread = null,
   draftSystemPrompt = '',
   instructionsOpenSignal = 0,
+  paperStatesMap = {},
+  openScopeSignal = 0,
   onSelectWorkspace,
   onDeactivateWorkspace,
   onSelectScopeMode,
@@ -104,6 +106,8 @@ export default function ChatHeader({
           activeWorkspace={activeWorkspace}
           workspaces={workspaces}
           selectedPapers={selectedPapers}
+          paperStatesMap={paperStatesMap}
+          openScopeSignal={openScopeSignal}
           onSelectWorkspace={onSelectWorkspace}
           onDeactivateWorkspace={onDeactivateWorkspace}
           onSelectScopeMode={onSelectScopeMode}

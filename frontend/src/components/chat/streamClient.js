@@ -99,16 +99,23 @@ export function normalizeSseEvent(rawEvent, rawData) {
   }
 
   if (eventType === 'sources') {
+    const rawCits = Array.isArray(parsed.citations) ? parsed.citations : [];
+    const normCits = rawCits.map((c) =>
+      c && typeof c === 'object'
+        ? { ...c, evidence_level: c.evidence_level || 'full_text' }
+        : c
+    );
     return {
       type: 'sources',
       payload: {
-        citations: Array.isArray(parsed.citations) ? parsed.citations : [],
+        citations: normCits,
         web_sources: Array.isArray(parsed.web_sources) ? parsed.web_sources : [],
         mode_used: typeof parsed.mode_used === 'string' ? parsed.mode_used : '',
         router_reason: typeof parsed.router_reason === 'string' ? parsed.router_reason : '',
         paper_ids: Array.isArray(parsed.paper_ids) ? parsed.paper_ids : [],
         papers: normalizePapersList(parsed.papers),
         skipped_papers: Array.isArray(parsed.skipped_papers) ? parsed.skipped_papers : [],
+        paper_states: Array.isArray(parsed.paper_states) ? parsed.paper_states : [],
       },
     };
   }
@@ -283,6 +290,13 @@ export async function parsePreStreamError(res) {
   if (res.status === 409 && rawCode === 'invalid_request') {
     return new ChatApiError('nothing_to_regenerate', rawMsg || 'Nothing to regenerate', 409);
   }
+  if (res.status === 404 && rawCode === 'paper_not_found') {
+    return new ChatApiError(
+      'paper_not_found',
+      rawMsg || "This paper isn't in your library or workspace anymore. Add it again or pick another paper.",
+      404
+    );
+  }
   if (res.status === 404) {
     return new ChatApiError('not_found', rawMsg || 'Not found', 404);
   }
@@ -299,6 +313,143 @@ export async function parsePreStreamError(res) {
  */
 export async function runMockStream({ query = '', mode = 'auto', provider = 'agy', model = 'gemini-4-hydrogen-medium', signal, onEvent }) {
   const qLower = String(query).toLowerCase();
+
+  if (qLower.includes('mock notfound')) {
+    onEvent({
+      type: 'error',
+      payload: {
+        code: 'paper_not_found',
+        message: "This paper isn't in your library or workspace anymore. Add it again or pick another paper.",
+        provider,
+        retryable: false,
+      },
+    });
+    onEvent({ type: 'done', payload: { status: 'error' } });
+    return;
+  }
+
+  if (qLower.includes('mock multi abstract')) {
+    onEvent({ type: 'status', payload: { stage: 'retrieving_paper', message: '1 of 2 papers are abstract-only' } });
+    await waitMs(120, signal);
+    onEvent({
+      type: 'sources',
+      payload: {
+        mode_used: 'paper',
+        router_reason: 'mode: paper',
+        paper_ids: ['mock-p1', 'mock-p2'],
+        papers: [
+          { paper_id: 'mock-p1', paper_title: 'Indexed Paper One', paper_index: 1, chunks_used: 1 },
+          { paper_id: 'mock-p2', paper_title: 'EfficientQAT Abstract Only', paper_index: 2, chunks_used: 1 },
+        ],
+        skipped_papers: [{ paper_id: 'mock-p3', reason: 'Paper not found in library or workspace' }],
+        paper_states: [
+          { paper_id: 'mock-p1', state: 'full_text', title: 'Indexed Paper One' },
+          { paper_id: 'mock-p2', state: 'abstract_only', title: 'EfficientQAT Abstract Only' },
+          { paper_id: 'mock-p3', state: 'missing', title: '' },
+        ],
+        citations: [
+          {
+            chunk_id: 'mock-ft-1',
+            paper_id: 'mock-p1',
+            paper_title: 'Indexed Paper One',
+            paper_index: 1,
+            page: 3,
+            section: 'Method',
+            score: 0.92,
+            excerpt: 'Full-text chunk from indexed paper one.',
+            evidence_level: 'full_text',
+          },
+          {
+            chunk_id: 'mock-abs-2',
+            paper_id: 'mock-p2',
+            paper_title: 'EfficientQAT Abstract Only',
+            paper_index: 2,
+            page: 1,
+            section: 'Abstract',
+            score: 1.0,
+            excerpt: 'Abstract-only summary of EfficientQAT.',
+            evidence_level: 'abstract_only',
+          },
+        ],
+        web_sources: [],
+      },
+    });
+    await waitMs(80, signal);
+    onEvent({
+      type: 'delta',
+      payload: {
+        content: 'Paper one details [P1 p.3 · Method]. EfficientQAT abstract summary [P2 p.1 · Abstract].',
+      },
+    });
+    mockMsgSeq += 1;
+    onEvent({
+      type: 'done',
+      payload: {
+        status: 'completed',
+        message_id: mockMsgSeq,
+        model,
+        provider,
+        usage: { prompt_tokens: 180, completion_tokens: 24, total_tokens: 204, latency_ms: 710, first_token_ms: 120, estimated: true },
+      },
+    });
+    return;
+  }
+
+  if (qLower.includes('mock abstract')) {
+    onEvent({
+      type: 'status',
+      payload: { stage: 'retrieving_paper', message: "Full text isn't indexed yet — answering from the abstract" },
+    });
+    await waitMs(120, signal);
+    onEvent({
+      type: 'sources',
+      payload: {
+        mode_used: 'paper',
+        router_reason: 'mode: paper',
+        paper_ids: ['mock-abs-p1'],
+        papers: [
+          { paper_id: 'mock-abs-p1', paper_title: 'EfficientQAT', paper_index: 1, chunks_used: 1 },
+        ],
+        skipped_papers: [],
+        paper_states: [
+          { paper_id: 'mock-abs-p1', state: 'abstract_only', title: 'EfficientQAT' },
+        ],
+        citations: [
+          {
+            chunk_id: 'mock-abs-p1_abstract',
+            paper_id: 'mock-abs-p1',
+            paper_title: 'EfficientQAT',
+            paper_index: 1,
+            page: 1,
+            section: 'Abstract',
+            score: 1.0,
+            excerpt: 'EfficientQAT introduces Block-AP and E2E-QP for low-bit quantization-aware training.',
+            evidence_level: 'abstract_only',
+          },
+        ],
+        web_sources: [],
+      },
+    });
+    await waitMs(80, signal);
+    onEvent({
+      type: 'delta',
+      payload: {
+        content: 'From the abstract, EfficientQAT introduces Block-AP and E2E-QP [p.1 · Abstract].',
+      },
+    });
+    mockMsgSeq += 1;
+    onEvent({
+      type: 'done',
+      payload: {
+        status: 'completed',
+        message_id: mockMsgSeq,
+        model,
+        provider,
+        usage: { prompt_tokens: 120, completion_tokens: 18, total_tokens: 138, latency_ms: 540, first_token_ms: 110, estimated: true },
+      },
+    });
+    return;
+  }
 
   if (qLower.includes('mock toolong')) {
     onEvent({
@@ -805,4 +956,35 @@ export async function fetchProviderModelsMap(providers, fetchFn = fetch) {
   );
 
   return result;
+}
+
+const resolvePaperCache = new Map();
+
+/**
+ * Feature-detected call to GET /api/v1/papers/resolve with in-memory session cache.
+ * Returns null on 404 or network failure.
+ */
+export async function resolvePaper(id, workspaceId = null, fetchFn = fetch) {
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return null;
+  const ws = String(workspaceId || '').trim();
+  const key = `${cleanId}|${ws}`;
+  if (resolvePaperCache.has(key)) {
+    return resolvePaperCache.get(key);
+  }
+  const params = new URLSearchParams({ id: cleanId });
+  if (ws && ws !== 'default') params.set('workspace_id', ws);
+  try {
+    const res = await fetchFn(`/api/v1/papers/resolve?${params.toString()}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    resolvePaperCache.set(key, data);
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export function clearResolvePaperCache() {
+  resolvePaperCache.clear();
 }

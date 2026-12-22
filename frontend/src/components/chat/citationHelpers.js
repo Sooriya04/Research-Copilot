@@ -16,14 +16,78 @@ export function normalizePapersList(papers) {
   for (let i = 0; i < papers.length; i += 1) {
     const p = papers[i];
     if (!p || typeof p !== 'object') continue;
-    const rawIdx = p.index ?? p.paper_index;
+    const rawIdx = p.index ?? p.paper_index ?? p.paperIndex;
     const parsedIdx = Number.parseInt(rawIdx, 10);
     const index = Number.isFinite(parsedIdx) && parsedIdx > 0 ? parsedIdx : i + 1;
     const paperId = p.paper_id || p.paperId || p.id || null;
-    const title = p.title || p.paper_title || paperId || `Paper ${index}`;
-    out.push({ paperId, index, title });
+    const title = p.title || p.paper_title || p.paperTitle || paperId || `Paper ${index}`;
+    const chunksUsed = typeof p.chunks_used === 'number' ? p.chunks_used : null;
+    out.push({
+      paperId,
+      index,
+      title,
+      ...(chunksUsed !== null ? { chunksUsed } : {}),
+    });
   }
   return out;
+}
+
+export function isAbstractEvidence(level) {
+  return level === 'abstract_only' || level === 'title_only';
+}
+
+export function isDiscoveryPaperId(rawId) {
+  const s = String(rawId || '').trim();
+  if (!s) return false;
+  return /^(?:https?:\/\/(?:www\.)?openalex\.org\/|openalex:|https?:\/\/(?:dx\.)?doi\.org\/|doi:|10\.\d{4,9}\/|https?:\/\/(?:export\.)?arxiv\.org\/|arxiv:|\d{4}\.\d{4,5}(?:v\d+)?(?:\.pdf)?$)/i.test(
+    s
+  );
+}
+
+/**
+ * Format the muted notice above an assistant message when any paper is abstract_only/title_only.
+ * Returns null when all papers are full_text or missing.
+ */
+export function formatPaperStatesNotice(paperStates = []) {
+  if (!Array.isArray(paperStates) || paperStates.length === 0) return null;
+  const usable = paperStates.filter((ps) => ps && ps.state && ps.state !== 'missing');
+  const affected = usable.filter((ps) => isAbstractEvidence(ps.state));
+  if (affected.length === 0) return null;
+
+  const tooltip = affected
+    .map((ps) => ps.title || ps.paper_id || 'Paper')
+    .filter(Boolean)
+    .join(', ');
+
+  if (usable.length === 1) {
+    const only = affected[0];
+    return {
+      text:
+        only.state === 'title_only'
+          ? 'Only the title is available for this paper'
+          : "Answering from the abstract only (full text isn't indexed)",
+      tooltip,
+    };
+  }
+  return {
+    text: `${affected.length} of ${usable.length} papers: abstract only`,
+    tooltip,
+  };
+}
+
+/**
+ * Pure helper to remove a failing paper from the current scope selection.
+ */
+export function removePaperFromScope(paperIds = [], targetPaperId = null) {
+  const list = Array.isArray(paperIds) ? paperIds : [];
+  if (!targetPaperId) {
+    return { nextPaperIds: [], nextScopeMode: 'single' };
+  }
+  const nextPaperIds = list.filter((id) => id !== targetPaperId);
+  return {
+    nextPaperIds,
+    nextScopeMode: nextPaperIds.length > 1 ? 'selected' : 'single',
+  };
 }
 
 /**
@@ -57,13 +121,25 @@ function escapeAttr(str) {
  */
 export function injectCitationChips(
   html,
-  { papers = [], enablePaper = true, enableWeb = true } = {}
+  { papers = [], citations = [], enablePaper = true, enableWeb = true } = {}
 ) {
   if (!html) return '';
   if (!enablePaper && !enableWeb) return html;
 
   const normPapers = normalizePapersList(papers);
   const paperByIndex = new Map(normPapers.map((p) => [p.index, p]));
+  const citsList = Array.isArray(citations) ? citations : [];
+
+  const findCitationEvidence = (pIdx, paperId, page) => {
+    const pg = Number(page);
+    const match = citsList.find((c) => {
+      if (Number(c?.page) !== pg) return false;
+      if (pIdx != null && c?.paper_index != null) return Number(c.paper_index) === pIdx;
+      if (paperId && c?.paper_id) return c.paper_id === paperId;
+      return true;
+    });
+    return match?.evidence_level || 'full_text';
+  };
 
   const preStash = [];
   let out = String(html).replace(/<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>/gi, (m) => {
@@ -88,13 +164,18 @@ export function injectCitationChips(
         }
 
         const tint = getPaperTintIndex(pIdx);
+        const evLevel = findCitationEvidence(pIdx, resolved.paperId, page);
+        const isAbs = isAbstractEvidence(evLevel);
         const shortTitle = truncateTitle(resolved.title, 60);
-        const tip = sec
+        const tipBase = sec
           ? `${shortTitle} · p.${page} · ${sec}`
           : `${shortTitle} · p.${page}`;
+        const tip = isAbs ? `${tipBase} (from abstract)` : tipBase;
         const secAttr = sec ? ` data-cite-section="${escapeAttr(sec)}"` : '';
         const pidAttr = resolved.paperId ? ` data-cite-paper-id="${escapeAttr(resolved.paperId)}"` : '';
-        return `<button type="button" class="rc-inline-cite paper rc-cite-tint-${tint}" data-cite-type="paper" data-cite-paper-idx="${pIdx}"${pidAttr} data-cite-page="${page}"${secAttr} title="${escapeAttr(tip)}">${label}</button>`;
+        const absClass = isAbs ? ' abstract-only' : '';
+        const absSuffix = isAbs ? '<span class="rc-cite-abs-tag">abs</span>' : '';
+        return `<button type="button" class="rc-inline-cite paper rc-cite-tint-${tint}${absClass}" data-cite-type="paper" data-cite-paper-idx="${pIdx}"${pidAttr} data-cite-page="${page}"${secAttr} data-cite-evidence="${escapeAttr(evLevel)}" title="${escapeAttr(tip)}">${label}${absSuffix}</button>`;
       }
     );
 
@@ -103,9 +184,15 @@ export function injectCitationChips(
       /\[p\.?\s*(\d+)(?:\s*[·•-]\s*([^\]]+))?\]/gi,
       (_, page, section) => {
         const sec = (section || '').trim();
+        const evLevel = findCitationEvidence(null, null, page);
+        const isAbs = isAbstractEvidence(evLevel);
         const secAttr = sec ? ` data-cite-section="${escapeAttr(sec)}"` : '';
         const label = sec ? `p.${page} · ${sec}` : `p.${page}`;
-        return `<button type="button" class="rc-inline-cite paper" data-cite-type="paper" data-cite-page="${page}"${secAttr}>${label}</button>`;
+        const tip = isAbs ? `${label} (from abstract)` : '';
+        const tipAttr = tip ? ` title="${escapeAttr(tip)}"` : '';
+        const absClass = isAbs ? ' abstract-only' : '';
+        const absSuffix = isAbs ? '<span class="rc-cite-abs-tag">abs</span>' : '';
+        return `<button type="button" class="rc-inline-cite paper${absClass}" data-cite-type="paper" data-cite-page="${page}"${secAttr} data-cite-evidence="${escapeAttr(evLevel)}"${tipAttr}>${label}${absSuffix}</button>`;
       }
     );
   }
@@ -164,6 +251,8 @@ export function resolveCitationTarget(
     match?.paper_id || targetPaperId || (paperIndex == null ? fallbackPaperId : null);
   const resolvedTitle =
     match?.paper_title || paperMeta?.title || (paperIndex == null ? fallbackPaperTitle : null);
+  const evidenceLevel = match?.evidence_level || chip?.evidenceLevel || 'full_text';
+  const openIn = isAbstractEvidence(evidenceLevel) || !resolvedPaperId ? 'drawer' : 'reader';
 
   return {
     paperId: resolvedPaperId,
@@ -173,6 +262,8 @@ export function resolveCitationTarget(
     title: resolvedTitle,
     excerpt: match?.excerpt || match?.quote || '',
     highlight_rects: match?.highlight_rects || [],
+    evidence_level: evidenceLevel,
+    openIn,
     citation: match || {
       page,
       section,
@@ -180,6 +271,7 @@ export function resolveCitationTarget(
       paper_title: resolvedTitle,
       paper_index: paperIndex,
       excerpt: '',
+      evidence_level: evidenceLevel,
     },
   };
 }
