@@ -284,6 +284,16 @@ async def _load_thread_custom_instructions(
     return cleaned or None
 
 
+async def _load_thread_workspace_id(
+    db: AsyncSession,
+    thread_id: Optional[str],
+) -> Optional[str]:
+    if not thread_id:
+        return None
+    thread = await db.get(ChatThreadModel, thread_id)
+    return thread.workspace_id if thread is not None else None
+
+
 class ResearchChatResponse(BaseModel):
     response: str
     paper_referenced: Optional[str] = None
@@ -475,6 +485,7 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
         mode=req.mode,
     )
     custom_instructions = await _load_thread_custom_instructions(db, persisted_thread_id)
+    thread_workspace_id = await _load_thread_workspace_id(db, persisted_thread_id)
 
     response_obj: Optional[ResearchChatResponse] = None
     target_provider_id = _resolve_chat_provider_id(req.provider, req.model)
@@ -498,7 +509,17 @@ async def chat_message_endpoint(req: ResearchChatRequest, db: AsyncSession = Dep
                     custom_instructions=custom_instructions,
                     temperature=req.temperature,
                     max_tokens=req.max_tokens,
+                    workspace_id=req.workspace_id,
                 )
+                if rag_res.status == "paper_not_found":
+                    pnf_err = ChatError(
+                        ChatErrorCode.paper_not_found,
+                        "This paper isn't in your library or workspace anymore. Add it again or pick another paper.",
+                        provider=target_provider_id,
+                        retryable=False,
+                        http_status=404,
+                    )
+                    return JSONResponse(status_code=pnf_err.http_status, content={"error": pnf_err.to_dict()})
                 if rag_res.status == "success":
                     response_obj = ResearchChatResponse(
                         response=rag_res.answer,
@@ -677,6 +698,7 @@ async def stream_chat_turn(
     temperature: Optional[float] = None,
     max_tokens: Optional[int] = None,
     custom_instructions: Optional[str] = None,
+    workspace_id: Optional[str] = None,
     on_before_save: Optional[Callable[[], Awaitable[None]]] = None,
     busy_thread_id: Optional[str] = None,
 ):
@@ -732,6 +754,7 @@ async def stream_chat_turn(
                     history=rag_history,
                     provider_name=resolved_provider_id,
                     custom_instructions=custom_instructions,
+                    workspace_id=workspace_id,
                 )
 
             prep_task = asyncio.create_task(_run_prepare())
@@ -762,11 +785,11 @@ async def stream_chat_turn(
 
             if prepared.status == "paper_not_found":
                 err_obj = ChatError(
-                    ChatErrorCode.provider_error,
-                    "Couldn't read the paper context",
+                    ChatErrorCode.paper_not_found,
+                    "This paper isn't in your library or workspace anymore. Add it again or pick another paper.",
                     provider=resolved_provider_id,
-                    retryable=True,
-                    http_status=500,
+                    retryable=False,
+                    http_status=404,
                 )
                 yield {"event": "error", "data": json.dumps(err_obj.to_dict())}
                 yield {"event": "done", "data": json.dumps({"status": "error"})}
@@ -787,6 +810,7 @@ async def stream_chat_turn(
                 "paper_ids": getattr(prepared, "paper_ids", resolved_ids),
                 "papers": getattr(prepared, "papers", []),
                 "skipped_papers": getattr(prepared, "skipped_papers", []),
+                "paper_states": getattr(prepared, "paper_states", []),
             }
 
             if prepared.status == "no_relevant_information":
@@ -1100,6 +1124,7 @@ async def chat_stream_endpoint(
             mode=mode,
         )
     custom_instructions = await _load_thread_custom_instructions(db, persisted_thread_id)
+    thread_workspace_id = await _load_thread_workspace_id(db, persisted_thread_id)
     stream_session_factory = (
         async_sessionmaker(bind=db.bind, class_=AsyncSession, expire_on_commit=False, autoflush=False)
         if persisted_thread_id is not None and db.bind is not None
@@ -1146,6 +1171,7 @@ async def chat_stream_endpoint(
             temperature=temperature,
             max_tokens=max_tokens,
             custom_instructions=custom_instructions,
+            workspace_id=thread_workspace_id,
         )
     )
 
@@ -1793,6 +1819,7 @@ async def regenerate_chat_thread(
             temperature=body.temperature,
             max_tokens=body.max_tokens,
             custom_instructions=(thread.system_prompt or "").strip() or None,
+            workspace_id=thread.workspace_id,
             on_before_save=_delete_old_assistants,
             busy_thread_id=thread_id,
         )
@@ -1928,6 +1955,7 @@ async def edit_chat_message(
             temperature=req.temperature,
             max_tokens=req.max_tokens,
             custom_instructions=(thread.system_prompt or "").strip() or None,
+            workspace_id=thread.workspace_id,
             busy_thread_id=thread.id,
         )
     )

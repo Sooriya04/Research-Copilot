@@ -46,6 +46,45 @@ class PaperStatusResponse(BaseModel):
     chunk_count: int = 0
 
 
+@router.get("/api/v1/papers/resolve")
+@router.get("/papers/resolve")
+async def resolve_paper_endpoint(
+    id: str,
+    workspace_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Resolve any paper identifier (OpenAlex, arXiv, DOI, upload slug/hash) across all local tables."""
+    from src.papers.identity import resolve_paper
+
+    try:
+        resolved = await resolve_paper(db, id, workspace_id=workspace_id)
+    except Exception:
+        resolved = None
+
+    if resolved is None:
+        return {
+            "found": False,
+            "canonical_id": None,
+            "title": None,
+            "state": None,
+            "source": None,
+            "ids": {"doi": None, "arxiv_id": None, "openalex_id": None},
+        }
+
+    return {
+        "found": True,
+        "canonical_id": resolved.canonical_id,
+        "title": resolved.title,
+        "state": resolved.state,
+        "source": resolved.source,
+        "ids": {
+            "doi": resolved.doi,
+            "arxiv_id": resolved.arxiv_id,
+            "openalex_id": resolved.openalex_id,
+        },
+    }
+
+
 @router.post("/api/v1/papers/{paper_id}/chat", response_model=PaperRAGResponse)
 @router.post("/papers/{paper_id}/chat", response_model=PaperRAGResponse)
 async def paper_rag_chat_endpoint(

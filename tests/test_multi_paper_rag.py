@@ -219,7 +219,7 @@ async def test_skipped_papers_and_all_failing_error(client_and_db, monkeypatch):
     ev1 = _parse_sse(r1.text)
     assert any(e == "status" and "Skipped 1 paper" in d["message"] for e, d in ev1)
     src1 = next(d for e, d in ev1 if e == "sources")
-    assert src1["skipped_papers"] == [{"paper_id": "p_bad", "reason": "could not be read"}]
+    assert src1["skipped_papers"] == [{"paper_id": "p_bad", "reason": "Paper not found in library or workspace"}]
     assert src1["paper_ids"] == ["p_ok1", "p_ok2"]
 
     # All failing -> error + done(error)
@@ -229,7 +229,8 @@ async def test_skipped_papers_and_all_failing_error(client_and_db, monkeypatch):
     )
     ev2 = _parse_sse(r2.text)
     assert [e[0] for e in ev2] == ["error", "done"]
-    assert ev2[0][1]["code"] == "provider_error"
+    assert ev2[0][1]["code"] == "paper_not_found"
+    assert ev2[0][1]["retryable"] is False
     assert ev2[1][1] == {"status": "error"}
 
 

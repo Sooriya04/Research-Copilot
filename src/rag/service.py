@@ -22,7 +22,8 @@ from src.core.models import PaperDocumentModel
 from src.engines.searqon_client import SearqonClient, WebSearchResult
 from src.providers.base import BaseLLMProvider, ChatMessage
 from src.providers.factory import get_llm_provider, get_llm_provider_async
-from src.rag.context_builder import ContextBuilder
+from src.papers.identity import ResolvedPaper, resolve_paper
+from src.rag.context_builder import ContextBuilder, build_abstract_only_note
 from src.rag.graph_retriever import PaperGraphRetriever
 from src.rag.ingestion import PaperIngestionService
 from src.rag.query_router import QueryRouter
@@ -40,6 +41,7 @@ class CitationItem(BaseModel):
     paper_id: Optional[str] = None
     paper_title: Optional[str] = None
     paper_index: int = 1
+    evidence_level: str = "full_text"
 
 
 class WebCitationItem(BaseModel):
@@ -93,6 +95,7 @@ class PreparedContext:
     paper_ids: List[str] = field(default_factory=list)
     papers: List[Dict[str, Any]] = field(default_factory=list)
     skipped_papers: List[Dict[str, str]] = field(default_factory=list)
+    paper_states: List[Dict[str, Any]] = field(default_factory=list)
     mode_used: str = "paper"
     router_reason: str = ""
     status: str = "success"
@@ -127,6 +130,43 @@ async def _safe_emit_status(
             await res
     except Exception:
         pass
+
+
+def _build_abstract_pseudo_chunk(resolved: ResolvedPaper, paper_index: int = 1) -> tuple[Dict[str, Any], str]:
+    """Build a single metadata pseudo-chunk for an abstract_only or title_only paper."""
+    title = (resolved.title or resolved.canonical_id).strip()
+    abs_text = (resolved.abstract or "").strip()
+    ev_level = "abstract_only" if len(abs_text) >= 40 else "title_only"
+
+    lines = [title]
+    meta_parts: List[str] = []
+    if resolved.authors:
+        meta_parts.append(", ".join(resolved.authors[:6]))
+    if resolved.year:
+        meta_parts.append(str(resolved.year))
+    if meta_parts:
+        lines.append(" · ".join(meta_parts))
+    if abs_text:
+        lines.append("")
+        lines.append(abs_text)
+
+    chunk = {
+        "chunk_id": f"{resolved.canonical_id}_abstract",
+        "paper_id": resolved.canonical_id,
+        "paper_title": title,
+        "paper_index": paper_index,
+        "chunk_index": 0,
+        "content": "\n".join(lines),
+        "page_number": 1,
+        "section": "Abstract",
+        "score": 1.0,
+        "vector_score": 1.0,
+        "bm25_score": 1.0,
+        "retrieval_source": "metadata",
+        "fetch_latency_ms": 0.0,
+        "evidence_level": ev_level,
+    }
+    return chunk, ev_level
 
 
 class PaperRAGService:
@@ -188,6 +228,7 @@ class PaperRAGService:
         provider_name: Optional[str] = None,
         paper_ids: Optional[List[str]] = None,
         custom_instructions: Optional[str] = None,
+        workspace_id: Optional[str] = None,
     ) -> PreparedContext:
         """Prepare grounded RAG context, citations, and routing metadata for 1..5 papers without invoking the LLM."""
         overall_start = time.perf_counter()
@@ -207,91 +248,134 @@ class PaperRAGService:
         is_multi_request = len(target_ids) > 1
         if not is_multi_request:
             single_pid = target_ids[0]
-            paper_title = await self._fetch_paper_title(single_pid, db)
-            is_indexed = await self.ingestion.ensure_paper_indexed(single_pid, db)
-            if not is_indexed and not paper_title:
-                return PreparedContext(
-                    paper_id=single_pid,
-                    paper_title=paper_title,
-                    question=question,
-                    messages=[],
-                    mode_used="paper",
-                    router_reason="paper not found",
-                    status="paper_not_found",
-                    skipped_papers=[{"paper_id": single_pid, "reason": "could not be read"}],
-                    overall_start=overall_start,
+            resolved = await resolve_paper(db, single_pid, workspace_id=workspace_id)
+            if resolved is None:
+                paper_title = await self._fetch_paper_title(single_pid, db)
+                is_indexed = await self.ingestion.ensure_paper_indexed(single_pid, db)
+                if not is_indexed and not paper_title:
+                    return PreparedContext(
+                        paper_id=single_pid,
+                        paper_title=paper_title,
+                        question=question,
+                        messages=[],
+                        mode_used="paper",
+                        router_reason="paper not found",
+                        status="paper_not_found",
+                        skipped_papers=[{"paper_id": single_pid, "reason": "Paper not found in library or workspace"}],
+                        paper_states=[{"paper_id": single_pid, "state": "missing", "title": ""}],
+                        overall_start=overall_start,
+                    )
+                effective_pid = single_pid
+                is_abstract_only = False
+            elif resolved.state == "abstract_only":
+                effective_pid = resolved.canonical_id
+                paper_title = resolved.title or effective_pid
+                is_abstract_only = True
+            else:
+                effective_pid = resolved.canonical_id
+                paper_title = resolved.title or await self._fetch_paper_title(effective_pid, db)
+                is_indexed = await self.ingestion.ensure_paper_indexed(effective_pid, db)
+                is_abstract_only = False
+
+            if is_abstract_only:
+                pseudo_chunk, ev_level = _build_abstract_pseudo_chunk(resolved, paper_index=1)
+                await _safe_emit_status(
+                    on_status,
+                    "retrieving_paper",
+                    "Full text isn't indexed yet — answering from the abstract",
                 )
+                retrieval_query = build_retrieval_query(question, history or [])
+                await _safe_emit_status(on_status, "routing", "Routing query...")
+                strategy = "metadata"
+                graph_evidence = None
+                graph_latency = 0.0
+                retrieved_chunks = []
+                retrieval_latency = 0.0
+                retrieval_source = "metadata"
+                cache_hit = False
+                sqlite_lat = 0.0
+                redis_lat = 0.0
+                merged_chunks = [pseudo_chunk]
+                abstract_only_notes = [build_abstract_only_note(f"'{paper_title}'")]
+                single_paper_state = ev_level
+            else:
+                if self.active_cache:
+                    try:
+                        if not await self.active_cache.is_cached(effective_pid):
+                            await self.active_cache.load_paper(effective_pid, db)
+                    except Exception:
+                        pass
 
-            if self.active_cache:
-                try:
-                    if not await self.active_cache.is_cached(single_pid):
-                        await self.active_cache.load_paper(single_pid, db)
-                except Exception:
-                    pass
+                retrieval_query = build_retrieval_query(question, history or [])
+                await _safe_emit_status(on_status, "routing", "Routing query...")
+                strategy = self.query_router.route_query(retrieval_query)
+                graph_evidence = None
+                graph_latency = 0.0
+                graph_chunks: List[Dict[str, Any]] = []
 
-            retrieval_query = build_retrieval_query(question, history or [])
-            await _safe_emit_status(on_status, "routing", "Routing query...")
-            strategy = self.query_router.route_query(retrieval_query)
-            graph_evidence: Optional[Dict[str, Any]] = None
-            graph_latency = 0.0
-            graph_chunks: List[Dict[str, Any]] = []
+                if strategy in ("graph", "both"):
+                    await _safe_emit_status(on_status, "reading_graph", "Reading paper knowledge graph...")
+                    t_graph = time.perf_counter()
+                    try:
+                        graph_evidence = await self.graph_retriever.graph_search(paper_id=effective_pid, query=retrieval_query, db=db)
+                        graph_chunks = graph_evidence.get("evidence", [])
+                    except Exception as e:
+                        logger.warning("[PaperRAGService] Graph search note: %s", e)
+                    graph_latency = round((time.perf_counter() - t_graph) * 1000, 2)
 
-            if strategy in ("graph", "both"):
-                await _safe_emit_status(on_status, "reading_graph", "Reading paper knowledge graph...")
-                t_graph = time.perf_counter()
-                try:
-                    graph_evidence = await self.graph_retriever.graph_search(paper_id=single_pid, query=retrieval_query, db=db)
-                    graph_chunks = graph_evidence.get("evidence", [])
-                except Exception as e:
-                    logger.warning("[PaperRAGService] Graph search note: %s", e)
-                graph_latency = round((time.perf_counter() - t_graph) * 1000, 2)
+                retrieved_chunks = []
+                retrieval_latency = 0.0
+                retrieval_source = "sqlite"
+                cache_hit = False
+                sqlite_lat = 0.0
+                redis_lat = 0.0
 
-            retrieved_chunks = []
-            retrieval_latency = 0.0
-            retrieval_source = "sqlite"
-            cache_hit = False
-            sqlite_lat = 0.0
-            redis_lat = 0.0
+                if strategy in ("hybrid", "both") or not graph_chunks:
+                    await _safe_emit_status(on_status, "retrieving_paper", "Searching paper chunks...")
+                    t_retrieval_start = time.perf_counter()
+                    retrieved_chunks = await self.retriever.retrieve(
+                        paper_id=effective_pid,
+                        query=retrieval_query,
+                        db=db,
+                        top_k=top_k,
+                    )
+                    retrieval_latency = round((time.perf_counter() - t_retrieval_start) * 1000, 2)
+                    if retrieved_chunks:
+                        retrieval_source = retrieved_chunks[0].get("retrieval_source", "sqlite")
+                        fetch_lat = retrieved_chunks[0].get("fetch_latency_ms", 0.0)
+                        if retrieval_source == "redis":
+                            cache_hit = True
+                            redis_lat = fetch_lat
+                        else:
+                            sqlite_lat = fetch_lat
 
-            if strategy in ("hybrid", "both") or not graph_chunks:
-                await _safe_emit_status(on_status, "retrieving_paper", "Searching paper chunks...")
-                t_retrieval_start = time.perf_counter()
-                retrieved_chunks = await self.retriever.retrieve(
-                    paper_id=single_pid,
-                    query=retrieval_query,
-                    db=db,
-                    top_k=top_k,
-                )
-                retrieval_latency = round((time.perf_counter() - t_retrieval_start) * 1000, 2)
-                if retrieved_chunks:
-                    retrieval_source = retrieved_chunks[0].get("retrieval_source", "sqlite")
-                    fetch_lat = retrieved_chunks[0].get("fetch_latency_ms", 0.0)
-                    if retrieval_source == "redis":
-                        cache_hit = True
-                        redis_lat = fetch_lat
-                    else:
-                        sqlite_lat = fetch_lat
+                merged_chunks = []
+                seen_chunk_ids = set()
+                for gc in graph_chunks:
+                    c_id = gc.get("chunk_id")
+                    if c_id not in seen_chunk_ids:
+                        seen_chunk_ids.add(c_id)
+                        item = dict(gc)
+                        item.setdefault("paper_id", effective_pid)
+                        item["paper_title"] = paper_title
+                        item["paper_index"] = 1
+                        item["evidence_level"] = "full_text"
+                        merged_chunks.append(item)
+                for rc in retrieved_chunks:
+                    c_id = rc.get("chunk_id")
+                    if c_id not in seen_chunk_ids:
+                        seen_chunk_ids.add(c_id)
+                        item = dict(rc)
+                        item.setdefault("paper_id", effective_pid)
+                        item["paper_title"] = paper_title
+                        item["paper_index"] = 1
+                        item["evidence_level"] = "full_text"
+                        merged_chunks.append(item)
+                abstract_only_notes = None
+                single_paper_state = "full_text"
 
-            merged_chunks: List[Dict[str, Any]] = []
-            seen_chunk_ids = set()
-            for gc in graph_chunks:
-                c_id = gc.get("chunk_id")
-                if c_id not in seen_chunk_ids:
-                    seen_chunk_ids.add(c_id)
-                    item = dict(gc)
-                    item.setdefault("paper_id", single_pid)
-                    item["paper_title"] = paper_title
-                    item["paper_index"] = 1
-                    merged_chunks.append(item)
-            for rc in retrieved_chunks:
-                c_id = rc.get("chunk_id")
-                if c_id not in seen_chunk_ids:
-                    seen_chunk_ids.add(c_id)
-                    item = dict(rc)
-                    item.setdefault("paper_id", single_pid)
-                    item["paper_title"] = paper_title
-                    item["paper_index"] = 1
-                    merged_chunks.append(item)
+            single_pid = effective_pid
+            single_paper_states = [{"paper_id": single_pid, "state": single_paper_state, "title": paper_title or single_pid}]
 
             if hasattr(self.query_router, "decide_external_search"):
                 should_search_web, router_reason = self.query_router.decide_external_search(
@@ -384,6 +468,7 @@ class PaperRAGService:
                 web_sources=web_results,
                 history=history,
                 custom_instructions=custom_instructions,
+                abstract_only_notes=abstract_only_notes,
             )
             context_latency = round((time.perf_counter() - t_ctx_start) * 1000, 2)
 
@@ -418,6 +503,7 @@ class PaperRAGService:
                 paper_ids=[single_pid],
                 papers=papers_summary,
                 skipped_papers=[],
+                paper_states=single_paper_states,
                 mode_used=mode_used,
                 router_reason=router_reason,
                 status="success",
@@ -445,26 +531,48 @@ class PaperRAGService:
         async def _index_one(pid: str):
             async with sem:
                 try:
-                    title = await self._fetch_paper_title(pid, db)
-                    ok = await self.ingestion.ensure_paper_indexed(pid, db)
-                    if not ok and not title:
-                        return pid, None, "could not be read"
-                    return pid, title or pid, None
+                    resolved = await resolve_paper(db, pid, workspace_id=workspace_id)
+                    if resolved is None:
+                        title = await self._fetch_paper_title(pid, db)
+                        ok = await self.ingestion.ensure_paper_indexed(pid, db)
+                        if not ok and not title:
+                            return pid, None, "Paper not found in library or workspace", "missing", None
+                        return pid, title or pid, None, "full_text", None
+                    if resolved.state == "abstract_only":
+                        abs_len = len((resolved.abstract or "").strip())
+                        ev_level = "abstract_only" if abs_len >= 40 else "title_only"
+                        return resolved.canonical_id, resolved.title or resolved.canonical_id, None, ev_level, resolved
+                    eff_pid = resolved.canonical_id
+                    ok = await self.ingestion.ensure_paper_indexed(eff_pid, db)
+                    if not ok and not resolved.title:
+                        return eff_pid, None, "Paper not found in library or workspace", "missing", None
+                    return eff_pid, resolved.title or eff_pid, None, "full_text", resolved
                 except Exception:
-                    return pid, None, "indexing failed"
+                    return pid, None, "indexing failed", "missing", None
 
         index_results = await asyncio.gather(*(_index_one(pid) for pid in target_ids))
         usable_papers: List[Dict[str, Any]] = []
         skipped_papers: List[Dict[str, str]] = []
-        for pid, title, err_reason in index_results:
+        paper_states: List[Dict[str, Any]] = []
+        abstract_resolved_by_id: Dict[str, ResolvedPaper] = {}
+        indexed_ids: List[str] = []
+        for pid, title, err_reason, p_state, resolved_obj in index_results:
             if err_reason:
                 skipped_papers.append({"paper_id": pid, "reason": err_reason})
+                paper_states.append({"paper_id": pid, "state": "missing", "title": ""})
             else:
+                p_idx = len(usable_papers) + 1
                 usable_papers.append({
                     "paper_id": pid,
                     "paper_title": title,
-                    "paper_index": len(usable_papers) + 1,
+                    "paper_index": p_idx,
+                    "state": p_state,
                 })
+                paper_states.append({"paper_id": pid, "state": p_state, "title": title})
+                if p_state in ("abstract_only", "title_only") and resolved_obj is not None:
+                    abstract_resolved_by_id[pid] = resolved_obj
+                else:
+                    indexed_ids.append(pid)
 
         if not usable_papers:
             return PreparedContext(
@@ -475,6 +583,7 @@ class PaperRAGService:
                 paper_ids=[],
                 papers=[],
                 skipped_papers=skipped_papers,
+                paper_states=paper_states,
                 mode_used="paper",
                 router_reason="papers not found",
                 status="paper_not_found",
@@ -487,6 +596,14 @@ class PaperRAGService:
                 on_status,
                 "retrieving_paper",
                 f"Skipped {n_skip} paper{'s' if n_skip != 1 else ''} (could not be read)",
+            )
+
+        if abstract_resolved_by_id:
+            n_abs = len(abstract_resolved_by_id)
+            await _safe_emit_status(
+                on_status,
+                "retrieving_paper",
+                f"{n_abs} of {len(usable_papers)} papers are abstract-only",
             )
 
         usable_ids = [p["paper_id"] for p in usable_papers]
@@ -503,11 +620,13 @@ class PaperRAGService:
         combined_relationships: List[Dict[str, Any]] = []
         combined_entities: List[Dict[str, Any]] = []
 
-        if strategy in ("graph", "both"):
+        if strategy in ("graph", "both") and indexed_ids:
             await _safe_emit_status(on_status, "reading_graph", "Reading paper knowledge graphs...")
             t_graph = time.perf_counter()
             for p_meta in usable_papers:
                 pid = p_meta["paper_id"]
+                if pid in abstract_resolved_by_id:
+                    continue
                 try:
                     ge = await self.graph_retriever.graph_search(paper_id=pid, query=retrieval_query, db=db)
                     for r in (ge.get("relationships") or [])[:4]:
@@ -522,6 +641,7 @@ class PaperRAGService:
                         gc_copy["paper_id"] = pid
                         gc_copy["paper_title"] = p_meta["paper_title"]
                         gc_copy["paper_index"] = p_meta["paper_index"]
+                        gc_copy["evidence_level"] = "full_text"
                         graph_chunks.append(gc_copy)
                 except Exception as e:
                     logger.warning("[PaperRAGService] Graph search note for '%s': %s", pid, e)
@@ -534,28 +654,48 @@ class PaperRAGService:
                 }
             graph_latency = round((time.perf_counter() - t_graph) * 1000, 2)
 
-        await _safe_emit_status(on_status, "retrieving_paper", f"Searching {len(usable_ids)} papers...")
-        t_ret = time.perf_counter()
-        multi_top_k = top_k or 8
-        if hasattr(self.retriever, "retrieve_multi"):
-            retrieved_chunks = await self.retriever.retrieve_multi(
-                paper_ids=usable_ids,
-                query=retrieval_query,
-                db=db,
-                top_k=multi_top_k,
-                per_paper_cap=4,
-            )
-        else:
-            retrieved_chunks = []
-            for pid in usable_ids:
-                retrieved_chunks.extend(
-                    await self.retriever.retrieve(paper_id=pid, query=retrieval_query, db=db, top_k=4)
+        retrieved_chunks: List[Dict[str, Any]] = []
+        retrieval_latency = 0.0
+        if indexed_ids:
+            await _safe_emit_status(on_status, "retrieving_paper", f"Searching {len(usable_ids)} papers...")
+            t_ret = time.perf_counter()
+            multi_top_k = top_k or 8
+            if hasattr(self.retriever, "retrieve_multi"):
+                retrieved_chunks = await self.retriever.retrieve_multi(
+                    paper_ids=indexed_ids,
+                    query=retrieval_query,
+                    db=db,
+                    top_k=multi_top_k,
+                    per_paper_cap=4,
                 )
-            retrieved_chunks = retrieved_chunks[:multi_top_k]
-        retrieval_latency = round((time.perf_counter() - t_ret) * 1000, 2)
+            else:
+                for pid in indexed_ids:
+                    retrieved_chunks.extend(
+                        await self.retriever.retrieve(paper_id=pid, query=retrieval_query, db=db, top_k=4)
+                    )
+                retrieved_chunks = retrieved_chunks[:multi_top_k]
+            retrieval_latency = round((time.perf_counter() - t_ret) * 1000, 2)
+
+        # Always include exactly one pseudo-chunk per abstract-only/title-only paper
+        abstract_chunks: List[Dict[str, Any]] = []
+        abstract_only_notes: List[str] = []
+        for p_meta in usable_papers:
+            pid = p_meta["paper_id"]
+            if pid in abstract_resolved_by_id:
+                pc, _ = _build_abstract_pseudo_chunk(abstract_resolved_by_id[pid], paper_index=p_meta["paper_index"])
+                abstract_chunks.append(pc)
+                abstract_only_notes.append(
+                    build_abstract_only_note(
+                        f"P{p_meta['paper_index']} ('{p_meta['paper_title']}')",
+                        n=str(p_meta["paper_index"]),
+                    )
+                )
 
         merged_chunks: List[Dict[str, Any]] = []
         seen_chunk_ids = set()
+        for c in abstract_chunks:
+            seen_chunk_ids.add(c["chunk_id"])
+            merged_chunks.append(c)
         for src_list in (retrieved_chunks, graph_chunks):
             for c in src_list:
                 c_id = c.get("chunk_id")
@@ -566,6 +706,7 @@ class PaperRAGService:
                 item = dict(c)
                 item["paper_title"] = paper_title_map.get(pid, item.get("paper_title"))
                 item["paper_index"] = paper_index_map.get(pid, item.get("paper_index", 1))
+                item.setdefault("evidence_level", "full_text")
                 merged_chunks.append(item)
 
         if hasattr(self.query_router, "decide_external_search"):
@@ -660,6 +801,7 @@ class PaperRAGService:
             history=history,
             papers_meta=usable_papers,
             custom_instructions=custom_instructions,
+            abstract_only_notes=abstract_only_notes or None,
         )
         context_latency = round((time.perf_counter() - t_ctx_start) * 1000, 2)
 
@@ -694,6 +836,7 @@ class PaperRAGService:
             paper_ids=usable_ids,
             papers=papers_summary,
             skipped_papers=skipped_papers,
+            paper_states=paper_states,
             mode_used=mode_used,
             router_reason=router_reason,
             status="success",
@@ -724,6 +867,7 @@ class PaperRAGService:
         custom_instructions: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        workspace_id: Optional[str] = None,
     ) -> PaperRAGResponse:
         """Executes hybrid retrieval, builds grounded context, queries LLM, and formats structured citations."""
         prepared = await self.prepare(
@@ -735,6 +879,7 @@ class PaperRAGService:
             history=history,
             provider_name=provider_name,
             custom_instructions=custom_instructions,
+            workspace_id=workspace_id,
         )
 
         if prepared.status == "paper_not_found":

@@ -17,6 +17,18 @@ CUSTOM_INSTRUCTIONS_HEADER = (
 )
 
 
+ABSTRACT_ONLY_NOTE_TEMPLATE = (
+    "NOTE: For {paper_label} only the title and abstract are available (full text is not indexed). "
+    "Answer from them, cite as [p.1 · Abstract] (or [P{n} p.1 · Abstract]), and state clearly when "
+    "a question needs details the abstract doesn't contain instead of guessing."
+)
+
+
+def build_abstract_only_note(paper_label: str, n: str = "{n}") -> str:
+    """Format the exact system-prompt grounding note for abstract-only / title-only papers."""
+    return ABSTRACT_ONLY_NOTE_TEMPLATE.format(paper_label=paper_label, n=n)
+
+
 def append_custom_instructions(system_text: str, custom_instructions: Optional[str]) -> str:
     """Append thread-level custom instructions after grounding/citation rules, never replacing them."""
     cleaned = (custom_instructions or "").strip()
@@ -60,6 +72,7 @@ STRICT GUIDELINES:
         history: Optional[List[ChatMessage]] = None,
         papers_meta: Optional[List[Dict[str, Any]]] = None,
         custom_instructions: Optional[str] = None,
+        abstract_only_notes: Optional[List[str]] = None,
     ) -> List[ChatMessage]:
         multi_papers = [p for p in (papers_meta or []) if p]
         is_multi = len(multi_papers) > 1
@@ -83,6 +96,9 @@ STRICT GUIDELINES:
             title = paper_title or (multi_papers[0].get("paper_title") if multi_papers else None) or "Research Paper"
             sys_msg = self.SYSTEM_TEMPLATE.format(paper_title=title, page="X", section="Section", domain="domain", index="N")
             papers_header = ""
+
+        if abstract_only_notes:
+            sys_msg = f"{sys_msg}\n\n" + "\n".join(abstract_only_notes)
 
         sys_msg = append_custom_instructions(sys_msg, custom_instructions)
 
@@ -214,6 +230,7 @@ STRICT GUIDELINES:
                 "paper_id": pid,
                 "paper_title": c.get("paper_title") or title_map.get(pid),
                 "paper_index": c.get("paper_index") or idx_map.get(pid, 1),
+                "evidence_level": c.get("evidence_level") or "full_text",
             }
 
         structured_citations: List[Dict[str, Any]] = []
