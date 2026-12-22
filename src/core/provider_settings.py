@@ -29,6 +29,21 @@ def hash_api_key(api_key: Optional[str]) -> str:
     return hashlib.sha256((api_key or "").strip().encode("utf-8")).hexdigest()
 
 
+def _credential_cache_key(
+    provider_id: str,
+    explicit_key: Optional[str] = None,
+    explicit_model: Optional[str] = None,
+    explicit_base_url: Optional[str] = None,
+) -> Tuple[str, str, str, str]:
+    """Shared cache key for both async and sync provider credential resolution."""
+    return (
+        (provider_id or "gemini").lower().strip(),
+        (explicit_key or "").strip(),
+        (explicit_model or "").strip(),
+        (explicit_base_url or "").strip(),
+    )
+
+
 def invalidate_provider_credentials_cache(provider_id: Optional[str] = None) -> None:
     """Invalidate cached resolved provider credentials and live model catalogs (all or per provider_id)."""
     if provider_id is None:
@@ -216,12 +231,7 @@ async def resolve_provider_credentials(
     3. Environment variables / settings config
     """
     p_id = (provider_id or "gemini").lower().strip()
-    cache_key = (
-        p_id,
-        (explicit_key or "").strip(),
-        (explicit_model or "").strip(),
-        (explicit_base_url or "").strip(),
-    )
+    cache_key = _credential_cache_key(p_id, explicit_key, explicit_model, explicit_base_url)
     now = time.monotonic()
     cached = _CREDENTIAL_CACHE.get(cache_key)
     if cached and (now - cached[0]) < CREDENTIAL_CACHE_TTL_SECONDS:
@@ -320,6 +330,13 @@ def resolve_provider_credentials_sync(
     3. Environment variables / settings config
     """
     p_id = (provider_id or "gemini").lower().strip()
+    use_shared_cache = db_path == "./data/research_copilot.db"
+    cache_key = _credential_cache_key(p_id, explicit_key, explicit_model, explicit_base_url)
+    if use_shared_cache:
+        cached = _CREDENTIAL_CACHE.get(cache_key)
+        if cached and (time.monotonic() - cached[0]) < CREDENTIAL_CACHE_TTL_SECONDS:
+            return dict(cached[1])
+
     db_config = get_saved_provider_config_sync(p_id, db_path=db_path) or {}
 
     # 1. Resolve API Key
@@ -380,7 +397,8 @@ def resolve_provider_credentials_sync(
         "model": resolved_model,
         "stored_in_db": bool(db_config.get("api_key") or db_config.get("base_url") or db_config.get("model")),
     }
-    _CREDENTIAL_CACHE[cache_key] = (time.monotonic(), dict(result_dict))
+    if use_shared_cache:
+        _CREDENTIAL_CACHE[cache_key] = (time.monotonic(), dict(result_dict))
     return result_dict
 
 

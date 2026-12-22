@@ -87,7 +87,8 @@ async def test_enricher_timeout_trips_circuits_and_falls_back_to_heuristics(tmp_
     """Verify slow external lookups time out fast, trip circuits, and preserve heuristic enrichment."""
     clock = FakeClock()
     pwc_client = PapersWithCodeClient(timeout=0.05, raise_on_error=True)
-    extractor = AbstractEntityExtractor(db_path=str(tmp_path / "extract.db"))
+    offline_provider = MagicMock(complete=AsyncMock(side_effect=RuntimeError("offline")))
+    extractor = AbstractEntityExtractor(provider=offline_provider, db_path=str(tmp_path / "extract.db"))
 
     async def slow_call(*args, **kwargs):
         await asyncio.sleep(5.0)
@@ -97,7 +98,7 @@ async def test_enricher_timeout_trips_circuits_and_falls_back_to_heuristics(tmp_
     pwc_bench_mock = AsyncMock(side_effect=slow_call)
     pwc_repo_mock = AsyncMock(side_effect=slow_call)
 
-    with patch.object(extractor.provider, "complete", side_effect=RuntimeError("offline")):
+    if True:
         enricher = PaperEnricher(
             pwc_client=pwc_client,
             abstract_extractor=extractor,
@@ -152,7 +153,8 @@ async def test_enricher_recovers_after_cooldown_window(tmp_path):
     """Verify open circuit probes external providers after cooldown and closes upon success."""
     clock = FakeClock()
     pwc_client = PapersWithCodeClient(timeout=0.05, raise_on_error=True)
-    extractor = AbstractEntityExtractor(db_path=str(tmp_path / "recover.db"))
+    offline_provider = MagicMock(complete=AsyncMock(side_effect=RuntimeError("offline")))
+    extractor = AbstractEntityExtractor(provider=offline_provider, db_path=str(tmp_path / "recover.db"))
 
     oa_mock = AsyncMock(side_effect=[
         httpx.ConnectTimeout("oa timeout 1"),
@@ -186,7 +188,7 @@ async def test_enricher_recovers_after_cooldown_window(tmp_path):
         [CodeRepository(url="https://github.com/microsoft/LoRA", is_official=True, stars=1000)],
     ])
 
-    with patch.object(extractor.provider, "complete", side_effect=RuntimeError("offline")):
+    if True:
         enricher = PaperEnricher(
             pwc_client=pwc_client,
             abstract_extractor=extractor,
@@ -322,8 +324,9 @@ async def test_resolver_circuit_breaker_in_enrich_by_identifier():
 async def test_pwc_client_raise_on_error_trips_enricher_breaker(tmp_path):
     """Verify PWC 503/network errors propagate when raise_on_error=True and trip enricher breaker."""
     clock = FakeClock()
-    extractor = AbstractEntityExtractor(db_path=str(tmp_path / "pwc_err.db"))
-    with patch.object(extractor.provider, "complete", side_effect=RuntimeError("offline")):
+    offline_provider = MagicMock(complete=AsyncMock(side_effect=RuntimeError("offline")))
+    extractor = AbstractEntityExtractor(provider=offline_provider, db_path=str(tmp_path / "pwc_err.db"))
+    if True:
         enricher = PaperEnricher(
             abstract_extractor=extractor,
             timeout=0.5,
