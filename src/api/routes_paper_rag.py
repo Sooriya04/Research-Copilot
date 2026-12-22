@@ -1,5 +1,6 @@
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -333,4 +334,137 @@ async def get_paper_graph_endpoint(
 ):
     """Retrieve the paper knowledge graph (nodes and edges) for interactive visualization."""
     return await graph_store.get_graph(paper_id, db)
+
+
+class BulkReembedRequest(BaseModel):
+    scope: str = "stale"
+
+
+@router.get("/api/v1/rag/embedding-status")
+@router.get("/rag/embedding-status")
+async def get_embedding_status_endpoint(
+    db: AsyncSession = Depends(get_db),
+):
+    """Honest embedder health + corpus embedding coverage. Never returns 500."""
+    from src.rag.embeddings import get_embedding_provider
+    from src.rag.reembed import get_reembed_stats
+
+    provider = get_embedding_provider()
+    try:
+        health = await provider.health()
+        embedder_info = health.to_dict()
+    except Exception as exc:
+        embedder_info = {
+            "available": False,
+            "model": getattr(provider, "model", None) or getattr(provider, "model_name", None) or "unknown",
+            "dim": getattr(provider, "dim", None),
+            "last_error": {"reason": "unreachable", "message": str(exc)[:200]},
+            "checked_at": None,
+        }
+
+    try:
+        doc_rows = (await db.execute(select(PaperDocumentModel.embedding_state))).scalars().all()
+        paper_counts = {"full": 0, "lexical_only": 0, "partial": 0, "none": 0}
+        for state in doc_rows:
+            if state in paper_counts:
+                paper_counts[state] += 1
+            else:
+                paper_counts["none"] += 1
+
+        chunk_rows = (
+            await db.execute(
+                select(PaperChunkModel.embedding_json, PaperChunkModel.embedding_model)
+            )
+        ).all()
+        current_model = embedder_info.get("model")
+        total_chunks = len(chunk_rows)
+        embedded_chunks = 0
+        legacy_chunks = 0
+        missing_chunks = 0
+        for emb_json, emb_model in chunk_rows:
+            if not emb_json:
+                missing_chunks += 1
+            elif emb_model == "legacy-unverified":
+                legacy_chunks += 1
+            elif emb_model == current_model:
+                embedded_chunks += 1
+            else:
+                legacy_chunks += 1
+
+        return {
+            "embedder": embedder_info,
+            "papers": paper_counts,
+            "chunks": {
+                "total": total_chunks,
+                "embedded": embedded_chunks,
+                "legacy_unverified": legacy_chunks,
+                "missing": missing_chunks,
+            },
+            "reembed": get_reembed_stats(),
+        }
+    except Exception:
+        return {"embedder": embedder_info}
+
+
+@router.post("/api/v1/papers/{paper_id}/reembed")
+@router.post("/papers/{paper_id}/reembed")
+async def reembed_paper_endpoint(
+    paper_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Queue a background re-embed for a single paper."""
+    from src.rag.embeddings import get_embedding_provider
+    from src.rag.reembed import schedule_reembed_paper
+
+    chunk_check = await db.execute(
+        select(PaperChunkModel.id).where(PaperChunkModel.paper_id == paper_id).limit(1)
+    )
+    if chunk_check.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Paper '{paper_id}' has no indexed chunks to re-embed.",
+        )
+
+    provider = get_embedding_provider()
+    health = await provider.health()
+    if not health.available:
+        msg = (health.last_error or {}).get("message") or "Embedding provider unavailable."
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"error": {"code": "provider_unavailable", "message": msg}},
+        )
+
+    queued = schedule_reembed_paper(paper_id, respect_cooldown=False)
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        content={"queued": True, "already_queued": not queued, "paper_id": paper_id},
+    )
+
+
+@router.post("/api/v1/rag/reembed")
+@router.post("/rag/reembed")
+async def bulk_reembed_endpoint(
+    req: BulkReembedRequest,
+):
+    """Queue background re-embeds for stale/unverified/lexical_only papers."""
+    from src.rag.embeddings import get_embedding_provider
+    from src.rag.reembed import queue_stale_reembeds
+
+    if req.scope != "stale":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only scope='stale' is supported.",
+        )
+
+    provider = get_embedding_provider()
+    health = await provider.health()
+    if not health.available:
+        msg = (health.last_error or {}).get("message") or "Embedding provider unavailable."
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"error": {"code": "provider_unavailable", "message": msg}},
+        )
+
+    queued = await queue_stale_reembeds()
+    return {"queued": queued, "scope": req.scope}
 

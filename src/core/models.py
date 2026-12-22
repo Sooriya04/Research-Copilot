@@ -175,6 +175,9 @@ class PaperDocumentModel(Base):
     abstract = Column(Text, default="")
     page_count = Column(Integer, default=1)
     metadata_json = Column(JSON, default=dict)
+    embedding_state = Column(String, nullable=True)  # "full" | "lexical_only" | "partial" | "none"
+    embedding_model = Column(String, nullable=True)
+    embedding_updated_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)
 
     chunks = relationship("PaperChunkModel", back_populates="paper", cascade="all, delete-orphan", order_by="PaperChunkModel.chunk_index")
@@ -192,6 +195,8 @@ class PaperChunkModel(Base):
     section = Column(String, default="General", index=True)
     token_count = Column(Integer, default=0)
     embedding_json = Column(JSON, nullable=True)
+    embedding_model = Column(String, nullable=True)
+    embedding_dim = Column(Integer, nullable=True)
     metadata_json = Column(JSON, default=dict)
     created_at = Column(DateTime, default=utcnow)
 

@@ -16,7 +16,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.config import settings
 from src.core.logger import logger
 from src.core.models import PaperChunkModel
-from src.rag.embeddings import BaseEmbeddingProvider, get_embedding_provider
+from src.rag.embeddings import BaseEmbeddingProvider, EmbeddingUnavailable, get_embedding_provider
+
+MIN_VECTOR_COVERAGE = 0.95
+LEGACY_UNVERIFIED_MODEL = "legacy-unverified"
+
+
+class RetrievalResult(list):
+    """List of scored chunk dicts carrying honest retrieval_mode and lexical_reason metadata."""
+
+    def __init__(
+        self,
+        items=(),
+        *,
+        retrieval_mode: str = "hybrid",
+        lexical_reason: Optional[str] = None,
+    ):
+        super().__init__(items)
+        self.retrieval_mode = retrieval_mode
+        self.lexical_reason = lexical_reason
 
 
 class BM25Ranker:
@@ -67,9 +85,11 @@ class BM25Ranker:
 
 
 def cosine_similarity(vec_a: List[float], vec_b: List[float]) -> float:
-    """Calculate cosine similarity between two float vectors."""
-    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+    """Calculate cosine similarity between two float vectors. Raises ValueError on dimension mismatch."""
+    if not vec_a or not vec_b:
         return 0.0
+    if len(vec_a) != len(vec_b):
+        raise ValueError(f"Vector dimension mismatch: {len(vec_a)} vs {len(vec_b)}")
     dot = 0.0
     norm_a = 0.0
     norm_b = 0.0
@@ -102,91 +122,157 @@ class HybridRetriever:
         self.bm25_weight = bm25_weight
         self.bm25 = BM25Ranker()
 
+    def _provider_model_name(self) -> Optional[str]:
+        m = getattr(self.embedding_provider, "model", None) or getattr(self.embedding_provider, "model_name", None)
+        return m if isinstance(m, str) and m else None
+
+    async def _embed_query_safe(self, query: str) -> tuple[Optional[List[float]], Optional[str]]:
+        """Return (query_vec, None) or (None, lexical_reason) without raising EmbeddingUnavailable."""
+        if hasattr(self.embedding_provider, "health") and callable(self.embedding_provider.health):
+            try:
+                health = await self.embedding_provider.health()
+                if not getattr(health, "available", True):
+                    err = getattr(health, "last_error", None) or {}
+                    reason = err.get("reason") if isinstance(err, dict) else None
+                    if reason == "model_missing":
+                        return None, "model_missing"
+                    return None, "embedder_unavailable"
+            except EmbeddingUnavailable as exc:
+                return None, "model_missing" if exc.reason == "model_missing" else "embedder_unavailable"
+            except Exception:
+                pass
+
+        try:
+            vec = await self.embedding_provider.embed_text(query)
+            if not isinstance(vec, list) or not vec:
+                return None, "embedder_unavailable"
+            return vec, None
+        except EmbeddingUnavailable as exc:
+            return None, "model_missing" if exc.reason == "model_missing" else "embedder_unavailable"
+
+    def _assess_vector_eligibility(
+        self,
+        chunks_by_paper: Dict[str, List[Dict[str, Any]]],
+        query_vec: Optional[List[float]],
+        provider_model: Optional[str],
+    ) -> tuple[bool, Optional[str]]:
+        """Decide whether the request can use hybrid scoring or must degrade to lexical (BM25-only).
+
+        Rule: use "hybrid" (0.6*vec + 0.4*bm25) ONLY when query_vec is available AND every
+        selected paper has >= 95% of its chunks vector-eligible (non-empty vector,
+        embedding_model == current provider model, not 'legacy-unverified', and matching dim).
+        Otherwise run the ENTIRE request in "lexical" mode so unembedded papers are never
+        silently penalized against embedded ones.
+        """
+        if query_vec is None:
+            return False, None
+
+        q_dim = len(query_vec)
+        missing = 0
+        wrong_model = 0
+        wrong_dim = 0
+        all_papers_ok = True
+
+        for pid, p_chunks in chunks_by_paper.items():
+            if not p_chunks:
+                continue
+            eligible = 0
+            for c in p_chunks:
+                vec = c.get("embedding_json")
+                c_model = c.get("embedding_model")
+                if not vec or not isinstance(vec, list):
+                    missing += 1
+                    continue
+                if c_model == LEGACY_UNVERIFIED_MODEL or (provider_model and c_model != provider_model) or c_model is None:
+                    wrong_model += 1
+                    continue
+                if len(vec) != q_dim:
+                    wrong_dim += 1
+                    continue
+                eligible += 1
+            if (eligible / len(p_chunks)) < MIN_VECTOR_COVERAGE:
+                all_papers_ok = False
+
+        if missing or wrong_model or wrong_dim:
+            logger.warning(
+                "[HybridRetriever] Ineligible chunk vectors (missing=%d, wrong_model=%d, wrong_dim=%d, model=%s) — mode=%s",
+                missing,
+                wrong_model,
+                wrong_dim,
+                provider_model,
+                "hybrid" if all_papers_ok else "lexical",
+            )
+
+        if all_papers_ok:
+            return True, None
+
+        if wrong_model > 0 or wrong_dim > 0:
+            # Prefer papers_not_embedded if every ineligible vector was simply legacy/missing
+            return False, "model_mismatch" if wrong_dim > 0 or (
+                wrong_model > 0 and any(
+                    c.get("embedding_model") not in (None, LEGACY_UNVERIFIED_MODEL, provider_model)
+                    for pcs in chunks_by_paper.values()
+                    for c in pcs
+                )
+            ) else "papers_not_embedded"
+        return False, "papers_not_embedded"
+
     async def retrieve(
         self,
         paper_id: str,
         query: str,
         db: AsyncSession,
         top_k: Optional[int] = None,
-    ) -> List[Dict[str, Any]]:
-        """Retrieve most relevant chunks for a paper using combined vector & keyword search.
-        
-        Prioritizes Redis active-paper chunks cache to eliminate SQLite I/O overhead.
-        """
-        import time
+    ) -> RetrievalResult:
+        """Retrieve most relevant chunks for a paper using hybrid (vector + BM25) or honest lexical (BM25-only) search."""
         limit = top_k or getattr(settings, "rag_top_k", 5)
 
-        # 1. Check Redis Active Paper Cache
-        t_fetch = time.perf_counter()
-        retrieval_source = "sqlite"
-        chunks_list: List[Dict[str, Any]] = []
-
-        if self.active_cache:
-            try:
-                cached_chunks = await self.active_cache.get_chunks(paper_id)
-                if cached_chunks:
-                    retrieval_source = "redis"
-                    chunks_list = cached_chunks
-            except Exception as e:
-                logger.warning("[HybridRetriever] Redis fetch exception: %s", e)
-
-        # Fall back to SQLite if not in Redis
-        if not chunks_list:
-            stmt = (
-                select(PaperChunkModel)
-                .where(PaperChunkModel.paper_id == paper_id)
-                .order_by(PaperChunkModel.chunk_index)
-            )
-            res = await db.execute(stmt)
-            db_chunks = res.scalars().all()
-            chunks_list = [
-                {
-                    "chunk_id": c.id,
-                    "paper_id": c.paper_id,
-                    "chunk_index": c.chunk_index,
-                    "content": c.content,
-                    "page_number": c.page_number,
-                    "section": c.section,
-                    "token_count": c.token_count,
-                    "embedding_json": c.embedding_json,
-                    "metadata": c.metadata_json or {},
-                }
-                for c in db_chunks
-            ]
-
-        fetch_latency = round((time.perf_counter() - t_fetch) * 1000, 2)
+        chunks_list, retrieval_source, fetch_latency = await self._load_chunks_for_paper(paper_id, db)
 
         if not chunks_list:
             logger.info("[HybridRetriever] No chunks found for paper_id='%s'", paper_id)
-            return []
+            return RetrievalResult([], retrieval_mode="lexical", lexical_reason="papers_not_embedded")
 
-        # 2. Vector search (Semantic)
-        t_vec = time.perf_counter()
-        query_vec = await self.embedding_provider.embed_text(query)
+        # 2. Check embedder availability & vector eligibility before scoring
+        query_vec, embed_reason = await self._embed_query_safe(query)
+        provider_model = self._provider_model_name()
+        use_hybrid, elig_reason = self._assess_vector_eligibility(
+            {paper_id: chunks_list}, query_vec, provider_model
+        )
+        retrieval_mode = "hybrid" if use_hybrid else "lexical"
+        lexical_reason = None if use_hybrid else (embed_reason or elig_reason)
+
         vector_scores: List[float] = []
-        for c in chunks_list:
-            chunk_vec = c.get("embedding_json")
-            if chunk_vec and isinstance(chunk_vec, list):
-                sim = cosine_similarity(query_vec, chunk_vec)
-                vector_scores.append(max(0.0, sim))
-            else:
-                vector_scores.append(0.0)
+        if use_hybrid and query_vec is not None:
+            for c in chunks_list:
+                chunk_vec = c.get("embedding_json")
+                c_model = c.get("embedding_model")
+                if (
+                    chunk_vec
+                    and isinstance(chunk_vec, list)
+                    and c_model == provider_model
+                    and c_model != LEGACY_UNVERIFIED_MODEL
+                    and len(chunk_vec) == len(query_vec)
+                ):
+                    vector_scores.append(max(0.0, cosine_similarity(query_vec, chunk_vec)))
+                else:
+                    vector_scores.append(0.0)
+        else:
+            vector_scores = [0.0] * len(chunks_list)
 
         # 3. BM25 search (Keyword)
         chunk_texts = [c.get("content", "") for c in chunks_list]
         bm25_raw_scores = self.bm25.score_corpus(query, chunk_texts)
 
         # Normalize scores to [0, 1]
-        max_vec = max(vector_scores) if vector_scores else 1.0
-        max_bm25 = max(bm25_raw_scores) if bm25_raw_scores else 1.0
+        max_vec = max(vector_scores) if vector_scores else 0.0
+        max_bm25 = max(bm25_raw_scores) if bm25_raw_scores else 0.0
 
         scored_items = []
         for i, chunk in enumerate(chunks_list):
-            norm_vec = (vector_scores[i] / max_vec) if max_vec > 0 else 0.0
+            norm_vec = (vector_scores[i] / max_vec) if (use_hybrid and max_vec > 0) else 0.0
             norm_bm25 = (bm25_raw_scores[i] / max_bm25) if max_bm25 > 0 else 0.0
-
-            # Combined hybrid score
-            hybrid = (self.vector_weight * norm_vec) + (self.bm25_weight * norm_bm25)
+            combined = ((self.vector_weight * norm_vec) + (self.bm25_weight * norm_bm25)) if use_hybrid else norm_bm25
 
             scored_items.append({
                 "chunk_id": chunk.get("chunk_id", f"{paper_id}_c{i}"),
@@ -195,16 +281,19 @@ class HybridRetriever:
                 "content": chunk.get("content", ""),
                 "page_number": chunk.get("page_number", 1),
                 "section": chunk.get("section", "General"),
-                "score": round(hybrid, 4),
+                "score": round(combined, 4),
                 "vector_score": round(norm_vec, 4),
                 "bm25_score": round(norm_bm25, 4),
                 "retrieval_source": retrieval_source,
                 "fetch_latency_ms": fetch_latency,
             })
 
-        # Sort descending by hybrid score
         scored_items.sort(key=lambda x: x["score"], reverse=True)
-        return scored_items[:limit]
+        return RetrievalResult(
+            scored_items[:limit],
+            retrieval_mode=retrieval_mode,
+            lexical_reason=lexical_reason,
+        )
 
     async def _load_chunks_for_paper(
         self, paper_id: str, db: AsyncSession
@@ -240,6 +329,8 @@ class HybridRetriever:
                     "section": c.section,
                     "token_count": c.token_count,
                     "embedding_json": c.embedding_json,
+                    "embedding_model": getattr(c, "embedding_model", None),
+                    "embedding_dim": getattr(c, "embedding_dim", None),
                     "metadata": c.metadata_json or {},
                 }
                 for c in db_chunks
@@ -256,12 +347,14 @@ class HybridRetriever:
         top_k: int = 8,
         per_paper_cap: int = 4,
         max_chunks: int = 20000,
-    ) -> List[Dict[str, Any]]:
+    ) -> RetrievalResult:
         """Retrieve and fairly merge chunks across multiple papers using a shared BM25 IDF index."""
         t_start = time.perf_counter()
         all_chunks: List[Dict[str, Any]] = []
+        chunks_by_paper: Dict[str, List[Dict[str, Any]]] = {}
         for pid in paper_ids:
             p_chunks, src, lat = await self._load_chunks_for_paper(pid, db)
+            chunks_by_paper[pid] = p_chunks
             for c in p_chunks:
                 item = dict(c)
                 item["paper_id"] = item.get("paper_id") or pid
@@ -270,30 +363,51 @@ class HybridRetriever:
                 all_chunks.append(item)
 
         if not all_chunks:
-            return []
+            return RetrievalResult([], retrieval_mode="lexical", lexical_reason="papers_not_embedded")
 
-        query_vec = await self.embedding_provider.embed_text(query)
+        query_vec, embed_reason = await self._embed_query_safe(query)
+        provider_model = self._provider_model_name()
+        use_hybrid, elig_reason = self._assess_vector_eligibility(
+            chunks_by_paper, query_vec, provider_model
+        )
+        retrieval_mode = "hybrid" if use_hybrid else "lexical"
+        lexical_reason = None if use_hybrid else (embed_reason or elig_reason)
+
         cos_scores: List[float] = []
-        for c in all_chunks:
-            chunk_vec = c.get("embedding_json")
-            if chunk_vec and isinstance(chunk_vec, list):
-                cos_scores.append(max(0.0, cosine_similarity(query_vec, chunk_vec)))
-            else:
-                cos_scores.append(0.0)
+        if use_hybrid and query_vec is not None:
+            for c in all_chunks:
+                chunk_vec = c.get("embedding_json")
+                c_model = c.get("embedding_model")
+                if (
+                    chunk_vec
+                    and isinstance(chunk_vec, list)
+                    and c_model == provider_model
+                    and c_model != LEGACY_UNVERIFIED_MODEL
+                    and len(chunk_vec) == len(query_vec)
+                ):
+                    cos_scores.append(max(0.0, cosine_similarity(query_vec, chunk_vec)))
+                else:
+                    cos_scores.append(0.0)
+        else:
+            cos_scores = [0.0] * len(all_chunks)
 
-        # Performance guard: if union exceeds max_chunks, restrict to top max_chunks by cosine before BM25
+        # Performance guard: if union exceeds max_chunks, restrict to top max_chunks by cosine (hybrid) or truncate (lexical)
         if len(all_chunks) > max_chunks:
             logger.warning(
-                "[HybridRetriever] Multi-paper chunk count (%d) exceeds %d; pre-filtering by cosine similarity",
+                "[HybridRetriever] Multi-paper chunk count (%d) exceeds %d; capping before BM25",
                 len(all_chunks),
                 max_chunks,
             )
-            paired = sorted(
-                zip(all_chunks, cos_scores),
-                key=lambda x: (-x[1], str(x[0].get("chunk_id", ""))),
-            )[:max_chunks]
-            all_chunks = [p[0] for p in paired]
-            cos_scores = [p[1] for p in paired]
+            if use_hybrid:
+                paired = sorted(
+                    zip(all_chunks, cos_scores),
+                    key=lambda x: (-x[1], str(x[0].get("chunk_id", ""))),
+                )[:max_chunks]
+                all_chunks = [p[0] for p in paired]
+                cos_scores = [p[1] for p in paired]
+            else:
+                all_chunks = all_chunks[:max_chunks]
+                cos_scores = [0.0] * len(all_chunks)
 
         bm25_raw = self.bm25.score_corpus(query, [c.get("content", "") for c in all_chunks])
         max_vec = max(cos_scores) if cos_scores else 0.0
@@ -301,9 +415,9 @@ class HybridRetriever:
 
         scored_items: List[Dict[str, Any]] = []
         for i, chunk in enumerate(all_chunks):
-            norm_vec = (cos_scores[i] / max_vec) if max_vec > 0 else 0.0
+            norm_vec = (cos_scores[i] / max_vec) if (use_hybrid and max_vec > 0) else 0.0
             norm_bm25 = (bm25_raw[i] / max_bm25) if max_bm25 > 0 else 0.0
-            hybrid = (self.vector_weight * norm_vec) + (self.bm25_weight * norm_bm25)
+            combined = ((self.vector_weight * norm_vec) + (self.bm25_weight * norm_bm25)) if use_hybrid else norm_bm25
             scored_items.append({
                 "chunk_id": chunk.get("chunk_id", f"{chunk.get('paper_id')}_c{i}"),
                 "paper_id": chunk.get("paper_id"),
@@ -311,7 +425,7 @@ class HybridRetriever:
                 "content": chunk.get("content", ""),
                 "page_number": chunk.get("page_number", 1),
                 "section": chunk.get("section", "General"),
-                "score": round(hybrid, 4),
+                "score": round(combined, 4),
                 "vector_score": round(norm_vec, 4),
                 "bm25_score": round(norm_bm25, 4),
                 "retrieval_source": chunk.get("_retrieval_source", "sqlite"),
@@ -354,7 +468,6 @@ class HybridRetriever:
                     selected.append(best_item)
                     counts_by_paper[pid] = 1
                 else:
-                    # Replace lowest-scoring pick from a paper with >1 chunk, or lowest pick overall
                     replace_idx = None
                     for idx in range(len(selected) - 1, -1, -1):
                         if counts_by_paper.get(selected[idx]["paper_id"], 0) > 1:
@@ -371,10 +484,15 @@ class HybridRetriever:
 
         elapsed_ms = round((time.perf_counter() - t_start) * 1000, 2)
         logger.info(
-            "[HybridRetriever] Multi-paper retrieval scored %d chunks across %d papers in %sms (selected=%d)",
+            "[HybridRetriever] Multi-paper retrieval mode=%s scored %d chunks across %d papers in %sms (selected=%d)",
+            retrieval_mode,
             len(all_chunks),
             len(paper_ids),
             elapsed_ms,
             len(selected),
         )
-        return selected[:top_k]
+        return RetrievalResult(
+            selected[:top_k],
+            retrieval_mode=retrieval_mode,
+            lexical_reason=lexical_reason,
+        )

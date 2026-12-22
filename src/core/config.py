@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     embedding_provider: str = "ollama"
     embedding_model: str = "nomic-embed-text"
     embedding_dim: int = 768
+    embedding_batch_size: int = 16
+    embedding_timeout_read: float = 30.0
     rag_top_k: int = 5
     rag_chunk_size: int = 800
     rag_chunk_overlap: int = 150

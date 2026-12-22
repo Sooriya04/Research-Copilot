@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 import os
 import tempfile
 import time
@@ -10,7 +11,7 @@ from src.core.logger import logger
 from src.core.models import PaperChunkModel, PaperDocumentModel, PaperCacheModel
 from src.engines.paper_drift_client import PaperDriftClient
 from src.rag.chunker import DocumentChunk, PaperChunker
-from src.rag.embeddings import BaseEmbeddingProvider, get_embedding_provider
+from src.rag.embeddings import BaseEmbeddingProvider, EmbeddingUnavailable, get_embedding_provider
 
 MAX_IN_MEMORY_PDF_SIZE: int = 50 * 1024 * 1024  # 50MB
 LARGE_FILE_THRESHOLD_BYTES: int = MAX_IN_MEMORY_PDF_SIZE  # Backward-compatible alias
@@ -526,9 +527,42 @@ class PaperIngestionService:
                 )
             ]
 
-        # 1. Generate embeddings
+        # 1. Generate embeddings (all-or-nothing; degrade honestly to lexical_only if unavailable)
         chunk_texts = [c.content for c in chunks]
-        embeddings = await self.embedding_provider.embed_batch(chunk_texts)
+        emb_model: Optional[str] = None
+        embeddings: List[Optional[List[float]]] = []
+        embedding_state = "lexical_only"
+        embedding_updated_at: Optional[datetime] = None
+
+        try:
+            real_embeddings = await self.embedding_provider.embed_batch(chunk_texts)
+            emb_model = (
+                getattr(self.embedding_provider, "model", None)
+                or getattr(self.embedding_provider, "model_name", None)
+            )
+            embeddings = list(real_embeddings)
+            non_empty = sum(1 for e in embeddings if isinstance(e, list) and len(e) > 0)
+            if non_empty == len(chunks):
+                embedding_state = "full"
+                embedding_updated_at = datetime.now(timezone.utc)
+            elif non_empty > 0:
+                embedding_state = "partial"
+                embedding_updated_at = datetime.now(timezone.utc)
+            else:
+                embedding_state = "lexical_only"
+                emb_model = None
+        except EmbeddingUnavailable as exc:
+            logger.warning(
+                "[PaperIngestion] Embeddings unavailable (%s) for '%s'; storing %d chunks as lexical_only: %s",
+                exc.reason,
+                paper_id,
+                len(chunks),
+                exc.message,
+            )
+            embeddings = [None] * len(chunks)
+            emb_model = None
+            embedding_state = "lexical_only"
+            embedding_updated_at = None
 
         # 2. Upsert PaperDocumentModel in SQLite
         doc_stmt = select(PaperDocumentModel).where(PaperDocumentModel.id == paper_id)
@@ -543,6 +577,9 @@ class PaperIngestionService:
             existing_doc.authors_json = authors or existing_doc.authors_json
             existing_doc.page_count = max(page_count, existing_doc.page_count or 1)
             existing_doc.metadata_json = metadata or existing_doc.metadata_json
+            existing_doc.embedding_state = embedding_state
+            existing_doc.embedding_model = emb_model
+            existing_doc.embedding_updated_at = embedding_updated_at
             paper_doc = existing_doc
         else:
             paper_doc = PaperDocumentModel(
@@ -554,15 +591,22 @@ class PaperIngestionService:
                 arxiv_id=arxiv_id,
                 page_count=page_count,
                 metadata_json=metadata or {},
+                embedding_state=embedding_state,
+                embedding_model=emb_model,
+                embedding_updated_at=embedding_updated_at,
             )
             db.add(paper_doc)
 
         # 3. Remove previous chunks for this paper
         await db.execute(delete(PaperChunkModel).where(PaperChunkModel.paper_id == paper_id))
 
-        # 4. Insert new chunk records with embeddings
+        # 4. Insert new chunk records with tagged embeddings (or NULL when lexical_only)
+        stored_emb_count = 0
         for i, c in enumerate(chunks):
             emb = embeddings[i] if i < len(embeddings) else None
+            has_vec = isinstance(emb, list) and len(emb) > 0
+            if has_vec:
+                stored_emb_count += 1
             chunk_rec = PaperChunkModel(
                 id=c.chunk_id,
                 paper_id=paper_id,
@@ -571,7 +615,9 @@ class PaperIngestionService:
                 page_number=c.page_number,
                 section=c.section,
                 token_count=c.token_count,
-                embedding_json=emb,
+                embedding_json=emb if has_vec else None,
+                embedding_model=emb_model if has_vec else None,
+                embedding_dim=len(emb) if has_vec else None,
                 metadata_json=c.metadata,
             )
             db.add(chunk_rec)
@@ -614,10 +660,11 @@ class PaperIngestionService:
 
         elapsed = round((time.perf_counter() - t0) * 1000, 2)
         logger.info(
-            "[PaperIngestion] Ingested paper '%s': %d chunks, %d embeddings in %sms",
+            "[PaperIngestion] Ingested paper '%s': %d chunks, %d embeddings (state=%s) in %sms",
             paper_id,
             len(chunks),
-            len(embeddings),
+            stored_emb_count,
+            embedding_state,
             elapsed,
         )
         return paper_doc

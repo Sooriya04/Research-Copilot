@@ -812,6 +812,10 @@ async def stream_chat_turn(
                 "skipped_papers": getattr(prepared, "skipped_papers", []),
                 "paper_states": getattr(prepared, "paper_states", []),
             }
+            prep_ret_mode = getattr(prepared, "retrieval_mode", None)
+            if prep_ret_mode is not None:
+                sources_meta["retrieval_mode"] = prep_ret_mode
+                sources_meta["lexical_reason"] = getattr(prepared, "lexical_reason", None)
 
             if prepared.status == "no_relevant_information":
                 yield {

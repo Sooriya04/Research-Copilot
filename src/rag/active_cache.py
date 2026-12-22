@@ -393,6 +393,8 @@ class ActivePaperCache:
                 "section": c.section,
                 "token_count": c.token_count,
                 "embedding_json": c.embedding_json,
+                "embedding_model": getattr(c, "embedding_model", None),
+                "embedding_dim": getattr(c, "embedding_dim", None),
                 "metadata": c.metadata_json or {},
             }
             for c in chunks

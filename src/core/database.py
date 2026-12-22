@@ -75,6 +75,54 @@ def migrate_sqlite_columns(sync_conn):
         ct_cols = {row[1] for row in cursor.fetchall()}
         if ct_cols and "system_prompt" not in ct_cols:
             cursor.execute("ALTER TABLE chat_threads ADD COLUMN system_prompt TEXT")
+        cursor.execute("PRAGMA table_info(chunks)")
+        ch_cols = {row[1] for row in cursor.fetchall()}
+        if ch_cols and "embedding_model" not in ch_cols:
+            cursor.execute("ALTER TABLE chunks ADD COLUMN embedding_model VARCHAR")
+        if ch_cols and "embedding_dim" not in ch_cols:
+            cursor.execute("ALTER TABLE chunks ADD COLUMN embedding_dim INTEGER")
+        cursor.execute("PRAGMA table_info(papers)")
+        p_cols = {row[1] for row in cursor.fetchall()}
+        if p_cols and "embedding_state" not in p_cols:
+            cursor.execute("ALTER TABLE papers ADD COLUMN embedding_state VARCHAR")
+        if p_cols and "embedding_model" not in p_cols:
+            cursor.execute("ALTER TABLE papers ADD COLUMN embedding_model VARCHAR")
+        if p_cols and "embedding_updated_at" not in p_cols:
+            cursor.execute("ALTER TABLE papers ADD COLUMN embedding_updated_at DATETIME")
+
+        # Tag any pre-migration vectors as legacy-unverified (never trusted for vector scoring)
+        if ch_cols or True:
+            cursor.execute(
+                "SELECT id, embedding_json FROM chunks WHERE embedding_json IS NOT NULL AND embedding_model IS NULL"
+            )
+            legacy_rows = cursor.fetchall()
+            if legacy_rows:
+                import json as _json
+                updates = []
+                for cid, raw_emb in legacy_rows:
+                    dim_val = None
+                    try:
+                        parsed = _json.loads(raw_emb) if isinstance(raw_emb, str) else raw_emb
+                        if isinstance(parsed, list):
+                            dim_val = len(parsed)
+                    except Exception:
+                        dim_val = None
+                    if dim_val is not None:
+                        updates.append(("legacy-unverified", dim_val, cid))
+                if updates:
+                    cursor.executemany(
+                        "UPDATE chunks SET embedding_model = ?, embedding_dim = ? WHERE id = ?",
+                        updates,
+                    )
+        if p_cols or True:
+            cursor.execute(
+                """
+                UPDATE papers
+                SET embedding_state = 'lexical_only'
+                WHERE embedding_state IS NULL
+                  AND EXISTS (SELECT 1 FROM chunks WHERE chunks.paper_id = papers.id)
+                """
+            )
     except Exception as e:
         logger.debug("Column migration note: %s", e)
 

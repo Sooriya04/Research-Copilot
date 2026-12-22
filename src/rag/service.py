@@ -68,6 +68,8 @@ class PaperRAGResponse(BaseModel):
     cache_hit: bool = False
     retrieval_source: str = "sqlite"
     retrieval_strategy: str = "hybrid"
+    retrieval_mode: Optional[str] = None
+    lexical_reason: Optional[str] = None
     sqlite_latency_ms: float = 0.0
     redis_latency_ms: float = 0.0
     retrieval_latency_ms: float = 0.0
@@ -106,6 +108,8 @@ class PreparedContext:
     cache_hit: bool = False
     retrieval_source: str = "sqlite"
     retrieval_strategy: str = "hybrid"
+    retrieval_mode: Optional[str] = None
+    lexical_reason: Optional[str] = None
     sqlite_latency_ms: float = 0.0
     redis_latency_ms: float = 0.0
     retrieval_latency_ms: float = 0.0
@@ -167,6 +171,36 @@ def _build_abstract_pseudo_chunk(resolved: ResolvedPaper, paper_index: int = 1) 
         "evidence_level": ev_level,
     }
     return chunk, ev_level
+
+
+def _lexical_status_message(lexical_reason: Optional[str], multi: bool = False) -> str:
+    if lexical_reason == "model_missing":
+        return "Embedding model isn't installed — using keyword search"
+    if lexical_reason == "papers_not_embedded":
+        return (
+            "Papers aren't embedded yet — using keyword search"
+            if multi
+            else "Paper isn't embedded yet — using keyword search"
+        )
+    return "Embeddings unavailable — using keyword search"
+
+
+async def _maybe_schedule_self_heal(paper_ids: List[str], lexical_reason: Optional[str]) -> None:
+    if lexical_reason not in ("papers_not_embedded", "model_mismatch") or not paper_ids:
+        return
+    try:
+        from src.rag.embeddings import get_embedding_provider
+        from src.rag.reembed import schedule_reembed_paper
+
+        provider = get_embedding_provider()
+        if hasattr(provider, "health"):
+            health = await provider.health()
+            if not health.available:
+                return
+        for pid in paper_ids:
+            schedule_reembed_paper(pid)
+    except Exception as exc:
+        logger.debug("[PaperRAGService] Self-heal reembed skipped: %s", exc)
 
 
 class PaperRAGService:
@@ -298,6 +332,8 @@ class PaperRAGService:
                 merged_chunks = [pseudo_chunk]
                 abstract_only_notes = [build_abstract_only_note(f"'{paper_title}'")]
                 single_paper_state = ev_level
+                retrieval_mode: Optional[str] = None
+                lexical_reason: Optional[str] = None
             else:
                 if self.active_cache:
                     try:
@@ -329,6 +365,8 @@ class PaperRAGService:
                 cache_hit = False
                 sqlite_lat = 0.0
                 redis_lat = 0.0
+                retrieval_mode = None
+                lexical_reason = None
 
                 if strategy in ("hybrid", "both") or not graph_chunks:
                     await _safe_emit_status(on_status, "retrieving_paper", "Searching paper chunks...")
@@ -340,6 +378,15 @@ class PaperRAGService:
                         top_k=top_k,
                     )
                     retrieval_latency = round((time.perf_counter() - t_retrieval_start) * 1000, 2)
+                    retrieval_mode = getattr(retrieved_chunks, "retrieval_mode", None)
+                    lexical_reason = getattr(retrieved_chunks, "lexical_reason", None)
+                    if retrieval_mode == "lexical" and lexical_reason:
+                        await _safe_emit_status(
+                            on_status,
+                            "retrieving_paper",
+                            _lexical_status_message(lexical_reason, multi=False),
+                        )
+                        await _maybe_schedule_self_heal([effective_pid], lexical_reason)
                     if retrieved_chunks:
                         retrieval_source = retrieved_chunks[0].get("retrieval_source", "sqlite")
                         fetch_lat = retrieved_chunks[0].get("fetch_latency_ms", 0.0)
@@ -449,6 +496,8 @@ class PaperRAGService:
                     cache_hit=cache_hit,
                     retrieval_source=retrieval_source,
                     retrieval_strategy=strategy,
+                    retrieval_mode=retrieval_mode,
+                    lexical_reason=lexical_reason,
                     sqlite_latency_ms=sqlite_lat,
                     redis_latency_ms=redis_lat,
                     retrieval_latency_ms=retrieval_latency,
@@ -514,6 +563,8 @@ class PaperRAGService:
                 cache_hit=cache_hit,
                 retrieval_source=retrieval_source,
                 retrieval_strategy=strategy,
+                retrieval_mode=retrieval_mode,
+                lexical_reason=lexical_reason,
                 sqlite_latency_ms=sqlite_lat,
                 redis_latency_ms=redis_lat,
                 retrieval_latency_ms=retrieval_latency,
@@ -656,6 +707,8 @@ class PaperRAGService:
 
         retrieved_chunks: List[Dict[str, Any]] = []
         retrieval_latency = 0.0
+        multi_retrieval_mode: Optional[str] = None
+        multi_lexical_reason: Optional[str] = None
         if indexed_ids:
             await _safe_emit_status(on_status, "retrieving_paper", f"Searching {len(usable_ids)} papers...")
             t_ret = time.perf_counter()
@@ -668,12 +721,21 @@ class PaperRAGService:
                     top_k=multi_top_k,
                     per_paper_cap=4,
                 )
+                multi_retrieval_mode = getattr(retrieved_chunks, "retrieval_mode", None)
+                multi_lexical_reason = getattr(retrieved_chunks, "lexical_reason", None)
             else:
                 for pid in indexed_ids:
                     retrieved_chunks.extend(
                         await self.retriever.retrieve(paper_id=pid, query=retrieval_query, db=db, top_k=4)
                     )
                 retrieved_chunks = retrieved_chunks[:multi_top_k]
+            if multi_retrieval_mode == "lexical" and multi_lexical_reason:
+                await _safe_emit_status(
+                    on_status,
+                    "retrieving_paper",
+                    _lexical_status_message(multi_lexical_reason, multi=True),
+                )
+                await _maybe_schedule_self_heal(indexed_ids, multi_lexical_reason)
             retrieval_latency = round((time.perf_counter() - t_ret) * 1000, 2)
 
         # Always include exactly one pseudo-chunk per abstract-only/title-only paper
@@ -783,6 +845,8 @@ class PaperRAGService:
                 status="no_relevant_information",
                 external_search_used=False,
                 retrieval_strategy=strategy,
+                retrieval_mode=multi_retrieval_mode,
+                lexical_reason=multi_lexical_reason,
                 retrieval_latency_ms=retrieval_latency,
                 graph_latency_ms=graph_latency,
                 web_search_latency_ms=web_search_latency,
@@ -845,6 +909,8 @@ class PaperRAGService:
             web_results=web_results,
             generated_query=generated_query,
             retrieval_strategy=strategy,
+            retrieval_mode=multi_retrieval_mode,
+            lexical_reason=multi_lexical_reason,
             retrieval_latency_ms=retrieval_latency,
             graph_latency_ms=graph_latency,
             web_search_latency_ms=web_search_latency,

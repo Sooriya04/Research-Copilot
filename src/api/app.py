@@ -31,10 +31,27 @@ from src.core.logger import logger
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application startup and shutdown events."""
+    import asyncio
+
     logger.info("Starting Research Copilot API Server (v%s)...", settings.app_version)
     await init_db()
+    stale_task = None
+    try:
+        from src.rag.reembed import startup_reembed_stale
+        stale_task = asyncio.create_task(startup_reembed_stale(delay_seconds=10.0))
+    except Exception as exc:
+        logger.warning("[App] Failed to schedule startup reembed task: %s", exc)
     yield
     logger.info("Shutting down Research Copilot API Server...")
+    if stale_task is not None and not stale_task.done():
+        stale_task.cancel()
+    try:
+        from src.rag.embeddings import get_embedding_provider
+        provider = get_embedding_provider()
+        if hasattr(provider, "aclose"):
+            await provider.aclose()
+    except Exception:
+        pass
     from src.engines.access_resolver import AccessResolver
     await AccessResolver.aclose_all()
 
