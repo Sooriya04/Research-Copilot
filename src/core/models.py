@@ -429,4 +429,43 @@ class WorkspacePaperModel(Base):
     paper = relationship("LibraryPaperModel", back_populates="workspace_links")
 
 
+class PaperAliasModel(Base):
+    """Maps normalized external/local paper aliases to a single canonical paper_id."""
+    __tablename__ = "paper_aliases"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    alias_kind = Column(String, nullable=False)  # doi | arxiv | openalex | upload | raw
+    alias_value = Column(String, nullable=False)
+    paper_id = Column(String, nullable=False, index=True)
+    created_at = Column(DateTime, default=utcnow)
+
+    __table_args__ = (
+        Index("ix_paper_aliases_kind_value", "alias_kind", "alias_value", unique=True),
+    )
+
+
+class PaperIngestionModel(Base):
+    """Persistent ingestion lifecycle state for every paper (queued -> running -> ready | abstract_only | failed)."""
+    __tablename__ = "paper_ingestions"
+
+    paper_id = Column(String, primary_key=True, index=True)
+    status = Column(String, nullable=False, default="queued", index=True)  # queued | running | ready | abstract_only | failed
+    stage = Column(String, nullable=True)  # resolving | fetching_pdf | parsing | chunking | embedding | storing
+    progress = Column(Integer, nullable=False, default=0)  # 0-100
+    error_code = Column(String, nullable=True)
+    error_message = Column(String(300), nullable=True)
+    pdf_source = Column(String, nullable=True)  # upload | library_file | pdf_url | arxiv | open_access
+    pdf_url_used = Column(Text, nullable=True)
+    file_hash = Column(String, nullable=True, index=True)
+    chunk_count = Column(Integer, nullable=False, default=0)
+    page_count = Column(Integer, nullable=False, default=0)
+    graph_state = Column(String, nullable=True)  # pending | running | done | failed | skipped
+    attempts = Column(Integer, nullable=False, default=0)
+    requested_by_workspace_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
 

@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.logger import logger
 from src.core.models import (
     LibraryPaperModel,
+    PaperAliasModel,
     PaperCacheModel,
     PaperChunkModel,
     PaperDocumentModel,
@@ -68,6 +69,139 @@ _RESOLVE_CACHE: Dict[Tuple[str, str, str], Tuple[float, Optional[ResolvedPaper]]
 def clear_resolve_cache() -> None:
     """Clear the in-process paper resolution TTL cache."""
     _RESOLVE_CACHE.clear()
+
+
+def invalidate_resolve_cache_for(paper_id: str) -> None:
+    """Drop cached resolve_paper entries matching paper_id (by normalized id or canonical_id)."""
+    norm = normalize_paper_id(paper_id)
+    for key in list(_RESOLVE_CACHE.keys()):
+        entry = _RESOLVE_CACHE.get(key)
+        resolved = entry[1] if entry else None
+        if (key[0], key[1]) == (norm.kind, norm.value) or (
+            resolved is not None and resolved.canonical_id == paper_id
+        ):
+            _RESOLVE_CACHE.pop(key, None)
+
+
+def choose_canonical_id(
+    requested_id: str,
+    *,
+    doi: Optional[str] = None,
+    arxiv_id: Optional[str] = None,
+    openalex_id: Optional[str] = None,
+    upload_id: Optional[str] = None,
+    chunk_owner: Optional[str] = None,
+) -> str:
+    """Choose canonical paper_id for new ingests while preserving existing chunk owners."""
+    if chunk_owner:
+        return str(chunk_owner).strip()
+    if upload_id and str(upload_id).strip().startswith("upload-"):
+        return str(upload_id).strip()
+    req_norm = normalize_paper_id(requested_id)
+    if req_norm.kind == "upload" and len(req_norm.value) == 64:
+        return f"upload-{req_norm.value}"
+    if arxiv_id:
+        ax = normalize_paper_id(arxiv_id)
+        if ax.kind == "arxiv" and ax.value:
+            return ax.value
+    if doi:
+        dn = normalize_paper_id(doi)
+        if dn.kind == "doi" and dn.value:
+            return dn.value
+    if openalex_id:
+        oa = normalize_paper_id(openalex_id)
+        if oa.kind == "openalex" and oa.value:
+            return oa.value
+    return str(requested_id or "").strip()
+
+
+async def register_aliases(
+    db: AsyncSession,
+    canonical_id: str,
+    ids_dict: Dict[str, Any],
+) -> None:
+    """Idempotently persist normalized aliases pointing to canonical_id. Best-effort, never raises."""
+    canon = str(canonical_id or "").strip()
+    if not canon or db is None:
+        return
+    pairs: Set[Tuple[str, str]] = set()
+
+    def _add(raw_val: Any, forced_kind: Optional[str] = None) -> None:
+        if not raw_val:
+            return
+        if isinstance(raw_val, (list, tuple, set)):
+            for item in raw_val:
+                _add(item, forced_kind=forced_kind)
+            return
+        s = str(raw_val).strip()
+        if not s:
+            return
+        n = normalize_paper_id(s)
+        kind = forced_kind or n.kind
+        val = n.value if (forced_kind is None or n.kind == forced_kind) else s
+        if val:
+            pairs.add((kind, val))
+
+    _add(canon)
+    for k in ("doi", "arxiv_id", "arxiv", "openalex_id", "openalex", "upload_slug", "upload_sha", "upload_id", "raw_ids", "requested_id"):
+        if k in ids_dict:
+            if k == "doi":
+                _add(ids_dict[k], forced_kind="doi")
+            elif k in ("arxiv_id", "arxiv"):
+                _add(ids_dict[k], forced_kind="arxiv")
+            elif k in ("openalex_id", "openalex"):
+                _add(ids_dict[k], forced_kind="openalex")
+            elif k in ("upload_slug", "upload_sha", "upload_id"):
+                v = str(ids_dict[k] or "").strip()
+                if v and not v.startswith("upload-"):
+                    v = f"upload-{v}"
+                _add(v)
+            else:
+                _add(ids_dict[k])
+
+    if not pairs:
+        return
+
+    try:
+        for kind, val in pairs:
+            existing = (
+                await db.execute(
+                    select(PaperAliasModel.paper_id).where(
+                        PaperAliasModel.alias_kind == kind,
+                        PaperAliasModel.alias_value == val,
+                    ).limit(1)
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                db.add(PaperAliasModel(alias_kind=kind, alias_value=val, paper_id=canon))
+        await db.commit()
+    except Exception as exc:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        logger.debug("[PaperIdentity] register_aliases skipped: %s", exc)
+
+
+async def lookup_alias(db: AsyncSession, raw_id: str) -> Optional[str]:
+    """Indexed lookup returning canonical paper_id if raw_id is registered in paper_aliases."""
+    norm = normalize_paper_id(raw_id)
+    if not norm.value:
+        return None
+    try:
+        found = (
+            await db.execute(
+                select(PaperAliasModel.paper_id)
+                .where(
+                    PaperAliasModel.alias_kind == norm.kind,
+                    PaperAliasModel.alias_value == norm.value,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return found if isinstance(found, str) and found else None
+    except Exception:
+        return None
 
 
 def normalize_paper_id(raw: Optional[str]) -> NormalizedId:
@@ -269,6 +403,12 @@ async def resolve_paper(
             logger.debug("[PaperIdentity] chunks lookup skipped: %s", exc)
         return None
 
+    # Step (0): indexed paper_aliases lookup first
+    alias_owner = await lookup_alias(db, raw_id)
+    if alias_owner:
+        known_raw_ids.add(alias_owner)
+        known_norms.add(normalize_paper_id(alias_owner))
+
     # Step (a): papers (PaperDocumentModel) exact id first
     try:
         doc_rows = (
@@ -429,7 +569,7 @@ async def resolve_paper(
                         "workspace",
                         {
                             "title": item.get("title"),
-                            "abstract": item.get("abstract") or "",
+                            "abstract": item.get("abstract_full") or item.get("abstract") or "",
                             "authors": _normalize_authors(item.get("authors")),
                             "year": item.get("year"),
                             "doi": item.get("doi"),
@@ -554,6 +694,19 @@ async def resolve_paper(
         )
     else:
         resolved = None
+
+    if resolved is not None and (len(known_raw_ids) > 1 or sum(1 for k in ("doi", "arxiv_id", "openalex_id") if acc.get(k)) > 0):
+        await register_aliases(
+            db,
+            resolved.canonical_id,
+            {
+                "doi": acc.get("doi"),
+                "arxiv_id": acc.get("arxiv_id"),
+                "openalex_id": acc.get("openalex_id"),
+                "requested_id": raw_id,
+                "raw_ids": list(known_raw_ids),
+            },
+        )
 
     if use_cache:
         _RESOLVE_CACHE[cache_key] = (now, resolved)

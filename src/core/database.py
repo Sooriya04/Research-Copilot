@@ -123,6 +123,53 @@ def migrate_sqlite_columns(sync_conn):
                   AND EXISTS (SELECT 1 FROM chunks WHERE chunks.paper_id = papers.id)
                 """
             )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_aliases (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                alias_kind VARCHAR NOT NULL,
+                alias_value VARCHAR NOT NULL,
+                paper_id VARCHAR NOT NULL,
+                created_at DATETIME
+            )
+            """
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_paper_aliases_kind_value ON paper_aliases (alias_kind, alias_value)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS ix_paper_aliases_paper_id ON paper_aliases (paper_id)"
+        )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_ingestions (
+                paper_id VARCHAR PRIMARY KEY,
+                status VARCHAR NOT NULL DEFAULT 'queued',
+                stage VARCHAR,
+                progress INTEGER NOT NULL DEFAULT 0,
+                error_code VARCHAR,
+                error_message VARCHAR(300),
+                pdf_source VARCHAR,
+                pdf_url_used TEXT,
+                file_hash VARCHAR,
+                chunk_count INTEGER NOT NULL DEFAULT 0,
+                page_count INTEGER NOT NULL DEFAULT 0,
+                graph_state VARCHAR,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                requested_by_workspace_id VARCHAR,
+                created_at DATETIME,
+                started_at DATETIME,
+                finished_at DATETIME,
+                updated_at DATETIME
+            )
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS ix_paper_ingestions_status ON paper_ingestions (status)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS ix_paper_ingestions_file_hash ON paper_ingestions (file_hash)"
+        )
     except Exception as e:
         logger.debug("Column migration note: %s", e)
 

@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     # SQLite Database configuration
     data_dir: Path = Path("./data")
     uploads_dir: Path = Path("./data/uploads")
+    pdfs_dir: Path = Path("./data/pdfs")
     database_url: str = "sqlite+aiosqlite:///./data/research_copilot.db"
     
     # External API Keys & Endpoints
@@ -68,6 +69,13 @@ class Settings(BaseSettings):
     paper_drift_enabled: bool = True
     paper_drift_timeout: float = 30.0
     paper_drift_max_chunk_chars: int = 1500
+
+    # Background PDF Ingestion Configuration (Task I3)
+    ingest_concurrency: int = 2
+    ingest_max_pdf_mb: int = 40
+    ingest_max_pages: int = 400
+    ingest_job_timeout_s: int = 300
+    ingest_fetch_timeout_s: int = 45
 
     # Graph & Loop Execution limits
     max_loop_iterations: int = 10
