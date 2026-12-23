@@ -126,9 +126,12 @@ async def test_single_paper_abstract_only_and_title_only_skip_embedder(client_an
     assert not any(e == "error" for e, _ in events)
     assert any(e == "status" and "abstract" in d.get("message", "").lower() for e, d in events)
     src = next(d for e, d in events if e == "sources")
-    assert src["paper_states"] == [
-        {"paper_id": "https://openalex.org/W4412945475", "state": "abstract_only", "title": "EfficientQAT"}
-    ]
+    assert len(src["paper_states"]) == 1
+    ps0 = src["paper_states"][0]
+    assert ps0["paper_id"] == "https://openalex.org/W4412945475"
+    assert ps0["state"] == "abstract_only"
+    assert ps0["title"] == "EfficientQAT"
+    assert ps0["ingest"]["state"] == "queued"
     assert src["citations"][0]["evidence_level"] == "abstract_only"
     assert "only the title and abstract are available" in seen_prompts[0][0].content
     assert "Block-AP" in seen_prompts[0][-1].content
