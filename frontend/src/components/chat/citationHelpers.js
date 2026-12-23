@@ -59,13 +59,31 @@ export function formatPaperStatesNotice(paperStates = []) {
     .filter(Boolean)
     .join(', ');
 
+  const inFlight = affected.find(
+    (ps) => ps.ingest && (ps.ingest.state === 'queued' || ps.ingest.state === 'running')
+  );
+
   if (usable.length === 1) {
     const only = affected[0];
+    if (inFlight) {
+      const stageRaw = inFlight.ingest.stage || inFlight.ingest.state;
+      const stageText = stageRaw ? `${stageRaw}…` : 'in progress…';
+      return {
+        text: `Answering from the abstract — reading the full paper (${stageText})`,
+        tooltip,
+      };
+    }
     return {
       text:
         only.state === 'title_only'
           ? 'Only the title is available for this paper'
           : "Answering from the abstract only (full text isn't indexed)",
+      tooltip,
+    };
+  }
+  if (inFlight) {
+    return {
+      text: `${affected.length} of ${usable.length} papers: abstract only — reading full papers in background`,
       tooltip,
     };
   }

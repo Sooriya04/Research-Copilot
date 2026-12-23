@@ -38,6 +38,14 @@ import {
 } from '../utils/researchState';
 import { normalizePapersList, removePaperFromScope } from '../components/chat/citationHelpers';
 import { uploadSinglePdf } from '../utils/paperActions';
+import {
+  useIngestStatus,
+  ensureIngestion,
+  seedUploadedPaperIngest,
+  retryPaperIngest,
+  cancelPaperIngest,
+  getIngestErrorMessage,
+} from '../components/chat/ingestStatus';
 
 const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
 
@@ -152,7 +160,50 @@ export default function ChatView() {
   const [openModelSignal, setOpenModelSignal] = useState(0);
   const [openScopeSignal, setOpenScopeSignal] = useState(0);
   const [paperStatesMap, setPaperStatesMap] = useState({});
+  const [ingestNote, setIngestNote] = useState(null);
   const composerTextareaRef = useRef(null);
+
+  const trackedIngestIds = useMemo(() => {
+    const ids = new Set(paperIds || []);
+    const activeId = getPaperIdentity(activeReaderPaper);
+    if (activeId) ids.add(activeId);
+    for (const p of selectedPapers || []) {
+      const id = getPaperIdentity(p);
+      if (id) ids.add(id);
+    }
+    return Array.from(ids);
+  }, [paperIds, activeReaderPaper, selectedPapers]);
+
+  const handleIngestTransition = useCallback(
+    (pId, _fromState, toState, item) => {
+      if (toState === 'ready') {
+        setPaperStatesMap((prev) => ({ ...prev, [pId]: 'full_text' }));
+        const match = (selectedPapers || []).find((p) => getPaperIdentity(p) === pId);
+        const title = match?.title || (getPaperIdentity(activeReaderPaper) === pId ? activeReaderPaper?.title : null) || pId;
+        setIngestNote({
+          kind: 'ready',
+          paperId: pId,
+          text: `${title} is ready — full-text answers on your next message`,
+        });
+      } else if (toState === 'abstract_only') {
+        setPaperStatesMap((prev) => ({ ...prev, [pId]: 'abstract_only' }));
+      } else if (toState === 'failed') {
+        const match = (selectedPapers || []).find((p) => getPaperIdentity(p) === pId);
+        const title = match?.title || pId;
+        setIngestNote({
+          kind: 'failed',
+          paperId: pId,
+          paper: match || null,
+          text: `Couldn't read ${title}: ${getIngestErrorMessage(item?.errorCode, item?.errorMessage)}`,
+        });
+      }
+    },
+    [selectedPapers, activeReaderPaper]
+  );
+
+  const ingestStatusMap = useIngestStatus(trackedIngestIds, {
+    onTransition: handleIngestTransition,
+  });
 
   const handleRemoveFailingPaper = (msg) => {
     const failingId = msg?.paper_id || primaryPaperId || paperIds[0] || null;
@@ -1086,6 +1137,9 @@ export default function ChatView() {
       if (pid) {
         setScopeMode('single');
         setPaperIds([pid]);
+        if (res.ingest) {
+          seedUploadedPaperIngest(pid, res.ingest);
+        }
       }
       setUploadNotice(`Grounded on "${res.paper.title}" (${res.paper.total_pages || 1} pages).`);
     } else {
@@ -1102,6 +1156,7 @@ export default function ChatView() {
     const pid = getPaperIdentity(paper);
     if (!pid) return;
     addSelectedPaper(paper);
+    ensureIngestion([paper], { workspaceId: activeWorkspace?.id || null });
     if (!activeReaderPaper) setActiveReaderPaper(paper);
     setPaperIds((prev) => {
       if (prev.includes(pid)) return prev;
@@ -1140,6 +1195,7 @@ export default function ChatView() {
       }
       if (prev.length >= MAX_SELECTED_PAPERS) return prev;
       if (prev.length === 0 && paperObj) setActiveReaderPaper(paperObj);
+      ensureIngestion([paperObj || pId], { workspaceId: activeWorkspace?.id || null });
       return [...prev, pId];
     });
   };
@@ -1206,12 +1262,17 @@ export default function ChatView() {
           draftSystemPrompt={draftSystemPrompt}
           instructionsOpenSignal={instructionsOpenSignal}
           paperStatesMap={paperStatesMap}
+          ingestStatusMap={ingestStatusMap}
           openScopeSignal={openScopeSignal}
           onSelectWorkspace={switchWorkspace}
           onDeactivateWorkspace={deactivateWorkspace}
           onSelectScopeMode={handleSelectScopeMode}
           onTogglePaperId={handleTogglePaperId}
           onClearScope={handleClearScope}
+          onReadPaper={(paper) => ensureIngestion([paper], { workspaceId: activeWorkspace?.id || null })}
+          onRetryPaper={(pId, paper) => retryPaperIngest(pId, paper, activeWorkspace?.id || null)}
+          onCancelIngest={(pId) => cancelPaperIngest(pId)}
+          onUploadPdfClick={() => fileInputRef.current?.click()}
           onOpenReader={() =>
             navigate(`/pdf-inspector?paper=${encodeURIComponent(primaryPaperId || '')}`)
           }
@@ -1265,6 +1326,38 @@ export default function ChatView() {
           onRemoveFailingPaper={handleRemoveFailingPaper}
           onOpenScopePopover={() => setOpenScopeSignal((n) => n + 1)}
         />
+
+        {ingestNote && (
+          <div
+            className={`rc-chat-ingest-note kind-${ingestNote.kind}`}
+            role="status"
+            aria-live="polite"
+          >
+            <span>{ingestNote.text}</span>
+            <span className="rc-chat-ingest-note-actions">
+              {ingestNote.kind === 'failed' && (
+                <button
+                  type="button"
+                  className="rc-ingest-inline-btn"
+                  onClick={() => {
+                    retryPaperIngest(ingestNote.paperId, ingestNote.paper, activeWorkspace?.id || null);
+                    setIngestNote(null);
+                  }}
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                className="rc-ingest-inline-btn"
+                onClick={() => setIngestNote(null)}
+                aria-label="Dismiss notice"
+              >
+                Dismiss
+              </button>
+            </span>
+          </div>
+        )}
 
         <ChatComposer
           input={input}

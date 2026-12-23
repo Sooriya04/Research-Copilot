@@ -7,6 +7,7 @@ import {
   getPaperIdentity,
   createCitationTarget,
 } from '../utils/researchState';
+import { ensureIngestion } from '../components/chat/ingestStatus';
 
 const AppContext = createContext(null);
 
@@ -484,6 +485,8 @@ export function AppProvider({ children }) {
       const { next, status } = addPaperToSelection(prev, paper, MAX_SELECTED_PAPERS);
       if (status === 'limit_reached') {
         alert(`Maximum ${MAX_SELECTED_PAPERS} papers can be selected simultaneously.`);
+      } else if (status === 'added' && paper) {
+        ensureIngestion([paper], { workspaceId: activeWorkspaceIdRef.current });
       }
       return next;
     });
@@ -496,6 +499,8 @@ export function AppProvider({ children }) {
       const { next, status } = togglePaperInSelection(prev, paper, MAX_SELECTED_PAPERS);
       if (status === 'limit_reached') {
         alert(`Maximum ${MAX_SELECTED_PAPERS} papers can be selected simultaneously.`);
+      } else if (status === 'added' && paper) {
+        ensureIngestion([paper], { workspaceId: activeWorkspaceIdRef.current });
       }
       return next;
     });

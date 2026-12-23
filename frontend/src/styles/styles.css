@@ -7795,6 +7795,136 @@ body.dark-theme .cfg-btn.primary:disabled {
   color: var(--text-muted);
 }
 
+/* Task I3b: Ingestion status badge, progress bar, scope chip dot, and inline note */
+.rc-chip-ingest-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-primary, #6366f1);
+  flex-shrink: 0;
+  animation: rc-ingest-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes rc-ingest-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rc-chip-ingest-dot {
+    animation: none;
+  }
+}
+
+.rc-ingest-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  line-height: 1.2;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rc-ingest-badge:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
+.rc-ingest-badge.kind-queued,
+.rc-ingest-badge.kind-not_ingested,
+.rc-ingest-badge.kind-timed_out,
+.rc-ingest-badge.kind-abstract_only {
+  color: var(--text-muted);
+}
+
+.rc-ingest-badge.kind-ready {
+  color: var(--status-success, var(--text-primary));
+  border-color: var(--border-subtle);
+}
+
+.rc-ingest-badge.kind-failed {
+  color: var(--status-warning, #d97706);
+  border-color: var(--status-warning, #d97706);
+}
+
+.rc-ingest-progress {
+  width: 38px;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+  display: inline-block;
+}
+
+.rc-ingest-progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent-primary, #6366f1);
+  transition: width 180ms ease;
+}
+
+.rc-ingest-keyword-tag {
+  font-size: 9.5px;
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.rc-ingest-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0 2px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rc-ingest-inline-btn:hover {
+  opacity: 0.8;
+}
+
+.rc-chat-ingest-note {
+  max-width: 768px;
+  width: calc(100% - 32px);
+  margin: 0 auto 6px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rc-chat-ingest-note.kind-failed {
+  color: var(--status-warning, #d97706);
+  border-color: var(--status-warning, #d97706);
+}
+
+.rc-chat-ingest-note-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 /* Claude-style 2-row Composer */
 .rc-chat-composer-wrap {
   padding: 6px 16px 12px;

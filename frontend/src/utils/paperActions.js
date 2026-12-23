@@ -37,6 +37,7 @@ export async function uploadSinglePdf(file, { topic = null, fetchFn = fetch } = 
     }
     return {
       ok: true,
+      ingest: data.ingest || null,
       paper: {
         ...data.paper,
         library_paper_id: data.library_paper_id || data.paper.library_paper_id || data.paper.id,

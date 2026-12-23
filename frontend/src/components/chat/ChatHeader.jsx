@@ -17,6 +17,7 @@ export default function ChatHeader({
   draftSystemPrompt = '',
   instructionsOpenSignal = 0,
   paperStatesMap = {},
+  ingestStatusMap = null,
   openScopeSignal = 0,
   onSelectWorkspace,
   onDeactivateWorkspace,
@@ -25,6 +26,10 @@ export default function ChatHeader({
   onClearScope,
   onOpenReader,
   onSaveCustomInstructions,
+  onReadPaper,
+  onRetryPaper,
+  onCancelIngest,
+  onUploadPdfClick,
 }) {
   const canOpenReader = Boolean(activeReaderPaper || (paperIds && paperIds.length > 0));
   const [instOpen, setInstOpen] = useState(false);
@@ -107,12 +112,17 @@ export default function ChatHeader({
           workspaces={workspaces}
           selectedPapers={selectedPapers}
           paperStatesMap={paperStatesMap}
+          ingestStatusMap={ingestStatusMap}
           openScopeSignal={openScopeSignal}
           onSelectWorkspace={onSelectWorkspace}
           onDeactivateWorkspace={onDeactivateWorkspace}
           onSelectScopeMode={onSelectScopeMode}
           onTogglePaperId={onTogglePaperId}
           onClearScope={onClearScope}
+          onReadPaper={onReadPaper}
+          onRetryPaper={onRetryPaper}
+          onCancelIngest={onCancelIngest}
+          onUploadPdfClick={onUploadPdfClick}
         />
       </div>
 

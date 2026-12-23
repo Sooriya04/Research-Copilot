@@ -3,6 +3,8 @@ import { BookOpen, ChevronDown, Layers, Library, X, Check } from 'lucide-react';
 import { MAX_SELECTED_PAPERS, getPaperIdentity } from '../../utils/researchState';
 import { isAbstractEvidence, isDiscoveryPaperId } from './citationHelpers';
 import { resolvePaper } from './streamClient';
+import { getScopeChipIngestSummary } from './ingestStatus';
+import PaperStatusBadge from './PaperStatusBadge';
 
 export default function ContextChip({
   scopeMode = 'single',
@@ -12,12 +14,17 @@ export default function ContextChip({
   workspaces,
   selectedPapers = [],
   paperStatesMap = {},
+  ingestStatusMap = null,
   openScopeSignal = 0,
   onSelectWorkspace,
   onDeactivateWorkspace,
   onSelectScopeMode,
   onTogglePaperId,
   onClearScope,
+  onReadPaper,
+  onRetryPaper,
+  onCancelIngest,
+  onUploadPdfClick,
 }) {
   const [open, setOpen] = useState(false);
   const [unresolvedMap, setUnresolvedMap] = useState({});
@@ -74,6 +81,7 @@ export default function ContextChip({
 
   const hasClearableScope =
     scopeMode === 'library' || count > 0 || Boolean(activeReaderPaper);
+  const chipIngest = getScopeChipIngestSummary(paperIds, ingestStatusMap);
 
   const renderIcon = () => {
     if (scopeMode === 'library') return <Library size={13} className="rc-chat-chip-icon" />;
@@ -91,10 +99,17 @@ export default function ContextChip({
           className="rc-chat-context-trigger"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          title={label}
+          title={chipIngest.showDot ? `${label} — ${chipIngest.tooltip}` : label}
         >
           {renderIcon()}
           <span className="rc-chat-chip-label">{label}</span>
+          {chipIngest.showDot && (
+            <span
+              className="rc-chip-ingest-dot"
+              aria-label={chipIngest.tooltip}
+              title={chipIngest.tooltip}
+            />
+          )}
           {badge && <span className="rc-chat-chip-count">{badge}</span>}
           <ChevronDown size={13} className="rc-chat-chip-chevron" />
         </button>
@@ -193,11 +208,26 @@ export default function ContextChip({
                         <span className="rc-chat-selected-title" title={atLimit ? 'Up to 5 papers' : p.title}>
                           {p.title}
                         </span>
-                        {isAbstractEvidence(paperStatesMap[pId]) ? (
-                          <span className="rc-chat-scope-tag">Abstract only</span>
-                        ) : unresolvedMap[pId] === 'not_found' ? (
-                          <span className="rc-chat-scope-tag muted">Not in library yet</span>
-                        ) : null}
+                        {(() => {
+                          const stItem = ingestStatusMap instanceof Map ? ingestStatusMap.get(pId) : null;
+                          if (stItem || isAbstractEvidence(paperStatesMap[pId]) || checked) {
+                            return (
+                              <PaperStatusBadge
+                                statusItem={stItem}
+                                paperStateFallback={paperStatesMap[pId]}
+                                isSelected={checked}
+                                onReadPaper={onReadPaper ? () => onReadPaper(p) : undefined}
+                                onRetry={onRetryPaper ? () => onRetryPaper(pId, p) : undefined}
+                                onCancel={onCancelIngest ? () => onCancelIngest(pId) : undefined}
+                                onUploadPdf={onUploadPdfClick}
+                              />
+                            );
+                          }
+                          if (unresolvedMap[pId] === 'not_found') {
+                            return <span className="rc-chat-scope-tag muted">Not in library yet</span>;
+                          }
+                          return null;
+                        })()}
                       </label>
                     );
                   })}
