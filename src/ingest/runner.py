@@ -13,7 +13,7 @@ import traceback
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import pymupdf as fitz
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
@@ -338,8 +338,16 @@ class IngestRunner:
         self._in_flight: Set[str] = set()
         self._running: Set[str] = set()
         self._cancel_requested: Set[str] = set()
+        self._enqueue_locks: Dict[str, asyncio.Lock] = {}
         self._recovery_task: Optional[asyncio.Task] = None
         self._started = False
+
+    def _get_enqueue_lock(self, canonical_id: str) -> asyncio.Lock:
+        lock = self._enqueue_locks.get(canonical_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._enqueue_locks[canonical_id] = lock
+        return lock
 
     async def start(self, *, recover_delay_s: float = 5.0) -> None:
         if self._started:
@@ -459,92 +467,97 @@ class IngestRunner:
                 chunk_owner=chunk_owner,
             )
 
-            await register_aliases(
-                db,
-                canonical_id,
-                {
-                    "doi": eff.doi,
-                    "arxiv_id": eff.arxiv_id,
-                    "openalex_id": eff.openalex_id,
-                    "requested_id": raw_id,
-                    "raw_ids": [raw_id, eff.canonical_id],
-                },
-            )
+            # Single-flight lock per canonical paper_id so concurrent enqueues never race on INSERT
+            async with self._get_enqueue_lock(canonical_id):
+                await register_aliases(
+                    db,
+                    canonical_id,
+                    {
+                        "doi": eff.doi,
+                        "arxiv_id": eff.arxiv_id,
+                        "openalex_id": eff.openalex_id,
+                        "requested_id": raw_id,
+                        "raw_ids": [raw_id, eff.canonical_id],
+                    },
+                )
 
-            # Check existing row for single-flight or already-ready short-circuit
-            row = await db.get(PaperIngestionModel, canonical_id)
-            if row is not None and row.status in ("queued", "running") and not force:
-                return format_ingest_item(raw_id, canonical_id, row, queued=False)
-            if canonical_id in self._in_flight and not force:
-                return format_ingest_item(raw_id, canonical_id, row, queued=False)
+                # Check existing row for single-flight or already-ready short-circuit
+                row = await db.get(PaperIngestionModel, canonical_id)
+                if row is not None and row.status in ("queued", "running") and not force:
+                    return format_ingest_item(raw_id, canonical_id, row, queued=False)
+                if canonical_id in self._in_flight and not force:
+                    return format_ingest_item(raw_id, canonical_id, row, queued=False)
 
-            chunk_count = int(
-                (await db.execute(select(func.count(PaperChunkModel.id)).where(PaperChunkModel.paper_id == canonical_id))).scalar_one() or 0
-            )
-            if chunk_count > 0 and not force:
-                doc = await db.get(PaperDocumentModel, canonical_id)
+                chunk_count = int(
+                    (await db.execute(select(func.count(PaperChunkModel.id)).where(PaperChunkModel.paper_id == canonical_id))).scalar_one() or 0
+                )
+                if chunk_count > 0 and not force:
+                    doc = await db.get(PaperDocumentModel, canonical_id)
+                    if row is None:
+                        row = PaperIngestionModel(
+                            paper_id=canonical_id,
+                            status="ready",
+                            stage=None,
+                            progress=100,
+                            chunk_count=chunk_count,
+                            page_count=int(doc.page_count or 0) if doc else 0,
+                            graph_state="done",
+                            finished_at=utcnow(),
+                            requested_by_workspace_id=workspace_id,
+                        )
+                        db.add(row)
+                    else:
+                        row.status = "ready"
+                        row.stage = None
+                        row.progress = 100
+                        row.chunk_count = chunk_count
+                        row.error_code = None
+                        row.error_message = None
+                        if row.finished_at is None:
+                            row.finished_at = utcnow()
+                    await db.commit()
+                    return format_ingest_item(
+                        raw_id,
+                        canonical_id,
+                        row,
+                        chunk_count=chunk_count,
+                        embedding_state=doc.embedding_state if doc else None,
+                        queued=False,
+                    )
+
+                if self._queue.qsize() >= self.max_queue_size:
+                    raise IngestQueueFullError(f"Ingestion queue is full ({self.max_queue_size}).")
+
                 if row is None:
                     row = PaperIngestionModel(
                         paper_id=canonical_id,
-                        status="ready",
+                        status="queued",
                         stage=None,
-                        progress=100,
-                        chunk_count=chunk_count,
-                        page_count=int(doc.page_count or 0) if doc else 0,
-                        graph_state="done",
-                        finished_at=utcnow(),
+                        progress=0,
+                        graph_state="pending",
                         requested_by_workspace_id=workspace_id,
+                        attempts=0,
                     )
                     db.add(row)
                 else:
-                    row.status = "ready"
+                    row.status = "queued"
                     row.stage = None
-                    row.progress = 100
-                    row.chunk_count = chunk_count
+                    row.progress = 0
                     row.error_code = None
                     row.error_message = None
-                    if row.finished_at is None:
-                        row.finished_at = utcnow()
-                await db.commit()
-                return format_ingest_item(
-                    raw_id,
-                    canonical_id,
-                    row,
-                    chunk_count=chunk_count,
-                    embedding_state=doc.embedding_state if doc else None,
-                    queued=False,
-                )
-
-            if self._queue.qsize() >= self.max_queue_size:
-                raise IngestQueueFullError(f"Ingestion queue is full ({self.max_queue_size}).")
-
-            if row is None:
-                row = PaperIngestionModel(
-                    paper_id=canonical_id,
-                    status="queued",
-                    stage=None,
-                    progress=0,
-                    graph_state="pending",
-                    requested_by_workspace_id=workspace_id,
-                    attempts=0,
-                )
-                db.add(row)
-            else:
-                row.status = "queued"
-                row.stage = None
-                row.progress = 0
-                row.error_code = None
-                row.error_message = None
-                row.graph_state = "pending"
-                row.requested_by_workspace_id = workspace_id or row.requested_by_workspace_id
-                row.finished_at = None
-            await db.commit()
-            await db.refresh(row)
-
-            self._cancel_requested.discard(canonical_id)
-            self._in_flight.add(canonical_id)
-            self._queue.put_nowait((canonical_id, force, workspace_id, hint_metadata))
-            return format_ingest_item(raw_id, canonical_id, row, queued=True)
+                    row.graph_state = "pending"
+                    row.requested_by_workspace_id = workspace_id or row.requested_by_workspace_id
+                    row.finished_at = None
+                self._cancel_requested.discard(canonical_id)
+                self._in_flight.add(canonical_id)
+                try:
+                    await db.commit()
+                    await db.refresh(row)
+                except Exception:
+                    self._in_flight.discard(canonical_id)
+                    raise
+                self._queue.put_nowait((canonical_id, force, workspace_id, hint_metadata))
+                return format_ingest_item(raw_id, canonical_id, row, queued=True)
 
     async def cancel(self, paper_id: str) -> Optional[Dict[str, Any]]:
         async with self.session_factory() as db:
@@ -577,7 +590,7 @@ class IngestRunner:
             for row in rows:
                 if row.paper_id in self._in_flight:
                     continue
-                if self._queue.qsize() >= self.max_queue_size:
+                if len(self._in_flight) >= self.max_queue_size:
                     break
                 row.status = "queued"
                 row.stage = None
@@ -694,17 +707,24 @@ class IngestRunner:
         workspace_id: Optional[str] = None,
         hint_metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        # Increment attempts & enter resolving stage
+                # Acquire per-paper lock and mark row running + bump attempts atomically
         async with self.session_factory() as db:
             row = await db.get(PaperIngestionModel, paper_id)
             if row is None:
                 return
-            row.status = "running"
-            row.stage = "resolving"
-            row.progress = STAGE_PROGRESS["resolving"]
-            row.started_at = row.started_at or utcnow()
-            row.attempts = int(row.attempts or 0) + 1
-            row.updated_at = utcnow()
+            next_attempts = int(row.attempts or 0) + 1
+            await db.execute(
+                update(PaperIngestionModel)
+                .where(PaperIngestionModel.paper_id == paper_id)
+                .values(
+                    status="running",
+                    stage="resolving",
+                    progress=STAGE_PROGRESS["resolving"],
+                    started_at=row.started_at or utcnow(),
+                    attempts=next_attempts,
+                    updated_at=utcnow(),
+                )
+            )
             await db.commit()
 
             resolved = await resolve_paper(db, paper_id, workspace_id=workspace_id, use_cache=False)
