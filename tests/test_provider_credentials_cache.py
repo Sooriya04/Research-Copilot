@@ -115,3 +115,18 @@ def test_explicit_provider_wins_and_hydrogen_routes_to_agy(monkeypatch):
 
     explicit_agy = get_llm_provider(provider_name="agy", model="gemini-2.5-flash")
     assert isinstance(explicit_agy, AgyProvider)
+
+
+def test_single_resolve_provider_credentials_async_definition():
+    import ast
+    from pathlib import Path
+
+    src_path = Path("src/core/provider_settings.py")
+    tree = ast.parse(src_path.read_text(encoding="utf-8"))
+    defs = [
+        node.lineno
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == "resolve_provider_credentials_async"
+    ]
+    assert len(defs) == 1, f"Expected 1 resolve_provider_credentials_async def, found {defs}"

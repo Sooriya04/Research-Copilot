@@ -400,18 +400,3 @@ def resolve_provider_credentials_sync(
     if use_shared_cache:
         _CREDENTIAL_CACHE[cache_key] = (time.monotonic(), dict(result_dict))
     return result_dict
-
-
-async def resolve_provider_credentials_async(
-    provider_id: str,
-    explicit_key: Optional[str] = None,
-    explicit_model: Optional[str] = None,
-    explicit_base_url: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Explicitly named async credential resolver (non-blocking, 30s TTL cached)."""
-    return await resolve_provider_credentials(
-        provider_id=provider_id,
-        explicit_key=explicit_key,
-        explicit_model=explicit_model,
-        explicit_base_url=explicit_base_url,
-    )
