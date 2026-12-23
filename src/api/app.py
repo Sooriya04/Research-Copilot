@@ -41,8 +41,20 @@ async def lifespan(app: FastAPI):
         stale_task = asyncio.create_task(startup_reembed_stale(delay_seconds=10.0))
     except Exception as exc:
         logger.warning("[App] Failed to schedule startup reembed task: %s", exc)
+    ingest_runner = None
+    try:
+        from src.ingest.runner import get_ingest_runner
+        ingest_runner = get_ingest_runner()
+        await ingest_runner.start(recover_delay_s=5.0)
+    except Exception as exc:
+        logger.warning("[App] Failed to start ingest runner: %s", exc)
     yield
     logger.info("Shutting down Research Copilot API Server...")
+    if ingest_runner is not None:
+        try:
+            await ingest_runner.stop()
+        except Exception:
+            pass
     if stale_task is not None and not stale_task.done():
         stale_task.cancel()
     try:

@@ -205,6 +205,8 @@ class PaperIngestionService:
         arxiv_id: Optional[str] = None,
         db: Optional[AsyncSession] = None,
         threshold: Optional[int] = None,
+        authors: Optional[List[str]] = None,
+        extract_graph: bool = True,
     ) -> PaperDocumentModel:
         """Parse raw PDF bytes or stream into chunks, embed them, and persist to SQLite.
         
@@ -283,8 +285,10 @@ class PaperIngestionService:
                             abstract=detected_abstract,
                             doi=doi,
                             arxiv_id=arxiv_id,
+                            authors=authors,
                             metadata={"engine": "paper-drift", "total_chunks": len(doc_chunks)},
                             db=db,
+                            extract_graph=extract_graph,
                         )
                         latency = round((time.perf_counter() - start_time) * 1000, 2)
                         logger.info(
@@ -417,8 +421,10 @@ class PaperIngestionService:
                         abstract=abstract,
                         doi=doi,
                         arxiv_id=arxiv_id,
+                        authors=authors,
                         metadata={"engine": "pymupdf", "spooled_to_disk": was_spooled_to_disk},
                         db=db,
+                        extract_graph=extract_graph,
                     )
 
                 latency = round((time.perf_counter() - start_time) * 1000, 2)
@@ -456,6 +462,8 @@ class PaperIngestionService:
         arxiv_id: Optional[str] = None,
         db: Optional[AsyncSession] = None,
         threshold: Optional[int] = None,
+        authors: Optional[List[str]] = None,
+        extract_graph: bool = True,
     ) -> PaperDocumentModel:
         """Parse PDF from a streaming buffer, file path, or bytes. Direct streaming entrypoint."""
         return await self.ingest_pdf_bytes(
@@ -479,6 +487,7 @@ class PaperIngestionService:
         arxiv_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         db: Optional[AsyncSession] = None,
+        extract_graph: bool = True,
     ) -> PaperDocumentModel:
         """Core document ingestion: chunk pages, embed, and store in SQLite."""
         chunks: List[DocumentChunk] = self.chunker.chunk_pages(paper_id=paper_id, pages=pages)
@@ -493,6 +502,7 @@ class PaperIngestionService:
             arxiv_id=arxiv_id,
             metadata=metadata,
             db=db,
+            extract_graph=extract_graph,
         )
 
     async def ingest_chunks(
@@ -507,6 +517,7 @@ class PaperIngestionService:
         arxiv_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         db: Optional[AsyncSession] = None,
+        extract_graph: bool = True,
     ) -> PaperDocumentModel:
         """Persist structured chunks, generate embeddings, and build graph."""
         if not db:
@@ -626,29 +637,30 @@ class PaperIngestionService:
         await db.refresh(paper_doc)
 
         # 5. Extract and persist paper knowledge graph (entities & relationships)
-        try:
-            from src.rag.graph_extractor import PaperGraphExtractor
-            from src.rag.graph_store import PaperGraphStore
-            extractor = PaperGraphExtractor()
-            store = PaperGraphStore()
-            raw_chunks_dict = [
-                {
-                    "chunk_id": c.chunk_id,
-                    "content": c.content,
-                    "page_number": c.page_number,
-                    "section": c.section,
-                }
-                for c in chunks
-            ]
-            entities, relationships = extractor.extract_graph(
-                paper_id=paper_id,
-                paper_title=title,
-                chunks=raw_chunks_dict,
-                authors=authors,
-            )
-            await store.save_graph(paper_id=paper_id, entities=entities, relationships=relationships, db=db)
-        except Exception as e:
-            logger.warning("[PaperIngestion] Graph extraction note: %s", e)
+        if extract_graph:
+            try:
+                from src.rag.graph_extractor import PaperGraphExtractor
+                from src.rag.graph_store import PaperGraphStore
+                extractor = PaperGraphExtractor()
+                store = PaperGraphStore()
+                raw_chunks_dict = [
+                    {
+                        "chunk_id": c.chunk_id,
+                        "content": c.content,
+                        "page_number": c.page_number,
+                        "section": c.section,
+                    }
+                    for c in chunks
+                ]
+                entities, relationships = extractor.extract_graph(
+                    paper_id=paper_id,
+                    paper_title=title,
+                    chunks=raw_chunks_dict,
+                    authors=authors,
+                )
+                await store.save_graph(paper_id=paper_id, entities=entities, relationships=relationships, db=db)
+            except Exception as e:
+                logger.warning("[PaperIngestion] Graph extraction note: %s", e)
 
         # 6. Invalidate active Redis cache to prevent stale context
         try:
