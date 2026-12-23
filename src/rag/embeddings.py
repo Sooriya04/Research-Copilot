@@ -99,6 +99,7 @@ class OllamaEmbeddingProvider(BaseEmbeddingProvider):
         self.batch_size = max(1, int(batch_size or getattr(settings, "embedding_batch_size", 16)))
         self.read_timeout = float(read_timeout or getattr(settings, "embedding_timeout_read", 30.0))
         self._client: Optional[httpx.AsyncClient] = client
+        self._client_loop: Optional[asyncio.AbstractEventLoop] = None
         self._owns_client: bool = client is None
 
         # Circuit breaker & health cache state
@@ -110,9 +111,22 @@ class OllamaEmbeddingProvider(BaseEmbeddingProvider):
         self._batch_endpoint_missing: bool = False
 
     def _get_client(self) -> httpx.AsyncClient:
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if (
+            self._client is not None
+            and self._owns_client
+            and self._client_loop is not None
+            and (self._client_loop is not running_loop or self._client_loop.is_closed())
+        ):
+            self._client = None
+            self._client_loop = None
         if self._client is None:
             timeout = httpx.Timeout(connect=3.0, read=self.read_timeout, write=10.0, pool=5.0)
             self._client = httpx.AsyncClient(timeout=timeout)
+            self._client_loop = running_loop
             self._owns_client = True
         return self._client
 

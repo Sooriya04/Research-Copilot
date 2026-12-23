@@ -191,9 +191,35 @@ async def upload_pdf_endpoint(
         paper_id = f"upload-{clean_slug}"
         markdown_content = "\n\n".join(full_text)
 
+        # Register aliases mapping BOTH upload-<slug> and upload-<sha256> to library_paper_id
+        # and enqueue background ingestion (best-effort; never fails the upload response).
+        ingest_info = {"queued": False, "state": "not_ingested"}
+        try:
+            from src.core.database import AsyncSessionLocal
+            from src.papers.identity import register_aliases
+            from src.ingest.runner import get_ingest_runner
+
+            async with AsyncSessionLocal() as alias_db:
+                await register_aliases(
+                    alias_db,
+                    library_paper_id,
+                    {"upload_slug": paper_id, "upload_sha": library_paper_id},
+                )
+            queued_res = await get_ingest_runner().enqueue(
+                library_paper_id,
+                hint_metadata={"title": title, "abstract": abstract},
+            )
+            ingest_info = {
+                "queued": bool(queued_res.get("queued")),
+                "state": queued_res.get("state") or "queued",
+            }
+        except Exception as ing_err:
+            logger.debug("[PaperUpload] Background ingest enqueue skipped: %s", ing_err)
+
         return {
             "status": "success",
             "library_paper_id": library_paper_id,
+            "ingest": ingest_info,
             "paper": {
                 "id": paper_id,
                 "library_paper_id": library_paper_id,
