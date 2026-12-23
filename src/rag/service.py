@@ -203,6 +203,67 @@ async def _maybe_schedule_self_heal(paper_ids: List[str], lexical_reason: Option
         logger.debug("[PaperRAGService] Self-heal reembed skipped: %s", exc)
 
 
+async def _maybe_trigger_background_ingest(
+    db: AsyncSession,
+    resolved: ResolvedPaper,
+    workspace_id: Optional[str],
+    on_status: Optional[Callable[[str, str], Awaitable[None]]],
+) -> Optional[Dict[str, Any]]:
+    """Non-blocking chat self-heal: check in-flight job or fire-and-forget enqueue with 30-min cooldown."""
+    try:
+        from src.ingest.runner import get_compact_ingest_info, get_ingest_runner
+
+        runner = get_ingest_runner()
+        info = await get_compact_ingest_info(db, resolved.canonical_id)
+        if info and info.get("state") in ("queued", "running"):
+            label = info.get("stage") or info.get("state")
+            await _safe_emit_status(
+                on_status,
+                "retrieving_paper",
+                f"Full text is still being processed ({label})",
+            )
+            return info
+
+        if await runner.should_auto_ingest(db, resolved.canonical_id):
+            hint = {
+                "title": resolved.title,
+                "doi": resolved.doi,
+                "arxiv_id": resolved.arxiv_id,
+                "openalex_id": resolved.openalex_id,
+                "pdf_url": resolved.pdf_url,
+                "abstract": resolved.abstract,
+                "authors": resolved.authors,
+                "year": resolved.year,
+            }
+            asyncio.create_task(
+                runner.enqueue(
+                    resolved.canonical_id,
+                    workspace_id=workspace_id,
+                    hint_metadata=hint,
+                )
+            )
+            await _safe_emit_status(
+                on_status,
+                "retrieving_paper",
+                "Reading the full paper in the background — answering from the abstract for now",
+            )
+            return {"state": "queued", "stage": None, "progress": 0, "error_code": None}
+
+        await _safe_emit_status(
+            on_status,
+            "retrieving_paper",
+            "Full text isn't indexed yet — answering from the abstract",
+        )
+        return info
+    except Exception:
+        await _safe_emit_status(
+            on_status,
+            "retrieving_paper",
+            "Full text isn't indexed yet — answering from the abstract",
+        )
+        return None
+
+
 class PaperRAGService:
     """End-to-end RAG orchestrator supporting Hybrid RAG, GraphRAG, and Redis CAG."""
 
@@ -313,11 +374,7 @@ class PaperRAGService:
 
             if is_abstract_only:
                 pseudo_chunk, ev_level = _build_abstract_pseudo_chunk(resolved, paper_index=1)
-                await _safe_emit_status(
-                    on_status,
-                    "retrieving_paper",
-                    "Full text isn't indexed yet — answering from the abstract",
-                )
+                single_ingest_info = await _maybe_trigger_background_ingest(db, resolved, workspace_id, on_status)
                 retrieval_query = build_retrieval_query(question, history or [])
                 await _safe_emit_status(on_status, "routing", "Routing query...")
                 strategy = "metadata"
@@ -420,9 +477,21 @@ class PaperRAGService:
                         merged_chunks.append(item)
                 abstract_only_notes = None
                 single_paper_state = "full_text"
+                try:
+                    from src.ingest.runner import get_compact_ingest_info
+                    single_ingest_info = await get_compact_ingest_info(db, effective_pid)
+                except Exception:
+                    single_ingest_info = None
 
             single_pid = effective_pid
-            single_paper_states = [{"paper_id": single_pid, "state": single_paper_state, "title": paper_title or single_pid}]
+            single_state_entry: Dict[str, Any] = {
+                "paper_id": single_pid,
+                "state": single_paper_state,
+                "title": paper_title or single_pid,
+            }
+            if single_ingest_info is not None:
+                single_state_entry["ingest"] = single_ingest_info
+            single_paper_states = [single_state_entry]
 
             if hasattr(self.query_router, "decide_external_search"):
                 should_search_web, router_reason = self.query_router.decide_external_search(
