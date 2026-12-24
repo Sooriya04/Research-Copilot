@@ -10,6 +10,7 @@ File use: Best-effort follow-up question suggestions for assistant chat messages
 """
 
 import asyncio
+from collections import OrderedDict
 import difflib
 import hashlib
 import json
@@ -25,6 +26,7 @@ from src.providers.base import ChatMessage
 SUGGESTION_TIMEOUT_SECONDS = 8.0
 SUGGESTION_CACHE_TTL_SECONDS = 1800.0
 SUGGESTION_RATE_INTERVAL_SECONDS = 2.0
+MAX_SUGGESTION_CACHE_ENTRIES = 512
 MAX_ANSWER_CHARS = 6000
 MIN_ANSWER_CHARS = 80
 MAX_SUGGESTION_CHARS = 140
@@ -36,8 +38,9 @@ _GUARD_PREFIXES = (
 )
 
 # In-memory state (no DB persistence)
-_SUGGESTION_CACHE: Dict[Tuple[int, int, str], Tuple[float, List[str]]] = {}
+_SUGGESTION_CACHE: "OrderedDict[Tuple[int, int, str], Tuple[float, List[str]]]" = OrderedDict()
 _MESSAGE_LOCKS: Dict[int, asyncio.Lock] = {}
+_MESSAGE_LOCK_WAITERS: Dict[int, int] = {}
 _LAST_LLM_CALL_TS: float = 0.0
 _RATE_LOCK: Optional[asyncio.Lock] = None
 
@@ -47,16 +50,53 @@ def reset_suggestions_state() -> None:
     global _LAST_LLM_CALL_TS, _RATE_LOCK
     _SUGGESTION_CACHE.clear()
     _MESSAGE_LOCKS.clear()
+    _MESSAGE_LOCK_WAITERS.clear()
     _LAST_LLM_CALL_TS = 0.0
     _RATE_LOCK = None
 
 
-def _get_message_lock(message_id: int) -> asyncio.Lock:
+def _cache_get(cache_key: Tuple[int, int, str]) -> Optional[List[str]]:
+    cached = _SUGGESTION_CACHE.get(cache_key)
+    if not cached:
+        return None
+    if (time.monotonic() - cached[0]) >= SUGGESTION_CACHE_TTL_SECONDS:
+        _SUGGESTION_CACHE.pop(cache_key, None)
+        return None
+    _SUGGESTION_CACHE.move_to_end(cache_key)
+    return list(cached[1])
+
+
+def _cache_set(cache_key: Tuple[int, int, str], suggestions: List[str]) -> None:
+    now = time.monotonic()
+    expired = [
+        k for k, (ts, _) in _SUGGESTION_CACHE.items()
+        if (now - ts) >= SUGGESTION_CACHE_TTL_SECONDS
+    ]
+    for k in expired:
+        _SUGGESTION_CACHE.pop(k, None)
+    _SUGGESTION_CACHE[cache_key] = (now, list(suggestions))
+    _SUGGESTION_CACHE.move_to_end(cache_key)
+    while len(_SUGGESTION_CACHE) > MAX_SUGGESTION_CACHE_ENTRIES:
+        _SUGGESTION_CACHE.popitem(last=False)
+
+
+def _acquire_message_lock_entry(message_id: int) -> asyncio.Lock:
     lock = _MESSAGE_LOCKS.get(message_id)
     if lock is None:
         lock = asyncio.Lock()
         _MESSAGE_LOCKS[message_id] = lock
+    _MESSAGE_LOCK_WAITERS[message_id] = _MESSAGE_LOCK_WAITERS.get(message_id, 0) + 1
     return lock
+
+
+def _release_message_lock_entry(message_id: int, lock: asyncio.Lock) -> None:
+    remaining = _MESSAGE_LOCK_WAITERS.get(message_id, 0) - 1
+    if remaining <= 0:
+        _MESSAGE_LOCK_WAITERS.pop(message_id, None)
+        if not lock.locked():
+            _MESSAGE_LOCKS.pop(message_id, None)
+    else:
+        _MESSAGE_LOCK_WAITERS[message_id] = remaining
 
 
 def _get_rate_lock() -> asyncio.Lock:
@@ -260,84 +300,87 @@ async def generate_suggestions(
     cache_key = (message_id, count, c_hash)
 
     # Fast cache check
-    cached = _SUGGESTION_CACHE.get(cache_key)
-    if cached and (time.monotonic() - cached[0]) < SUGGESTION_CACHE_TTL_SECONDS:
-        return {"suggestions": list(cached[1]), "source": "cache", "error": None}
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return {"suggestions": cached, "source": "cache", "error": None}
 
-    lock = _get_message_lock(message_id)
-    async with lock:
-        # Re-check cache after acquiring single-flight lock
-        cached = _SUGGESTION_CACHE.get(cache_key)
-        if cached and (time.monotonic() - cached[0]) < SUGGESTION_CACHE_TTL_SECONDS:
-            return {"suggestions": list(cached[1]), "source": "cache", "error": None}
+    lock = _acquire_message_lock_entry(message_id)
+    try:
+        async with lock:
+            # Re-check cache after acquiring single-flight lock
+            cached = _cache_get(cache_key)
+            if cached is not None:
+                return {"suggestions": cached, "source": "cache", "error": None}
 
-        messages = build_suggestion_prompt(
-            last_user_question=last_user_question,
-            answer_text=answer_content,
-            paper_titles=paper_titles,
-            count=count,
-        )
+            messages = build_suggestion_prompt(
+                last_user_question=last_user_question,
+                answer_text=answer_content,
+                paper_titles=paper_titles,
+                count=count,
+            )
 
-        # Token budgeting before consuming the global rate-limit slot
-        window = get_context_window(provider_id, model_name)
-        try:
-            budgeted_messages, _report = fit_messages(messages, window=window, reserve_output=256)
-        except ChatError as budget_err:
-            return {
-                "suggestions": build_template_fallback(paper_titles, count),
-                "source": "fallback",
-                "error": _error_payload(budget_err),
-            }
+            # Token budgeting before consuming the global rate-limit slot
+            window = get_context_window(provider_id, model_name)
+            try:
+                budgeted_messages, _report = fit_messages(messages, window=window, reserve_output=256)
+            except ChatError as budget_err:
+                return {
+                    "suggestions": build_template_fallback(paper_titles, count),
+                    "source": "fallback",
+                    "error": _error_payload(budget_err),
+                }
 
-        # Global rate guard: at most 1 LLM call per 2 seconds
-        rate_lock = _get_rate_lock()
-        async with rate_lock:
-            now_mono = time.monotonic()
-            if _LAST_LLM_CALL_TS > 0 and (now_mono - _LAST_LLM_CALL_TS) < SUGGESTION_RATE_INTERVAL_SECONDS:
+            # Global rate guard: at most 1 LLM call per 2 seconds
+            rate_lock = _get_rate_lock()
+            async with rate_lock:
+                now_mono = time.monotonic()
+                if _LAST_LLM_CALL_TS > 0 and (now_mono - _LAST_LLM_CALL_TS) < SUGGESTION_RATE_INTERVAL_SECONDS:
+                    return {
+                        "suggestions": build_template_fallback(paper_titles, count),
+                        "source": "fallback",
+                        "error": {
+                            "code": ChatErrorCode.rate_limited.value,
+                            "message": "Suggestions rate limited. Please wait a moment.",
+                        },
+                    }
+                _LAST_LLM_CALL_TS = now_mono
+
+            eff_timeout = SUGGESTION_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
+            try:
+                raw = await asyncio.wait_for(
+                    provider.complete(
+                        budgeted_messages,
+                        model=model_name or None,
+                        temperature=0.7,
+                        max_tokens=200,
+                    ),
+                    timeout=eff_timeout,
+                )
+            except Exception as exc:
+                chat_err = classify_provider_exception(exc, provider_id)
+                logger.debug("[ChatSuggestions] Provider call failed for msg=%s: %s", message_id, chat_err.code)
+                return {
+                    "suggestions": build_template_fallback(paper_titles, count),
+                    "source": "fallback",
+                    "error": _error_payload(chat_err),
+                }
+
+            suggestions, parse_ok = parse_and_normalize_suggestions(
+                raw_text=str(raw or ""),
+                last_user_question=last_user_question,
+                count=count,
+            )
+            if not parse_ok or not suggestions:
                 return {
                     "suggestions": build_template_fallback(paper_titles, count),
                     "source": "fallback",
                     "error": {
-                        "code": ChatErrorCode.rate_limited.value,
-                        "message": "Suggestions rate limited. Please wait a moment.",
+                        "code": ChatErrorCode.provider_error.value,
+                        "message": "Could not parse follow-up suggestions from provider response.",
                     },
                 }
-            _LAST_LLM_CALL_TS = now_mono
 
-        eff_timeout = SUGGESTION_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
-        try:
-            raw = await asyncio.wait_for(
-                provider.complete(
-                    budgeted_messages,
-                    model=model_name or None,
-                    temperature=0.7,
-                    max_tokens=200,
-                ),
-                timeout=eff_timeout,
-            )
-        except Exception as exc:
-            chat_err = classify_provider_exception(exc, provider_id)
-            logger.debug("[ChatSuggestions] Provider call failed for msg=%s: %s", message_id, chat_err.code)
-            return {
-                "suggestions": build_template_fallback(paper_titles, count),
-                "source": "fallback",
-                "error": _error_payload(chat_err),
-            }
-
-        suggestions, parse_ok = parse_and_normalize_suggestions(
-            raw_text=str(raw or ""),
-            last_user_question=last_user_question,
-            count=count,
-        )
-        if not parse_ok or not suggestions:
-            return {
-                "suggestions": build_template_fallback(paper_titles, count),
-                "source": "fallback",
-                "error": {
-                    "code": ChatErrorCode.provider_error.value,
-                    "message": "Could not parse follow-up suggestions from provider response.",
-                },
-            }
-
-        _SUGGESTION_CACHE[cache_key] = (time.monotonic(), list(suggestions))
-        return {"suggestions": suggestions, "source": "llm", "error": None}
+            _cache_set(cache_key, suggestions)
+            return {"suggestions": suggestions, "source": "llm", "error": None}
+    finally:
+        _release_message_lock_entry(message_id, lock)

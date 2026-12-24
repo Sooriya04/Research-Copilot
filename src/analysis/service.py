@@ -9,6 +9,7 @@ File use: Per-paper, per-field structured extraction pipeline for Paper Analysis
 """
 
 import asyncio
+from collections import OrderedDict
 import json
 import re
 import time
@@ -39,8 +40,9 @@ from src.providers.base import ChatMessage
 
 _GLOBAL_ANALYSIS_SEM: Optional[asyncio.Semaphore] = None
 _ACTIVE_PAPER_LOCK_SET: set[str] = set()
-_ABSTRACT_INGEST_COOLDOWN: Dict[str, float] = {}
+_ABSTRACT_INGEST_COOLDOWN: "OrderedDict[str, float]" = OrderedDict()
 _INGEST_COOLDOWN_SECONDS = 1800.0  # 30 min
+_MAX_INGEST_COOLDOWN_ENTRIES = 512
 
 _CIT_TAG_RE = re.compile(r"\[p\.(\d+)(?:\s*·\s*([^\]]+))?\]")
 
@@ -291,10 +293,23 @@ def build_field_messages(
 async def _enqueue_background_ingest_if_allowed(paper_id: str, workspace_id: Optional[str]) -> None:
     """Enqueue background PDF ingestion with a 30-minute per-paper cooldown (never blocks/raises)."""
     now = time.monotonic()
+    expired = [
+        pid for pid, ts in _ABSTRACT_INGEST_COOLDOWN.items()
+        if (now - ts) >= _INGEST_COOLDOWN_SECONDS
+    ]
+    for pid in expired:
+        _ABSTRACT_INGEST_COOLDOWN.pop(pid, None)
+
     last = _ABSTRACT_INGEST_COOLDOWN.get(paper_id, 0.0)
     if last > 0 and (now - last) < _INGEST_COOLDOWN_SECONDS:
+        _ABSTRACT_INGEST_COOLDOWN.move_to_end(paper_id)
         return
+
     _ABSTRACT_INGEST_COOLDOWN[paper_id] = now
+    _ABSTRACT_INGEST_COOLDOWN.move_to_end(paper_id)
+    while len(_ABSTRACT_INGEST_COOLDOWN) > _MAX_INGEST_COOLDOWN_ENTRIES:
+        _ABSTRACT_INGEST_COOLDOWN.popitem(last=False)
+
     try:
         from src.ingest.runner import get_ingest_runner
         await get_ingest_runner().enqueue(paper_id=paper_id, workspace_id=workspace_id)

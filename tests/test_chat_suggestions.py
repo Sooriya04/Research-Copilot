@@ -331,3 +331,40 @@ async def test_context_too_large_does_not_burn_rate_limit_slot(monkeypatch):
     assert r_ok["source"] == "llm"
     assert r_ok["error"] is None
     assert prov.complete.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_and_message_locks_are_bounded_and_pruned(monkeypatch):
+    import time
+    # Expired cache entry is pruned on read and write, and size is capped
+    monkeypatch.setattr(sug_mod, "MAX_SUGGESTION_CACHE_ENTRIES", 3)
+    expired_ts = time.monotonic() - sug_mod.SUGGESTION_CACHE_TTL_SECONDS - 10.0
+    sug_mod._SUGGESTION_CACHE[(1, 2, "old")] = (expired_ts, ["Stale?"])
+    assert sug_mod._cache_get((1, 2, "old")) is None
+    assert (1, 2, "old") not in sug_mod._SUGGESTION_CACHE
+
+    sug_mod._SUGGESTION_CACHE[(2, 2, "exp")] = (expired_ts, ["Expired?"])
+    for idx in range(5):
+        sug_mod._cache_set((10 + idx, 2, f"h{idx}"), [f"Q{idx}?"])
+    assert (2, 2, "exp") not in sug_mod._SUGGESTION_CACHE
+    assert len(sug_mod._SUGGESTION_CACHE) == 3
+
+    # Idle message locks are popped after concurrent single-flight calls complete
+    prov = MagicMock()
+    prov.complete = AsyncMock(return_value=json.dumps(["Next A?", "Next B?"]))
+    await asyncio.gather(*[
+        sug_mod.generate_suggestions(
+            message_id=77,
+            answer_content=_long_answer(),
+            answer_mode="paper",
+            citations=[],
+            last_user_question="Q?",
+            count=2,
+            provider_id="groq",
+            model_name="m",
+            provider=prov,
+        )
+        for _ in range(3)
+    ])
+    assert sug_mod._MESSAGE_LOCKS == {}
+    assert sug_mod._MESSAGE_LOCK_WAITERS == {}

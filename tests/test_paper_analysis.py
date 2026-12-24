@@ -482,3 +482,20 @@ async def test_global_semaphore_released_during_429_sleep(tmp_path):
     assert attempts == 2
     assert evs[-1][0] == "done" and evs[-1][1]["status"] == "completed"
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_ingest_cooldown_prunes_expired_and_caps_size(monkeypatch):
+    import time
+    monkeypatch.setattr(svc, "_MAX_INGEST_COOLDOWN_ENTRIES", 3)
+    fake_runner = MagicMock()
+    fake_runner.enqueue = AsyncMock()
+
+    svc._ABSTRACT_INGEST_COOLDOWN["expired-paper"] = time.monotonic() - svc._INGEST_COOLDOWN_SECONDS - 10.0
+    with patch("src.ingest.runner.get_ingest_runner", return_value=fake_runner):
+        for i in range(5):
+            await svc._enqueue_background_ingest_if_allowed(f"p-{i}", None)
+
+    assert "expired-paper" not in svc._ABSTRACT_INGEST_COOLDOWN
+    assert len(svc._ABSTRACT_INGEST_COOLDOWN) == 3
+    assert fake_runner.enqueue.call_count == 5
