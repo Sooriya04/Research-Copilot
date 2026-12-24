@@ -269,8 +269,8 @@ def build_field_messages(
     source_blocks = []
     for idx, ch in enumerate(evidence_chunks, start=1):
         pnum = int(ch.get("page_number") or 1)
-        sec = str(ch.get("section") or "General")
-        content = str(ch.get("content") or "").strip()
+        sec = re.sub(r"---\s*SOURCE\b", "- - - SOURCE", str(ch.get("section") or "General"), flags=re.IGNORECASE)
+        content = re.sub(r"---\s*SOURCE\b", "- - - SOURCE", str(ch.get("content") or "").strip(), flags=re.IGNORECASE)
         source_blocks.append(f"--- SOURCE {idx} ---\n[p.{pnum} · {sec}]\n{content}")
 
     evidence_text = "\n\n".join(source_blocks)
