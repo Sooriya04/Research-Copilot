@@ -499,3 +499,51 @@ async def test_ingest_cooldown_prunes_expired_and_caps_size(monkeypatch):
     assert "expired-paper" not in svc._ABSTRACT_INGEST_COOLDOWN
     assert len(svc._ABSTRACT_INGEST_COOLDOWN) == 3
     assert fake_runner.enqueue.call_count == 5
+
+
+@pytest.mark.asyncio
+async def test_batch_get_avoids_n_plus_one_queries(tmp_path):
+    from sqlalchemy import event
+
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        for i in range(5):
+            pid = f"batch-p{i}"
+            db.add(PaperDocumentModel(id=pid, title=f"Paper {i}", abstract="Abs"))
+            db.add(PaperChunkModel(id=f"{pid}_c0", paper_id=pid, chunk_index=0, content="Body", page_number=1, token_count=1))
+            db.add(PaperAnalysisModel(
+                paper_id=pid,
+                field="objective",
+                status="done",
+                summary=f"Summary {i}.",
+                detail=f"Detail {i}.",
+                evidence_level="full_text",
+                source_fingerprint=c.compute_source_fingerprint([f"{pid}_c0"], is_abstract_only=False),
+            ))
+        await db.commit()
+
+    sql_statements = []
+
+    def _capture_sql(conn, cursor, statement, parameters, context, executemany):
+        sql_statements.append(statement.lower())
+
+    event.listen(engine.sync_engine, "before_cursor_execute", _capture_sql)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            ids_param = ",".join(f"batch-p{i}" for i in range(5))
+            r = await ac.get(f"/api/v1/papers/analysis?ids={ids_param}")
+            assert r.status_code == 200
+            res = r.json()["results"]
+            assert len(res) == 5
+            assert all(item["stale"] is False and item["fields"]["objective"]["summary"] == f"Summary {i}." for i, item in enumerate(res))
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", _capture_sql)
+
+    chunk_fp_queries = [s for s in sql_statements if "select chunks.paper_id, chunks.id" in s]
+    analysis_queries = [s for s in sql_statements if "from paper_analyses" in s]
+    assert len(chunk_fp_queries) == 1
+    assert len(analysis_queries) == 1
+    await engine.dispose()

@@ -17,18 +17,17 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from src.analysis.constants import FIELD_KEYS
+from src.analysis.constants import FIELD_KEYS, compute_source_fingerprint
 from src.analysis.service import (
     acquire_paper_analysis_lock,
     analyze_paper_stream,
-    get_paper_chunk_fingerprint,
     is_analysis_stale,
     release_paper_analysis_lock,
 )
 from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
 from src.core.database import get_db
 from src.core.logger import logger
-from src.core.models import PaperAnalysisModel
+from src.core.models import PaperAnalysisModel, PaperChunkModel
 from src.papers.identity import resolve_paper
 from src.rag.retriever import HybridRetriever
 
@@ -60,77 +59,115 @@ async def get_papers_analysis(
 ):
     """Batch read stored analyses for up to 20 papers in request order. Never 500."""
     raw_ids = [s.strip() for s in (ids or "").split(",") if s.strip()][:MAX_ANALYSIS_BATCH]
-    results: List[Dict[str, Any]] = []
+    empty_fields: Dict[str, Any] = {k: None for k in FIELD_KEYS}
+    if not raw_ids:
+        return {"results": []}
 
+    resolved_map: Dict[str, Any] = {}
     for req_id in raw_ids:
-        empty_fields: Dict[str, Any] = {k: None for k in FIELD_KEYS}
+        if req_id in resolved_map:
+            continue
         try:
-            resolved = await resolve_paper(db, req_id, workspace_id=workspace_id)
-            if resolved is None:
-                results.append({
-                    "paper_id": req_id,
-                    "canonical_id": req_id,
-                    "title": None,
-                    "evidence_level": None,
-                    "stale": False,
-                    "fields": empty_fields,
-                })
-                continue
+            resolved_map[req_id] = await resolve_paper(db, req_id, workspace_id=workspace_id)
+        except Exception as exc:
+            logger.debug("[PaperAnalysis] GET resolve error for '%s': %s", req_id, exc)
+            resolved_map[req_id] = None
 
-            canonical_id = resolved.canonical_id
-            title = resolved.title
-            cur_level, cur_fp = await get_paper_chunk_fingerprint(db, canonical_id)
-            if cur_level != "full_text":
-                cur_level = "abstract_only" if (resolved.abstract or "").strip() else "title_only"
+    canonical_ids = list({r.canonical_id for r in resolved_map.values() if r is not None})
+    chunks_by_paper: Dict[str, List[str]] = {}
+    analyses_by_paper: Dict[str, Dict[str, PaperAnalysisModel]] = {}
 
-            rows = (
+    if canonical_ids:
+        try:
+            chunk_rows = (
                 await db.execute(
-                    select(PaperAnalysisModel).where(PaperAnalysisModel.paper_id == canonical_id)
+                    select(PaperChunkModel.paper_id, PaperChunkModel.id).where(
+                        PaperChunkModel.paper_id.in_(canonical_ids)
+                    )
+                )
+            ).all()
+            for pid, cid in chunk_rows:
+                chunks_by_paper.setdefault(pid, []).append(cid)
+
+            analysis_rows = (
+                await db.execute(
+                    select(PaperAnalysisModel).where(PaperAnalysisModel.paper_id.in_(canonical_ids))
                 )
             ).scalars().all()
-            by_field = {r.field: r for r in rows}
-
-            stale = False
-            fields_out: Dict[str, Any] = {}
-            stored_level: Optional[str] = None
-            for fk in FIELD_KEYS:
-                row = by_field.get(fk)
-                if row is None:
-                    fields_out[fk] = None
-                    continue
-                if stored_level is None and row.evidence_level:
-                    stored_level = row.evidence_level
-                if is_analysis_stale(row, current_fingerprint=cur_fp, current_evidence_level=cur_level):
-                    stale = True
-                fields_out[fk] = {
-                    "status": row.status,
-                    "summary": row.summary,
-                    "detail": row.detail,
-                    "citations": row.citations_json or [],
-                    "error_code": row.error_code,
-                    "evidence_level": row.evidence_level,
-                    "provider": row.provider,
-                    "model": row.model,
-                }
-
-            results.append({
-                "paper_id": req_id,
-                "canonical_id": canonical_id,
-                "title": title,
-                "evidence_level": stored_level or cur_level,
-                "stale": stale,
-                "fields": fields_out,
-            })
+            for row in analysis_rows:
+                analyses_by_paper.setdefault(row.paper_id, {})[row.field] = row
         except Exception as exc:
-            logger.debug("[PaperAnalysis] GET error for '%s': %s", req_id, exc)
+            logger.debug("[PaperAnalysis] GET batch query error: %s", exc)
+            return {
+                "results": [
+                    {
+                        "paper_id": req_id,
+                        "canonical_id": req_id,
+                        "title": None,
+                        "evidence_level": None,
+                        "stale": False,
+                        "fields": dict(empty_fields),
+                    }
+                    for req_id in raw_ids
+                ]
+            }
+
+    results: List[Dict[str, Any]] = []
+    for req_id in raw_ids:
+        resolved = resolved_map.get(req_id)
+        if resolved is None:
             results.append({
                 "paper_id": req_id,
                 "canonical_id": req_id,
                 "title": None,
                 "evidence_level": None,
                 "stale": False,
-                "fields": empty_fields,
+                "fields": dict(empty_fields),
             })
+            continue
+
+        canonical_id = resolved.canonical_id
+        title = resolved.title
+        chunk_ids = chunks_by_paper.get(canonical_id)
+        if chunk_ids:
+            cur_level = "full_text"
+            cur_fp = compute_source_fingerprint(chunk_ids, is_abstract_only=False)
+        else:
+            cur_level = "abstract_only" if (resolved.abstract or "").strip() else "title_only"
+            cur_fp = "abstract"
+
+        by_field = analyses_by_paper.get(canonical_id, {})
+        stale = False
+        fields_out: Dict[str, Any] = {}
+        stored_level: Optional[str] = None
+        for fk in FIELD_KEYS:
+            row = by_field.get(fk)
+            if row is None:
+                fields_out[fk] = None
+                continue
+            if stored_level is None and row.evidence_level:
+                stored_level = row.evidence_level
+            if is_analysis_stale(row, current_fingerprint=cur_fp, current_evidence_level=cur_level):
+                stale = True
+            fields_out[fk] = {
+                "status": row.status,
+                "summary": row.summary,
+                "detail": row.detail,
+                "citations": row.citations_json or [],
+                "error_code": row.error_code,
+                "evidence_level": row.evidence_level,
+                "provider": row.provider,
+                "model": row.model,
+            }
+
+        results.append({
+            "paper_id": req_id,
+            "canonical_id": canonical_id,
+            "title": title,
+            "evidence_level": stored_level or cur_level,
+            "stale": stale,
+            "fields": fields_out,
+        })
 
     return {"results": results}
 
