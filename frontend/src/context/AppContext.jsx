@@ -8,6 +8,7 @@ import {
   createCitationTarget,
 } from '../utils/researchState';
 import { ensureIngestion } from '../components/chat/ingestStatus';
+import { warmupScheduler, isWorkspaceDeactivated } from '../utils/workspaceWarmup';
 
 const AppContext = createContext(null);
 
@@ -350,6 +351,12 @@ export function AppProvider({ children }) {
       setWorkspaceMemories([]);
     }
   }, [activeWsId, fetchWorkspaceMemories]);
+
+  // Notify backend of active workspace so it can warm paper indexes (debounced & deduped)
+  useEffect(() => {
+    if (!activeWsId || isWorkspaceDeactivated()) return;
+    warmupScheduler.schedule(activeWsId);
+  }, [activeWsId]);
 
   // Helper to load scoped state for a workspace
   const loadWorkspaceState = useCallback((wsId, defaultTitle = '') => {

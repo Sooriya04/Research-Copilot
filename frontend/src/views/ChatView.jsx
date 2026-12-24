@@ -52,6 +52,7 @@ import {
   requestReindexStale,
   setMockEmbedderScenario,
 } from '../components/chat/embedderStatus';
+import { warmupScheduler, isWorkspaceDeactivated } from '../utils/workspaceWarmup';
 
 const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
 
@@ -179,6 +180,15 @@ export default function ChatView() {
     triggerDebouncedRefresh: triggerEmbedderRefresh,
   } = useEmbedderStatus();
 
+  // Warm active workspace indexes once on chat view mount (scheduler dedupes across AppContext)
+  const mountWarmupSentRef = useRef(false);
+  useEffect(() => {
+    if (mountWarmupSentRef.current) return;
+    if (!activeWsId || isWorkspaceDeactivated()) return;
+    mountWarmupSentRef.current = true;
+    warmupScheduler.schedule(activeWsId);
+  }, [activeWsId]);
+
   const trackedIngestIds = useMemo(() => {
     const ids = new Set(paperIds || []);
     const activeId = getPaperIdentity(activeReaderPaper);
@@ -195,6 +205,9 @@ export default function ChatView() {
       if (toState === 'ready') {
         setPaperStatesMap((prev) => ({ ...prev, [pId]: 'full_text' }));
         triggerEmbedderRefresh();
+        if (activeWsId && !isWorkspaceDeactivated()) {
+          warmupScheduler.schedule(activeWsId, { force: true });
+        }
         const match = (selectedPapers || []).find((p) => getPaperIdentity(p) === pId);
         const title = match?.title || (getPaperIdentity(activeReaderPaper) === pId ? activeReaderPaper?.title : null) || pId;
         setIngestNote({
@@ -215,7 +228,7 @@ export default function ChatView() {
         });
       }
     },
-    [selectedPapers, activeReaderPaper]
+    [selectedPapers, activeReaderPaper, activeWsId, triggerEmbedderRefresh]
   );
 
   const ingestStatusMap = useIngestStatus(trackedIngestIds, {
