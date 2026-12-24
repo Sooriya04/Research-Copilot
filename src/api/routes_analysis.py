@@ -285,10 +285,21 @@ async def delete_paper_analysis(
         resolved = await resolve_paper(db, paper_id, workspace_id=workspace_id)
         if resolved is not None:
             canonical_id = resolved.canonical_id
-    except Exception:
-        pass
-    res = await db.execute(
-        delete(PaperAnalysisModel).where(PaperAnalysisModel.paper_id == canonical_id)
-    )
-    await db.commit()
-    return {"deleted": int(res.rowcount or 0)}
+    except Exception as exc:
+        logger.warning("[PaperAnalysis] Failed to resolve paper '%s' on delete: %s", paper_id, exc)
+
+    if not acquire_paper_analysis_lock(canonical_id):
+        return _err_json(
+            409,
+            "busy",
+            f"Analysis is currently running for paper '{canonical_id}'.",
+        )
+
+    try:
+        res = await db.execute(
+            delete(PaperAnalysisModel).where(PaperAnalysisModel.paper_id == canonical_id)
+        )
+        await db.commit()
+        return {"deleted": int(res.rowcount or 0)}
+    finally:
+        release_paper_analysis_lock(canonical_id)

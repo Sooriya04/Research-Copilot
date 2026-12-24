@@ -364,3 +364,40 @@ async def test_early_disconnect_and_unstarted_stream_release_lock(tmp_path):
             assert r_next2.status_code == 200
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_delete_returns_409_when_locked_and_logs_resolve_failure(tmp_path, caplog):
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        db.add(PaperDocumentModel(id="p_del", title="Delete Lock Paper", abstract="Abstract."))
+        db.add(PaperAnalysisModel(
+            paper_id="p_del",
+            field="objective",
+            status="done",
+            summary="Summary.",
+            detail="Detail.",
+            evidence_level="abstract_only",
+        ))
+        await db.commit()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # Locked -> DELETE must return 409 busy and preserve rows
+        assert svc.acquire_paper_analysis_lock("p_del") is True
+        r_busy = await ac.delete("/api/v1/papers/p_del/analysis")
+        assert r_busy.status_code == 409
+        assert r_busy.json()["error"]["code"] == "busy"
+        svc.release_paper_analysis_lock("p_del")
+
+        # Resolution failure -> logs warning, still deletes by raw ID if unlocked
+        with patch("src.api.routes_analysis.resolve_paper", AsyncMock(side_effect=RuntimeError("db lookup hiccup"))):
+            with caplog.at_level("WARNING"):
+                r_ok = await ac.delete("/api/v1/papers/p_del/analysis")
+        assert r_ok.status_code == 200
+        assert r_ok.json()["deleted"] == 1
+        assert any("Failed to resolve paper 'p_del' on delete" in rec.message for rec in caplog.records)
+
+    await engine.dispose()
