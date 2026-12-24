@@ -186,6 +186,34 @@ def migrate_sqlite_columns(sync_conn):
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS ix_paper_bm25_version_hash ON paper_bm25 (version_hash)"
         )
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paper_analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                paper_id VARCHAR NOT NULL,
+                field VARCHAR NOT NULL,
+                status VARCHAR NOT NULL DEFAULT 'done',
+                summary TEXT,
+                detail TEXT,
+                citations_json JSON,
+                evidence_level VARCHAR NOT NULL DEFAULT 'full_text',
+                provider VARCHAR,
+                model VARCHAR,
+                error_code VARCHAR,
+                error_message VARCHAR(300),
+                analysis_version INTEGER NOT NULL DEFAULT 1,
+                source_fingerprint VARCHAR NOT NULL DEFAULT 'abstract',
+                created_at DATETIME,
+                updated_at DATETIME
+            )
+            """
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_paper_analyses_paper_field ON paper_analyses (paper_id, field)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS ix_paper_analyses_paper_id ON paper_analyses (paper_id)"
+        )
     except Exception as e:
         logger.debug("Column migration note: %s", e)
 

@@ -480,4 +480,31 @@ class PaperBM25Model(Base):
     built_at = Column(DateTime, default=utcnow)
 
 
+class PaperAnalysisModel(Base):
+    """Cached per-paper, per-field structured AI extraction rows for Paper Analysis."""
+    __tablename__ = "paper_analyses"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    paper_id = Column(String, nullable=False, index=True)  # canonical owner paper_id
+    field = Column(String, nullable=False)
+    status = Column(String, nullable=False, default="done")  # done | failed
+    summary = Column(Text, nullable=True)  # <= 300 chars plain text
+    detail = Column(Text, nullable=True)  # markdown with [p.N · Section] tags
+    citations_json = Column(JSON, default=list)
+    evidence_level = Column(String, nullable=False, default="full_text")  # full_text | abstract_only | title_only
+    provider = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    error_code = Column(String, nullable=True)
+    error_message = Column(String(300), nullable=True)
+    analysis_version = Column(Integer, nullable=False, default=1)
+    source_fingerprint = Column(String, nullable=False, default="abstract")
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        Index("ix_paper_analyses_paper_field", "paper_id", "field", unique=True),
+    )
+
+
+
 
