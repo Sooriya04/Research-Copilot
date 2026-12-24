@@ -80,6 +80,55 @@ class ActivePaperCache:
     def _emb_meta_key(self, paper_id: str, v_hash: str) -> str:
         return f"paper:{paper_id}:emb:meta:{v_hash}"
 
+    def _bm25_key(self, paper_id: str, v_hash: str) -> str:
+        return f"paper:{paper_id}:bm25:{v_hash}"
+
+    async def get_paper_bundle(self, paper_id: str, v_hash: str) -> Optional[Dict[str, Any]]:
+        """Single pipelined Redis read fetching binary matrix + meta + BM25 blob + text chunks in one round trip."""
+        if self._custom_client is not None and self._custom_binary_client is None:
+            chunks = await self.get_chunks(paper_id)
+            if chunks is None:
+                return None
+            return {"bytes": None, "meta": None, "bm25_blob": None, "chunks": chunks}
+        bin_cli = await self.get_binary_client()
+        if not bin_cli:
+            return None
+        try:
+            emb_k = self._emb_key(paper_id, v_hash)
+            meta_k = self._emb_meta_key(paper_id, v_hash)
+            bm25_k = self._bm25_key(paper_id, v_hash)
+            chunks_k = self._chunks_key(paper_id)
+            if hasattr(bin_cli, "mget"):
+                raw_bytes, raw_meta, raw_bm25, raw_chunks = await bin_cli.mget(emb_k, meta_k, bm25_k, chunks_k)
+            elif hasattr(bin_cli, "pipeline"):
+                pipe = bin_cli.pipeline()
+                pipe.get(emb_k)
+                pipe.get(meta_k)
+                pipe.get(bm25_k)
+                pipe.get(chunks_k)
+                raw_bytes, raw_meta, raw_bm25, raw_chunks = await pipe.execute()
+            else:
+                raw_bytes = await bin_cli.get(emb_k)
+                raw_meta = await bin_cli.get(meta_k)
+                raw_bm25 = await bin_cli.get(bm25_k)
+                raw_chunks = await bin_cli.get(chunks_k)
+
+            meta = None
+            if raw_meta is not None:
+                meta = json.loads(raw_meta.decode("utf-8") if isinstance(raw_meta, (bytes, bytearray)) else raw_meta)
+            chunks = None
+            if raw_chunks is not None:
+                chunks = json.loads(raw_chunks.decode("utf-8") if isinstance(raw_chunks, (bytes, bytearray)) else raw_chunks)
+            return {
+                "bytes": bytes(raw_bytes) if raw_bytes is not None else None,
+                "meta": meta,
+                "bm25_blob": bytes(raw_bm25) if raw_bm25 is not None else None,
+                "chunks": chunks,
+            }
+        except Exception as e:
+            self._redis_manager.record_failure(e)
+            return None
+
     async def get_binary_embeddings(self, paper_id: str, v_hash: str) -> Optional[Dict[str, Any]]:
         """Fetch binary float32 matrix bytes + JSON meta for a specific version hash."""
         bin_cli = await self.get_binary_client()
@@ -106,8 +155,10 @@ class ActivePaperCache:
         model: Optional[str],
         eligible_mask: List[int],
         version: List[Any],
+        bm25_blob: Optional[bytes] = None,
+        normalized: bool = True,
     ) -> bool:
-        """Store float32 matrix bytes and metadata under versioned binary Redis keys."""
+        """Store normalized float32 matrix bytes, metadata, and optional BM25 blob under versioned Redis keys."""
         bin_cli = await self.get_binary_client()
         if not bin_cli:
             return False
@@ -119,9 +170,20 @@ class ActivePaperCache:
                 "model": model,
                 "eligible_mask": eligible_mask,
                 "version": version,
+                "normalized": bool(normalized),
             }).encode("utf-8")
-            await bin_cli.set(self._emb_key(paper_id, version_hash), raw_bytes, ex=self.ttl)
-            await bin_cli.set(self._emb_meta_key(paper_id, version_hash), meta_bytes, ex=self.ttl)
+            if hasattr(bin_cli, "pipeline"):
+                pipe = bin_cli.pipeline()
+                pipe.set(self._emb_key(paper_id, version_hash), raw_bytes, ex=self.ttl)
+                pipe.set(self._emb_meta_key(paper_id, version_hash), meta_bytes, ex=self.ttl)
+                if bm25_blob is not None:
+                    pipe.set(self._bm25_key(paper_id, version_hash), bm25_blob, ex=self.ttl)
+                await pipe.execute()
+            else:
+                await bin_cli.set(self._emb_key(paper_id, version_hash), raw_bytes, ex=self.ttl)
+                await bin_cli.set(self._emb_meta_key(paper_id, version_hash), meta_bytes, ex=self.ttl)
+                if bm25_blob is not None:
+                    await bin_cli.set(self._bm25_key(paper_id, version_hash), bm25_blob, ex=self.ttl)
             return True
         except Exception as e:
             self._redis_manager.record_failure(e)
@@ -515,13 +577,14 @@ class ActivePaperCache:
             ]
             await client.delete(*keys)
 
-            # Evict all versioned binary embedding keys matching paper:{id}:emb*
+            # Evict all versioned binary embedding and BM25 keys matching paper:{id}:emb* / paper:{id}:bm25*
             bin_cli = await self.get_binary_client()
             if bin_cli and hasattr(bin_cli, "scan_iter"):
-                pattern = f"paper:{paper_id}:emb*"
-                emb_keys = [k async for k in bin_cli.scan_iter(match=pattern)]
-                if emb_keys:
-                    await bin_cli.delete(*emb_keys)
+                to_del = []
+                for pattern in (f"paper:{paper_id}:emb*", f"paper:{paper_id}:bm25*"):
+                    to_del.extend([k async for k in bin_cli.scan_iter(match=pattern)])
+                if to_del:
+                    await bin_cli.delete(*to_del)
 
             active = await self.get_active_paper_id()
             if active == paper_id:

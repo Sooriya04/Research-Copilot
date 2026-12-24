@@ -44,6 +44,9 @@ class RecoveringRedisClient:
         self._binary: Optional[Any] = None
         self._state: str = "closed"  # "closed" | "open" | "half_open"
         self._open_until: float = 0.0
+        self._last_error: Optional[str] = None
+        self._last_ping_at: float = 0.0
+        self._last_ping_ok: bool = False
 
     def _set_state(self, new_state: str, detail: str = "") -> None:
         if new_state == self._state:
@@ -69,13 +72,52 @@ class RecoveringRedisClient:
 
     def record_failure(self, exc: Any = "") -> None:
         self._open_until = self._clock() + self.breaker_open_seconds
-        self._set_state("open", str(exc)[:180])
+        self._last_error = str(exc)[:180] if exc else "connection failed"
+        self._last_ping_ok = False
+        self._last_ping_at = self._clock()
+        self._set_state("open", self._last_error)
         self._text = None
         self._binary = None
 
     def record_success(self) -> None:
         self._open_until = 0.0
+        self._last_error = None
+        self._last_ping_ok = True
+        self._last_ping_at = self._clock()
         self._set_state("closed")
+
+    async def ping_with_cache(self, ttl_s: float = 2.0) -> bool:
+        """Real Redis PING through the breaker client, cached for ttl_s seconds."""
+        if not self.enabled:
+            self._last_error = "redis disabled"
+            return False
+        now = self._clock()
+        if self._last_ping_at > 0.0 and (now - self._last_ping_at) < ttl_s:
+            return self._last_ping_ok
+        if self._custom_text is not None:
+            try:
+                ok = bool(await self._custom_text.ping())
+                if ok:
+                    self.record_success()
+                else:
+                    self.record_failure("ping returned falsy")
+                return ok
+            except Exception as exc:
+                self.record_failure(exc)
+                return False
+        cli = await self.get_text_client()
+        if cli is None:
+            return False
+        try:
+            ok = bool(await cli.ping())
+            if ok:
+                self.record_success()
+            else:
+                self.record_failure("ping returned falsy")
+            return ok
+        except Exception as exc:
+            self.record_failure(exc)
+            return False
 
     async def get_text_client(self) -> Optional[Any]:
         if not self.enabled:
@@ -137,9 +179,10 @@ class RecoveringRedisClient:
             state = "half_open"
         return {
             "available": self.enabled and state == "closed" and (
-                self._text is not None or self._binary is not None or self._custom_text is not None or self._custom_binary is not None
+                self._last_ping_ok or self._custom_text is not None or self._custom_binary is not None
             ),
             "breaker": state,
+            "last_error": self._last_error if not self._last_ping_ok else None,
         }
 
     async def aclose(self) -> None:

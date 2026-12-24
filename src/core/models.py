@@ -469,4 +469,15 @@ class PaperIngestionModel(Base):
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class PaperBM25Model(Base):
+    """Persisted precomputed BM25 statistics (zlib-compressed JSON, never pickle) for fast cold starts."""
+    __tablename__ = "paper_bm25"
+
+    paper_id = Column(String, primary_key=True, index=True)
+    version_hash = Column(String, nullable=False, index=True)
+    tokenizer_version = Column(String, nullable=False)
+    blob = Column(LargeBinary, nullable=False)
+    built_at = Column(DateTime, default=utcnow)
+
+
 

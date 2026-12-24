@@ -40,10 +40,12 @@ class RetrievalResult(list):
         *,
         retrieval_mode: str = "hybrid",
         lexical_reason: Optional[str] = None,
+        timings: Optional[Dict[str, Any]] = None,
     ):
         super().__init__(items)
         self.retrieval_mode = retrieval_mode
         self.lexical_reason = lexical_reason
+        self.timings: Dict[str, Any] = dict(timings) if timings else {}
 
 
 class BM25Ranker:
@@ -432,6 +434,21 @@ class HybridRetriever:
 
             scored_items.sort(key=lambda x: (-x["score"], str(x["chunk_id"])))
             total_ms = round((time.perf_counter() - t_total) * 1000, 2)
+            req_timings = {
+                "redis_text_ms": float(idx.timings.get("redis_text_ms", 0.0)) if cache_src != "memory" else 0.0,
+                "redis_binary_ms": float(idx.timings.get("redis_binary_ms", 0.0)) if cache_src != "memory" else 0.0,
+                "db_load_ms": float(idx.timings.get("db_load_ms", 0.0)) if cache_src != "memory" else 0.0,
+                "blob_to_numpy_ms": float(idx.timings.get("blob_to_numpy_ms", 0.0)) if cache_src != "memory" else 0.0,
+                "normalize_ms": float(idx.timings.get("normalize_ms", 0.0)) if cache_src != "memory" else 0.0,
+                "tokenize_bm25_build_ms": float(idx.timings.get("tokenize_bm25_build_ms", 0.0)) if cache_src != "memory" else 0.0,
+                "vector_score_ms": vec_ms,
+                "bm25_score_ms": bm25_ms,
+                "merge_ms": 0.0,
+                "load_ms": load_ms,
+                "total_ms": total_ms,
+                "source": cache_src,
+            }
+            logger.debug("[HybridRetriever] timings=%s", req_timings)
             logger.info(
                 "[HybridRetriever] mode=%s papers=1 chunks=%d src=%s (load=%.2fms vec=%.2fms bm25=%.2fms total=%.2fms)",
                 retrieval_mode,
@@ -442,7 +459,7 @@ class HybridRetriever:
                 bm25_ms,
                 total_ms,
             )
-            return RetrievalResult(scored_items[:limit], retrieval_mode=retrieval_mode, lexical_reason=lexical_reason)
+            return RetrievalResult(scored_items[:limit], retrieval_mode=retrieval_mode, lexical_reason=lexical_reason, timings=req_timings)
 
     async def retrieve_multi(
         self,
@@ -576,8 +593,26 @@ class HybridRetriever:
                     "fetch_latency_ms": load_ms,
                 })
 
+            t_merge = time.perf_counter()
             selected = _apply_multi_paper_selection(scored_items, top_k=top_k, per_paper_cap=per_paper_cap)
+            merge_ms = round((time.perf_counter() - t_merge) * 1000, 2)
             total_ms = round((time.perf_counter() - t_total) * 1000, 2)
+            built_idxs = [idx for idx in indexes if idx.source != "memory"] if cache_hits.get("memory", 0) < len(indexes) else []
+            req_timings = {
+                "redis_text_ms": round(sum(float(i.timings.get("redis_text_ms", 0.0)) for i in built_idxs), 3),
+                "redis_binary_ms": round(sum(float(i.timings.get("redis_binary_ms", 0.0)) for i in built_idxs), 3),
+                "db_load_ms": round(sum(float(i.timings.get("db_load_ms", 0.0)) for i in built_idxs), 3),
+                "blob_to_numpy_ms": round(sum(float(i.timings.get("blob_to_numpy_ms", 0.0)) for i in built_idxs), 3),
+                "normalize_ms": round(sum(float(i.timings.get("normalize_ms", 0.0)) for i in built_idxs), 3),
+                "tokenize_bm25_build_ms": round(sum(float(i.timings.get("tokenize_bm25_build_ms", 0.0)) for i in built_idxs), 3),
+                "vector_score_ms": vec_ms,
+                "bm25_score_ms": bm25_ms,
+                "merge_ms": merge_ms,
+                "load_ms": load_ms,
+                "total_ms": total_ms,
+                "hits": dict(cache_hits),
+            }
+            logger.debug("[HybridRetriever] timings=%s", req_timings)
             logger.info(
                 "[HybridRetriever] mode=%s papers=%d chunks=%d hits=%s (load=%.2fms vec=%.2fms bm25=%.2fms total=%.2fms selected=%d)",
                 retrieval_mode,
@@ -590,7 +625,7 @@ class HybridRetriever:
                 total_ms,
                 len(selected),
             )
-            return RetrievalResult(selected, retrieval_mode=retrieval_mode, lexical_reason=lexical_reason)
+            return RetrievalResult(selected, retrieval_mode=retrieval_mode, lexical_reason=lexical_reason, timings=req_timings)
 
     # ---------- Pure-Python Reference Implementations (equivalence tests ONLY) ----------
     async def retrieve_reference(

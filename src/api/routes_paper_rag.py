@@ -499,22 +499,25 @@ async def get_rag_cache_status_endpoint():
     except Exception:
         mem_stats = {"papers": 0, "bytes": 0, "budget_bytes": 0, "hits": 0, "misses": 0, "evictions": 0}
 
-    redis_info: Dict[str, Any] = {"available": False, "breaker": "open", "binary_keys": 0}
+    redis_info: Dict[str, Any] = {"available": False, "breaker": "open", "binary_keys": 0, "last_error": None}
     try:
         mgr = active_cache._redis_manager
+        ping_ok = await mgr.ping_with_cache(ttl_s=2.0)
         st = mgr.get_status()
         binary_keys = 0
-        bin_cli = await active_cache.get_binary_client()
-        if bin_cli and hasattr(bin_cli, "scan_iter"):
-            async for _ in bin_cli.scan_iter(match="paper:*:emb:*"):
-                binary_keys += 1
+        if ping_ok:
+            bin_cli = await active_cache.get_binary_client()
+            if bin_cli and hasattr(bin_cli, "scan_iter"):
+                async for _ in bin_cli.scan_iter(match="paper:*:emb:*"):
+                    binary_keys += 1
         redis_info = {
-            "available": bool(st.get("available")),
+            "available": bool(ping_ok),
             "breaker": st.get("breaker", "open"),
             "binary_keys": binary_keys,
+            "last_error": st.get("last_error"),
         }
-    except Exception:
-        pass
+    except Exception as exc:
+        redis_info["last_error"] = str(exc)[:180]
 
     try:
         ws_info = get_warmup_manager().status()

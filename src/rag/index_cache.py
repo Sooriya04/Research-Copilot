@@ -15,17 +15,65 @@ import json
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
+import zlib
 
 import numpy as np
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.config import settings
 from src.core.logger import logger
-from src.core.models import PaperChunkModel, PaperDocumentModel
+from src.core.models import PaperBM25Model, PaperChunkModel, PaperDocumentModel, utcnow
 from src.rag.vecstore import LEGACY_UNVERIFIED_MODEL, blob_to_vec
 
+TOKENIZER_VERSION = "v1"
 _TOKEN_RE = re.compile(r"\b[a-zA-Z0-9_\-\.]{2,}\b")
+
+
+def serialize_bm25_blob(
+    tfs: Tuple[Counter, ...],
+    lens: Tuple[int, ...],
+    df: Dict[str, int],
+    total_len: int,
+    tokenizer_version: str = TOKENIZER_VERSION,
+) -> bytes:
+    """Safely serialize precomputed BM25 structures as zlib-compressed JSON (never pickle)."""
+    payload = {
+        "tv": tokenizer_version,
+        "tfs": [dict(c) for c in tfs],
+        "lens": list(lens),
+        "df": df,
+        "total": int(total_len),
+    }
+    return zlib.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"), level=1)
+
+
+def deserialize_bm25_blob(blob: bytes, expected_tokenizer_version: str = TOKENIZER_VERSION) -> Optional[Tuple[Tuple[Counter, ...], Tuple[int, ...], Dict[str, int], int]]:
+    """Deserialize zlib-compressed JSON BM25 blob. Returns None on corrupt/mismatch."""
+    if not blob:
+        return None
+    try:
+        data = json.loads(zlib.decompress(blob).decode("utf-8"))
+        if not isinstance(data, dict) or data.get("tv") != expected_tokenizer_version:
+            return None
+        tfs = tuple(Counter(tf) for tf in data["tfs"])
+        lens = tuple(int(x) for x in data["lens"])
+        df = {str(k): int(v) for k, v in data["df"].items()}
+        total_len = int(data["total"])
+        return tfs, lens, df, total_len
+    except Exception:
+        return None
+
+
+async def delete_paper_bm25(db: AsyncSession, paper_id: str) -> None:
+    try:
+        await db.execute(delete(PaperBM25Model).where(PaperBM25Model.paper_id == paper_id))
+        await db.commit()
+    except Exception:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
 
 def tokenize_for_bm25(text: str) -> List[str]:
@@ -60,6 +108,7 @@ class PaperIndex:
     size_bytes: int
     source: str = "sqlite"  # "memory" | "redis" | "sqlite"
     build_ms: float = 0.0
+    timings: Dict[str, float] = field(default_factory=dict)
     built_at: float = field(default_factory=time.time)
 
 
@@ -80,10 +129,16 @@ def _build_index_sync(
     provider_model: Optional[str],
     pre_matrix: Optional[np.ndarray] = None,
     pre_eligible: Optional[np.ndarray] = None,
+    pre_bm25: Optional[Tuple[Tuple[Counter, ...], Tuple[int, ...], Dict[str, int], int]] = None,
+    pre_normalized: bool = True,
     source: str = "sqlite",
+    extra_timings: Optional[Dict[str, float]] = None,
 ) -> PaperIndex:
     t0 = time.perf_counter()
     n = len(chunk_metas)
+    blob_to_numpy_ms = 0.0
+    normalize_ms = 0.0
+    tokenize_bm25_build_ms = 0.0
 
     # Determine dominant/target dimension
     dim = 0
@@ -101,16 +156,29 @@ def _build_index_sync(
                     break
 
     if pre_matrix is not None and pre_eligible is not None:
-        matrix = np.ascontiguousarray(pre_matrix, dtype=np.float32)
+        t_np = time.perf_counter()
+        if pre_matrix.dtype == np.float32 and pre_matrix.flags["C_CONTIGUOUS"]:
+            matrix = pre_matrix
+        else:
+            matrix = np.ascontiguousarray(pre_matrix, dtype=np.float32)
         eligible = np.ascontiguousarray(pre_eligible, dtype=bool)
         if matrix.shape[0] != n:
             matrix = np.zeros((n, 0), dtype=np.float32)
             eligible = np.zeros(n, dtype=bool)
             dim = 0
+        blob_to_numpy_ms = round((time.perf_counter() - t_np) * 1000.0, 3)
+        if not pre_normalized and dim > 0 and n > 0:
+            t_n0 = time.perf_counter()
+            norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+            norms = np.where(norms > 0.0, norms, 1.0)
+            matrix = (matrix / norms).astype(np.float32, copy=False)
+            normalize_ms = round((time.perf_counter() - t_n0) * 1000.0, 3)
     else:
         matrix = np.zeros((n, dim), dtype=np.float32) if dim > 0 else np.zeros((n, 0), dtype=np.float32)
         eligible = np.zeros(n, dtype=bool)
         actual_dims: List[int] = [0] * n
+        t_np = time.perf_counter()
+        norm_acc = 0.0
         for i in range(n):
             blob = raw_blobs[i]
             j_vec = raw_jsons[i]
@@ -138,31 +206,49 @@ def _build_index_sync(
                 continue
             if dim > 0 and arr.size != dim:
                 continue
+            t_n0 = time.perf_counter()
             norm = float(np.linalg.norm(arr))
             if norm > 0.0:
                 matrix[i] = arr / norm
+            norm_acc += (time.perf_counter() - t_n0)
             eligible[i] = True
+        normalize_ms = round(norm_acc * 1000.0, 3)
+        blob_to_numpy_ms = round(max(0.0, (time.perf_counter() - t_np - norm_acc)) * 1000.0, 3)
         raw_dims = actual_dims
 
-    # Precompute BM25 structures using the exact existing tokenizer
-    tfs: List[Counter] = []
-    lens: List[int] = []
-    df: Dict[str, int] = {}
-    total_len = 0
-    for c in chunk_metas:
-        tokens = tokenize_for_bm25(c.get("content", ""))
-        tf = Counter(tokens)
-        tfs.append(tf)
-        ln = len(tokens)
-        lens.append(ln)
-        total_len += ln
-        for term in tf.keys():
-            df[term] = df.get(term, 0) + 1
+    # Reuse persisted BM25 structures when available (skips tokenization completely)
+    if pre_bm25 is not None and len(pre_bm25[0]) == n:
+        tfs_tuple, lens_tuple, df, total_len = pre_bm25
+        tokenize_bm25_build_ms = 0.0
+    else:
+        t_bm = time.perf_counter()
+        tfs: List[Counter] = []
+        lens: List[int] = []
+        df = {}
+        total_len = 0
+        for c in chunk_metas:
+            tokens = tokenize_for_bm25(c.get("content", ""))
+            tf = Counter(tokens)
+            tfs.append(tf)
+            ln = len(tokens)
+            lens.append(ln)
+            total_len += ln
+            for term in tf.keys():
+                df[term] = df.get(term, 0) + 1
+        tfs_tuple = tuple(tfs)
+        lens_tuple = tuple(lens)
+        tokenize_bm25_build_ms = round((time.perf_counter() - t_bm) * 1000.0, 3)
 
     eligible_ratio = float(eligible.sum() / n) if n > 0 else 0.0
-    tfs_tuple = tuple(tfs)
     size_bytes = int(matrix.nbytes + eligible.nbytes + _estimate_bm25_bytes(tfs_tuple, df))
     build_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    timings_dict = {
+        "blob_to_numpy_ms": blob_to_numpy_ms,
+        "normalize_ms": normalize_ms,
+        "tokenize_bm25_build_ms": tokenize_bm25_build_ms,
+    }
+    if extra_timings:
+        timings_dict.update(extra_timings)
 
     return PaperIndex(
         paper_id=paper_id,
@@ -177,12 +263,13 @@ def _build_index_sync(
         model=provider_model,
         eligible_ratio=eligible_ratio,
         bm25_tfs=tfs_tuple,
-        bm25_lens=tuple(lens),
+        bm25_lens=lens_tuple,
         bm25_df=df,
         bm25_total_len=total_len,
         size_bytes=size_bytes,
         source=source,
         build_ms=build_ms,
+        timings=timings_dict,
     )
 
 
@@ -349,55 +436,80 @@ class PaperIndexCache:
             self.misses += 1
             v_hash = version_hash(ver)
 
-            # 1. Try Redis binary cache first (matrix bytes + chunk text without vectors)
-            if active_cache and hasattr(active_cache, "get_binary_embeddings"):
+            # 1. Try single pipelined Redis bundle first (binary matrix + meta + BM25 blob + text chunks)
+            redis_bm25_blob: Optional[bytes] = None
+            if active_cache and hasattr(active_cache, "get_paper_bundle"):
                 try:
-                    bin_hit = await active_cache.get_binary_embeddings(paper_id, v_hash)
-                    text_chunks = await active_cache.get_chunks(paper_id) if bin_hit else None
-                    if bin_hit and text_chunks and len(text_chunks) == len(bin_hit["meta"].get("chunk_ids", [])):
-                        meta = bin_hit["meta"]
-                        dim = int(meta.get("dim") or 0)
-                        n = len(text_chunks)
-                        mat = (
-                            np.frombuffer(bin_hit["bytes"], dtype="<f4").reshape(n, dim).copy()
-                            if dim > 0 and len(bin_hit["bytes"]) == n * dim * 4
-                            else np.zeros((n, 0), dtype=np.float32)
-                        )
-                        elig = np.asarray(meta.get("eligible_mask") or [0] * n, dtype=bool)
-                        if meta.get("model") == provider_model:
-                            clean_metas = [
-                                {
-                                    "chunk_id": c.get("chunk_id") or c.get("id"),
-                                    "paper_id": c.get("paper_id") or paper_id,
-                                    "chunk_index": c.get("chunk_index", i),
-                                    "content": c.get("content", ""),
-                                    "page_number": c.get("page_number", 1),
-                                    "section": c.get("section", "General"),
-                                }
-                                for i, c in enumerate(text_chunks)
-                            ]
-                            models = [meta.get("model") if elig[i] else None for i in range(n)]
-                            dims = [dim if elig[i] else 0 for i in range(n)]
-                            idx = await asyncio.to_thread(
-                                _build_index_sync,
-                                paper_id,
-                                ver,
-                                v_hash,
-                                clean_metas,
-                                [None] * n,
-                                [None] * n,
-                                models,
-                                dims,
-                                provider_model,
-                                mat,
-                                elig,
-                                "redis",
+                    t_rb = time.perf_counter()
+                    bundle = await active_cache.get_paper_bundle(paper_id, v_hash)
+                    rb_ms = round((time.perf_counter() - t_rb) * 1000.0, 3)
+                    if bundle:
+                        redis_bm25_blob = bundle.get("bm25_blob")
+                        text_chunks = bundle.get("chunks")
+                        raw_bytes = bundle.get("bytes")
+                        meta = bundle.get("meta")
+                        if raw_bytes is not None and meta and text_chunks and len(text_chunks) == len(meta.get("chunk_ids", [])):
+                            dim = int(meta.get("dim") or 0)
+                            n = len(text_chunks)
+                            mat = (
+                                np.frombuffer(raw_bytes, dtype="<f4").reshape(n, dim)
+                                if dim > 0 and len(raw_bytes) == n * dim * 4
+                                else np.zeros((n, 0), dtype=np.float32)
                             )
-                            self.put(idx)
-                            return idx
-                    elif not bin_hit and hasattr(active_cache, "get_chunks"):
-                        text_chunks = await active_cache.get_chunks(paper_id)
-                        if text_chunks and all(c.get("embedding_model") is None and not c.get("embedding_json") for c in text_chunks):
+                            elig = np.asarray(meta.get("eligible_mask") or [0] * n, dtype=bool)
+                            if meta.get("model") == provider_model:
+                                clean_metas = [
+                                    {
+                                        "chunk_id": c.get("chunk_id") or c.get("id"),
+                                        "paper_id": c.get("paper_id") or paper_id,
+                                        "chunk_index": c.get("chunk_index", i),
+                                        "content": c.get("content", ""),
+                                        "page_number": c.get("page_number", 1),
+                                        "section": c.get("section", "General"),
+                                    }
+                                    for i, c in enumerate(text_chunks)
+                                ]
+                                pre_bm25 = deserialize_bm25_blob(redis_bm25_blob) if redis_bm25_blob else None
+                                models = [meta.get("model") if elig[i] else None for i in range(n)]
+                                dims = [dim if elig[i] else 0 for i in range(n)]
+                                idx = await asyncio.to_thread(
+                                    _build_index_sync,
+                                    paper_id,
+                                    ver,
+                                    v_hash,
+                                    clean_metas,
+                                    [None] * n,
+                                    [None] * n,
+                                    models,
+                                    dims,
+                                    provider_model,
+                                    mat,
+                                    elig,
+                                    pre_bm25,
+                                    bool(meta.get("normalized", True)),
+                                    "redis",
+                                    {"redis_binary_ms": rb_ms},
+                                )
+                                self.put(idx)
+                                # If Redis had vectors+chunks but missed BM25 blob, persist it back
+                                if pre_bm25 is None and len(idx.chunks) > 0:
+                                    bm25_b = serialize_bm25_blob(idx.bm25_tfs, idx.bm25_lens, idx.bm25_df, idx.bm25_total_len)
+                                    await active_cache.set_binary_embeddings(
+                                        paper_id=paper_id,
+                                        version_hash=v_hash,
+                                        matrix=idx.matrix,
+                                        chunk_ids=[c["chunk_id"] for c in idx.chunks],
+                                        dim=idx.dim,
+                                        model=idx.model,
+                                        eligible_mask=idx.eligible.astype(np.uint8).tolist(),
+                                        version=list(ver),
+                                        bm25_blob=bm25_b,
+                                        normalized=True,
+                                    )
+                                return idx
+                        elif text_chunks and raw_bytes is None and all(
+                            c.get("embedding_model") is None and not c.get("embedding_json") for c in text_chunks
+                        ):
                             clean_metas = [
                                 {
                                     "chunk_id": c.get("chunk_id") or c.get("id"),
@@ -410,6 +522,7 @@ class PaperIndexCache:
                                 for i, c in enumerate(text_chunks)
                             ]
                             n = len(clean_metas)
+                            pre_bm25 = deserialize_bm25_blob(redis_bm25_blob) if redis_bm25_blob else None
                             idx = await asyncio.to_thread(
                                 _build_index_sync,
                                 paper_id,
@@ -423,14 +536,18 @@ class PaperIndexCache:
                                 provider_model,
                                 np.zeros((n, 0), dtype=np.float32),
                                 np.zeros(n, dtype=bool),
+                                pre_bm25,
+                                True,
                                 "redis",
+                                {"redis_text_ms": rb_ms},
                             )
                             self.put(idx)
                             return idx
                 except Exception as exc:
-                    logger.debug("[PaperIndexCache] Redis binary load note for '%s': %s", paper_id, exc)
+                    logger.debug("[PaperIndexCache] Redis bundle load note for '%s': %s", paper_id, exc)
 
-            # 2. Load strictly needed columns from SQLite (NO unneeded JSON blobs)
+            # 2. Load strictly needed columns from SQLite (NO unneeded JSON blobs) + persisted paper_bm25
+            t_db = time.perf_counter()
             stmt = (
                 select(
                     PaperChunkModel.id,
@@ -448,6 +565,19 @@ class PaperIndexCache:
             )
             rows = (await db.execute(stmt)).all()
 
+            pre_bm25 = None
+            try:
+                bm_row = (
+                    await db.execute(
+                        select(PaperBM25Model.version_hash, PaperBM25Model.tokenizer_version, PaperBM25Model.blob)
+                        .where(PaperBM25Model.paper_id == paper_id)
+                    )
+                ).one_or_none()
+                if bm_row and bm_row[0] == v_hash and bm_row[1] == TOKENIZER_VERSION:
+                    pre_bm25 = deserialize_bm25_blob(bm_row[2])
+            except Exception:
+                pre_bm25 = None
+
             # Only fetch embedding_json for rows missing embedding_blob (legacy fallback)
             missing_blob_ids = [r[0] for r in rows if r[8] is None]
             json_by_id: Dict[str, Any] = {}
@@ -460,6 +590,7 @@ class PaperIndexCache:
                     )
                 ).all()
                 json_by_id = {jr[0]: jr[1] for jr in j_rows}
+            db_load_ms = round((time.perf_counter() - t_db) * 1000.0, 3)
 
             chunk_metas: List[Dict[str, Any]] = []
             raw_blobs: List[Optional[bytes]] = []
@@ -493,11 +624,48 @@ class PaperIndexCache:
                 provider_model,
                 None,
                 None,
+                pre_bm25,
+                True,
                 "sqlite",
+                {"db_load_ms": db_load_ms},
             )
             self.put(idx)
 
-            # Populate Redis binary cache (best-effort)
+            # Persist BM25 blob (safe zlib-compressed JSON) to SQLite and Redis
+            bm25_blob: Optional[bytes] = None
+            if len(idx.chunks) > 0 and pre_bm25 is None:
+                bm25_blob = await asyncio.to_thread(
+                    serialize_bm25_blob,
+                    idx.bm25_tfs,
+                    idx.bm25_lens,
+                    idx.bm25_df,
+                    idx.bm25_total_len,
+                )
+                try:
+                    existing_bm = await db.get(PaperBM25Model, paper_id)
+                    if existing_bm is not None:
+                        existing_bm.version_hash = v_hash
+                        existing_bm.tokenizer_version = TOKENIZER_VERSION
+                        existing_bm.blob = bm25_blob
+                        existing_bm.built_at = utcnow()
+                    else:
+                        db.add(
+                            PaperBM25Model(
+                                paper_id=paper_id,
+                                version_hash=v_hash,
+                                tokenizer_version=TOKENIZER_VERSION,
+                                blob=bm25_blob,
+                            )
+                        )
+                    await db.commit()
+                except Exception as exc:
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
+                    logger.debug("[PaperIndexCache] SQLite BM25 persist note for '%s': %s", paper_id, exc)
+
+            # Populate Redis binary + BM25 cache (best-effort)
             if active_cache and hasattr(active_cache, "set_binary_embeddings"):
                 try:
                     await active_cache.set_binary_embeddings(
@@ -509,6 +677,8 @@ class PaperIndexCache:
                         model=idx.model,
                         eligible_mask=idx.eligible.astype(np.uint8).tolist(),
                         version=list(ver),
+                        bm25_blob=bm25_blob,
+                        normalized=True,
                     )
                 except Exception as exc:
                     logger.debug("[PaperIndexCache] Redis binary write note for '%s': %s", paper_id, exc)

@@ -88,6 +88,10 @@ class _FakePipeline:
         self._r = redis_stub
         self._ops = []
 
+    def get(self, key):
+        self._ops.append(("get", key, None, None))
+        return self
+
     def set(self, key, value, ex=None):
         self._ops.append(("set", key, value, ex))
         return self
@@ -95,7 +99,10 @@ class _FakePipeline:
     async def execute(self):
         res = []
         for op, key, value, ex in self._ops:
-            res.append(await self._r.set(key, value, ex=ex))
+            if op == "get":
+                res.append(await self._r.get(key))
+            else:
+                res.append(await self._r.set(key, value, ex=ex))
         self._ops.clear()
         return res
 
@@ -315,6 +322,8 @@ async def test_redis_binary_cache_and_recovering_breaker(tmp_path):
 
     fake_text = _FakeBinaryRedis()
     fake_bin = _FakeBinaryRedis()
+    # Share backing store just like a single Redis server with text + binary connections
+    fake_bin.store = fake_text.store
     cache = ActivePaperCache(redis_client=fake_text, binary_redis_client=fake_bin, enabled=True)
 
     async with factory() as db:
