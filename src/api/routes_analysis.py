@@ -1,0 +1,252 @@
+"""
+src/api/routes_analysis.py
+File use: FastAPI router for structured 8-field Paper Analysis endpoints (/api/v1/papers/analysis & /api/v1/papers/{paper_id}/analysis).
+- GET /api/v1/papers/analysis?ids=a,b,c: Batch fetch stored analyses (max 20, alias-resolved, stale detection, never 500).
+- POST /api/v1/papers/{paper_id}/analysis: SSE stream running per-field extraction (404 paper_not_found, 400 invalid_request, 409 busy).
+- DELETE /api/v1/papers/{paper_id}/analysis: Delete stored rows for a clean re-run (200 {"deleted": n}).
+"""
+
+import asyncio
+import json
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sse_starlette.sse import EventSourceResponse
+
+from src.analysis.constants import FIELD_KEYS
+from src.analysis.service import (
+    acquire_paper_analysis_lock,
+    analyze_paper_stream,
+    get_paper_chunk_fingerprint,
+    is_analysis_stale,
+    release_paper_analysis_lock,
+)
+from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
+from src.core.database import get_db
+from src.core.logger import logger
+from src.core.models import PaperAnalysisModel
+from src.papers.identity import resolve_paper
+from src.rag.retriever import HybridRetriever
+
+router = APIRouter(prefix="/api/v1/papers", tags=["Paper Analysis"])
+
+MAX_ANALYSIS_BATCH = 20
+_DEFAULT_RETRIEVER = HybridRetriever()
+
+
+class PaperAnalysisRequest(BaseModel):
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    fields: Optional[List[str]] = None
+    force: bool = False
+    workspace_id: Optional[str] = None
+
+
+def _err_json(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"error": {"code": code, "message": message}})
+
+
+@router.get("/analysis")
+async def get_papers_analysis(
+    ids: str = Query(default="", description="Comma-separated paper IDs (max 20)"),
+    workspace_id: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Batch read stored analyses for up to 20 papers in request order. Never 500."""
+    raw_ids = [s.strip() for s in (ids or "").split(",") if s.strip()][:MAX_ANALYSIS_BATCH]
+    results: List[Dict[str, Any]] = []
+
+    for req_id in raw_ids:
+        empty_fields: Dict[str, Any] = {k: None for k in FIELD_KEYS}
+        try:
+            resolved = await resolve_paper(db, req_id, workspace_id=workspace_id)
+            if resolved is None:
+                results.append({
+                    "paper_id": req_id,
+                    "canonical_id": req_id,
+                    "title": None,
+                    "evidence_level": None,
+                    "stale": False,
+                    "fields": empty_fields,
+                })
+                continue
+
+            canonical_id = resolved.canonical_id
+            title = resolved.title
+            cur_level, cur_fp = await get_paper_chunk_fingerprint(db, canonical_id)
+            if cur_level != "full_text":
+                cur_level = "abstract_only" if (resolved.abstract or "").strip() else "title_only"
+
+            rows = (
+                await db.execute(
+                    select(PaperAnalysisModel).where(PaperAnalysisModel.paper_id == canonical_id)
+                )
+            ).scalars().all()
+            by_field = {r.field: r for r in rows}
+
+            stale = False
+            fields_out: Dict[str, Any] = {}
+            stored_level: Optional[str] = None
+            for fk in FIELD_KEYS:
+                row = by_field.get(fk)
+                if row is None:
+                    fields_out[fk] = None
+                    continue
+                if stored_level is None and row.evidence_level:
+                    stored_level = row.evidence_level
+                if is_analysis_stale(row, current_fingerprint=cur_fp, current_evidence_level=cur_level):
+                    stale = True
+                fields_out[fk] = {
+                    "status": row.status,
+                    "summary": row.summary,
+                    "detail": row.detail,
+                    "citations": row.citations_json or [],
+                    "error_code": row.error_code,
+                    "evidence_level": row.evidence_level,
+                    "provider": row.provider,
+                    "model": row.model,
+                }
+
+            results.append({
+                "paper_id": req_id,
+                "canonical_id": canonical_id,
+                "title": title,
+                "evidence_level": stored_level or cur_level,
+                "stale": stale,
+                "fields": fields_out,
+            })
+        except Exception as exc:
+            logger.debug("[PaperAnalysis] GET error for '%s': %s", req_id, exc)
+            results.append({
+                "paper_id": req_id,
+                "canonical_id": req_id,
+                "title": None,
+                "evidence_level": None,
+                "stale": False,
+                "fields": empty_fields,
+            })
+
+    return {"results": results}
+
+
+@router.post("/{paper_id:path}/analysis")
+async def run_paper_analysis(
+    paper_id: str,
+    req: Optional[PaperAnalysisRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Stream 8-field Paper Analysis extraction via SSE."""
+    body = req or PaperAnalysisRequest()
+    # Validate requested fields
+    target_fields = list(body.fields) if body.fields else list(FIELD_KEYS)
+    unknown_fields = [f for f in target_fields if f not in FIELD_KEYS]
+    if unknown_fields:
+        return _err_json(
+            400,
+            ChatErrorCode.invalid_request.value,
+            f"Unknown analysis field(s): {', '.join(unknown_fields)}",
+        )
+    # Deduplicate preserving order
+    deduped_fields: List[str] = []
+    seen_f: set[str] = set()
+    for f in target_fields:
+        if f not in seen_f:
+            seen_f.add(f)
+            deduped_fields.append(f)
+
+    resolved = await resolve_paper(db, paper_id, workspace_id=body.workspace_id)
+    if resolved is None:
+        return _err_json(
+            404,
+            "paper_not_found",
+            f"Paper '{paper_id}' could not be found in your library or workspace.",
+        )
+
+    canonical_id = resolved.canonical_id
+    if not acquire_paper_analysis_lock(canonical_id):
+        return _err_json(
+            409,
+            "busy",
+            f"Analysis is already running for paper '{canonical_id}'.",
+        )
+
+    # Resolve provider once before streaming
+    try:
+        from src.api.routes_chat import _resolve_chat_provider
+        provider_id, model_name, provider = await _resolve_chat_provider(body.provider, body.model)
+    except ChatError as chat_err:
+        release_paper_analysis_lock(canonical_id)
+        return _err_json(chat_err.http_status or 400, chat_err.code.value, chat_err.message)
+    except Exception as exc:
+        release_paper_analysis_lock(canonical_id)
+        chat_err = classify_provider_exception(exc, body.provider or "unknown")
+        return _err_json(chat_err.http_status or 502, chat_err.code.value, chat_err.message)
+
+    async def event_generator():
+        try:
+            async for event_name, payload in analyze_paper_stream(
+                db=db,
+                canonical_id=canonical_id,
+                paper_title=resolved.title or paper_id,
+                abstract_text=resolved.abstract or "",
+                fields=deduped_fields,
+                force=body.force,
+                provider_id=provider_id,
+                model_name=model_name,
+                provider=provider,
+                retriever=_DEFAULT_RETRIEVER,
+                workspace_id=body.workspace_id,
+            ):
+                yield {"event": event_name, "data": json.dumps(payload)}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            chat_err = classify_provider_exception(exc, provider_id)
+            yield {
+                "event": "error",
+                "data": json.dumps({
+                    "code": chat_err.code.value,
+                    "message": chat_err.message,
+                    "retryable": chat_err.retryable,
+                }),
+            }
+            yield {
+                "event": "done",
+                "data": json.dumps({
+                    "status": "error",
+                    "fields_done": 0,
+                    "fields_failed": 0,
+                    "evidence_level": "abstract_only",
+                    "provider": provider_id,
+                    "model": model_name,
+                }),
+            }
+        finally:
+            release_paper_analysis_lock(canonical_id)
+
+    return EventSourceResponse(event_generator())
+
+
+@router.delete("/{paper_id:path}/analysis")
+async def delete_paper_analysis(
+    paper_id: str,
+    workspace_id: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    """Clear stored analysis rows for a paper (clean re-run)."""
+    canonical_id = paper_id
+    try:
+        resolved = await resolve_paper(db, paper_id, workspace_id=workspace_id)
+        if resolved is not None:
+            canonical_id = resolved.canonical_id
+    except Exception:
+        pass
+    res = await db.execute(
+        delete(PaperAnalysisModel).where(PaperAnalysisModel.paper_id == canonical_id)
+    )
+    await db.commit()
+    return {"deleted": int(res.rowcount or 0)}

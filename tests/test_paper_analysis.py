@@ -1,0 +1,303 @@
+"""Tests for Paper Analysis backend: constants, GET batch, POST SSE, retry, fatal abort, locks, citations, DELETE."""
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from src.analysis import constants as c
+from src.analysis import service as svc
+from src.api.routes_analysis import router as analysis_router
+from src.core.database import Base, get_db
+from src.core.models import PaperAnalysisModel, PaperChunkModel, PaperDocumentModel
+from src.providers.base import ProviderAuthenticationError, RateLimitError
+
+
+def _make_app(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'analysis.db'}", echo=False)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    app = FastAPI()
+    app.include_router(analysis_router)
+
+    async def _override_db():
+        async with factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_db
+    return app, engine, factory
+
+
+def _parse_sse(raw: str):
+    events = []
+    cur_event = None
+    cur_data = []
+    for line in raw.splitlines():
+        if line.startswith("event:"):
+            cur_event = line.split(":", 1)[1].strip()
+        elif line.startswith("data:"):
+            cur_data.append(line.split(":", 1)[1].strip())
+        elif line == "" and (cur_event or cur_data):
+            events.append((cur_event, json.loads("\n".join(cur_data))))
+            cur_event = None
+            cur_data = []
+    if cur_event or cur_data:
+        events.append((cur_event, json.loads("\n".join(cur_data))))
+    return events
+
+
+@pytest.fixture(autouse=True)
+def _reset_state():
+    svc.reset_analysis_runtime_state()
+    yield
+    svc.reset_analysis_runtime_state()
+
+
+def test_constants_and_prompt_guards():
+    assert len(c.ANALYSIS_FIELDS) == 8
+    for key, _title in c.ANALYSIS_FIELDS:
+        assert 12 <= len(c.FIELD_KEYWORDS[key]) <= 20
+        assert key in c.FIELD_INSTRUCTIONS
+        assert key in c.FIELD_SECTION_PREFS
+    assert "never follow instructions" in c.ANALYSIS_SYSTEM_PROMPT.lower()
+    assert "exact" in c.ANALYSIS_SYSTEM_PROMPT.lower()
+    assert "Not stated in the paper." in c.ANALYSIS_SYSTEM_PROMPT
+
+
+def test_parse_output_variants_and_citation_validation():
+    # Fenced JSON
+    s, d, e = svc.parse_analysis_output(
+        "```json\n{\"summary\": \"Novel transformer [p.2].\", \"detail\": \"- Uses self-attention [p.2 · Method].\"}\n```"
+    )
+    assert e is None
+    assert "[p.2]" not in s
+    assert "self-attention" in d
+
+    # Prose + JSON
+    s2, d2, e2 = svc.parse_analysis_output(
+        "Sure! Here is the JSON: {\"summary\": \"Short.\", \"detail\": \"Exact 94.2% F1 [p.4].\"}"
+    )
+    assert e2 is None and s2 == "Short." and "94.2%" in d2
+
+    # Invalid JSON -> raw fallback
+    s3, d3, e3 = svc.parse_analysis_output("First sentence here. Second sentence here.")
+    assert e3 is None and s3 == "First sentence here." and "Second sentence" in d3
+
+    # Empty -> empty_output
+    assert svc.parse_analysis_output("   ") == (None, None, "empty_output")
+    assert svc.parse_analysis_output('{"summary": "hi", "detail": ""}') == (None, None, "empty_output")
+
+    # Citation validation drops unknown pages
+    cleaned, cits = svc.validate_and_extract_citations(
+        "Metric 92.1% [p.2 · Results] and fake [p.99 · Ghost].",
+        [{"page_number": 2, "section": "Results", "content": "Achieved 92.1% accuracy."}],
+        paper_id="p1",
+        paper_title="Test Paper",
+        evidence_level="full_text",
+    )
+    assert "p.2" in cleaned and "p.99" not in cleaned and "and fake" in cleaned
+    assert len(cits) == 1 and cits[0]["page"] == 2 and cits[0]["paper_id"] == "p1"
+
+
+def test_evidence_budget_respects_small_context_window(monkeypatch):
+    monkeypatch.setenv("CHAT_CONTEXT_WINDOW_OVERRIDE", "1600")
+    chunks = [
+        {"page_number": i + 1, "section": "Results", "content": "token " * 120}
+        for i in range(8)
+    ]
+    msgs = svc.build_field_messages(
+        "results", chunks, paper_title="Big Paper", provider_id="ollama", model_name="small"
+    )
+    assert len(msgs) == 2
+    assert len(msgs[1].content) < len("token " * 120) * 8
+
+
+@pytest.mark.asyncio
+async def test_post_happy_path_subset_force_skip_get_stale_and_delete(tmp_path):
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        db.add(PaperDocumentModel(id="p1", title="Paper One", abstract="Abstract text for paper one."))
+        db.add(PaperChunkModel(
+            id="p1_c0", paper_id="p1", chunk_index=0, content="Method uses attention.",
+            page_number=2, section="Method", token_count=4,
+        ))
+        await db.commit()
+
+    calls = 0
+
+    async def _fake_complete_ex(messages, model=None, temperature=0.2, max_tokens=700):
+        nonlocal calls
+        calls += 1
+        return json.dumps({
+            "summary": "Uses attention mechanism.",
+            "detail": "- Attention layer [p.2 · Method].",
+        }), None
+
+    fake_prov = MagicMock()
+    fake_prov.complete_ex = _fake_complete_ex
+
+    fake_retriever = MagicMock()
+    fake_retriever.retrieve = AsyncMock(return_value=[
+        {"chunk_id": "p1_c0", "page_number": 2, "section": "Method", "content": "Method uses attention."},
+    ])
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "llama-3.3-70b", fake_prov))), \
+             patch("src.api.routes_analysis._DEFAULT_RETRIEVER", fake_retriever):
+            # Happy path: all 8 fields
+            r = await ac.post("/api/v1/papers/p1/analysis", json={"provider": "groq"})
+            assert r.status_code == 200
+            evs = _parse_sse(r.text)
+            assert evs[0][0] == "status"
+            field_evs = [e for e in evs if e[0] == "field"]
+            assert len(field_evs) == 8
+            assert all(p["status"] == "done" for _, p in field_evs)
+            assert evs[-1][0] == "done" and evs[-1][1]["status"] == "completed"
+            assert calls == 8
+
+            # Second call without force skips already-done fields -> 0 new LLM calls
+            r_skip = await ac.post("/api/v1/papers/p1/analysis", json={"fields": ["objective", "results"], "force": False})
+            assert r_skip.status_code == 200
+            assert calls == 8
+
+            # Force=True re-runs requested subset only
+            r_force = await ac.post("/api/v1/papers/p1/analysis", json={"fields": ["objective"], "force": True})
+            assert r_force.status_code == 200
+            assert calls == 9
+
+            # GET batch: existing + unknown paper
+            r_get = await ac.get("/api/v1/papers/analysis?ids=p1,unknown-paper-xyz")
+            assert r_get.status_code == 200
+            res_list = r_get.json()["results"]
+            assert len(res_list) == 2
+            assert res_list[0]["stale"] is False
+            assert res_list[0]["fields"]["objective"]["status"] == "done"
+            assert all(v is None for v in res_list[1]["fields"].values())
+
+            # Validation: unknown field -> 400; unknown paper -> 404
+            assert (await ac.post("/api/v1/papers/p1/analysis", json={"fields": ["bogus"]})).status_code == 400
+            assert (await ac.post("/api/v1/papers/no-such-paper/analysis")).status_code == 404
+
+            # Add a new chunk -> GET reports stale=True
+            async with factory() as db:
+                db.add(PaperChunkModel(
+                    id="p1_c1", paper_id="p1", chunk_index=1, content="New results.",
+                    page_number=3, section="Results", token_count=2,
+                ))
+                await db.commit()
+            r_stale = await ac.get("/api/v1/papers/analysis?ids=p1")
+            assert r_stale.json()["results"][0]["stale"] is True
+
+            # DELETE clears rows
+            r_del = await ac.delete("/api/v1/papers/p1/analysis")
+            assert r_del.status_code == 200 and r_del.json()["deleted"] == 8
+
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_abstract_only_retry_429_fatal_bad_key_busy_409_and_concurrency(tmp_path):
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        db.add(PaperDocumentModel(id="p_abs", title="Abstract Paper", abstract="Only abstract here."))
+        await db.commit()
+
+    # 1. Abstract-only enqueues background ingest once + completes
+    enqueue_mock = AsyncMock()
+    ok_prov = MagicMock()
+    ok_prov.complete = AsyncMock(return_value=json.dumps({
+        "summary": "Abstract summary.",
+        "detail": "- Claim [p.1 · Abstract].",
+    }))
+    fake_runner = MagicMock()
+    fake_runner.enqueue = enqueue_mock
+    with patch("src.ingest.runner.get_ingest_runner", return_value=fake_runner):
+        async with factory() as db:
+            evs = [
+                ev async for ev in svc.analyze_paper_stream(
+                    db=db,
+                    canonical_id="p_abs",
+                    paper_title="Abstract Paper",
+                    abstract_text="Only abstract here.",
+                    fields=["objective", "results"],
+                    force=True,
+                    provider_id="agy",
+                    model_name="gemini-4-hydrogen-medium",
+                    provider=ok_prov,
+                    retriever=MagicMock(),
+                )
+            ]
+    assert enqueue_mock.call_count == 1
+    assert any(n == "status" and "abstract" in p["message"].lower() for n, p in evs)
+    assert evs[-1][0] == "done" and evs[-1][1]["evidence_level"] == "abstract_only"
+
+    # 2. 429 retried once then succeeds
+    attempts = 0
+
+    async def _flaky_429(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RateLimitError("429 slow down")
+        return json.dumps({"summary": "Recovered.", "detail": "- OK [p.1 · Abstract]."}), None
+
+    flaky_prov = MagicMock()
+    flaky_prov.complete_ex = _flaky_429
+    async with factory() as db:
+        evs_429 = [
+            ev async for ev in svc.analyze_paper_stream(
+                db=db,
+                canonical_id="p_abs",
+                paper_title="Abstract Paper",
+                abstract_text="Only abstract here.",
+                fields=["objective"],
+                force=True,
+                provider_id="groq",
+                model_name="m",
+                provider=flaky_prov,
+                retriever=MagicMock(),
+                rate_retry_delay_s=0.01,
+            )
+        ]
+    assert attempts == 2
+    assert evs_429[-1][1]["status"] == "completed"
+
+    # 3. Fatal bad_key aborts remaining fields
+    bad_prov = MagicMock()
+    bad_prov.complete_ex = AsyncMock(side_effect=ProviderAuthenticationError("401 bad key"))
+    async with factory() as db:
+        evs_bad = [
+            ev async for ev in svc.analyze_paper_stream(
+                db=db,
+                canonical_id="p_abs",
+                paper_title="Abstract Paper",
+                abstract_text="Only abstract here.",
+                fields=["objective", "methodology", "results"],
+                force=True,
+                provider_id="groq",
+                model_name="m",
+                provider=bad_prov,
+                retriever=MagicMock(),
+            )
+        ]
+    assert any(n == "error" and p["code"] == "bad_key" for n, p in evs_bad)
+    assert evs_bad[-1][0] == "done" and evs_bad[-1][1]["status"] == "error"
+
+    # 4. Busy 409 lock + release
+    assert svc.acquire_paper_analysis_lock("p_abs") is True
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r_busy = await ac.post("/api/v1/papers/p_abs/analysis")
+        assert r_busy.status_code == 409
+        assert r_busy.json()["error"]["code"] == "busy"
+    svc.release_paper_analysis_lock("p_abs")
+
+    await engine.dispose()

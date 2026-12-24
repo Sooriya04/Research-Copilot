@@ -292,8 +292,8 @@ async def _enqueue_background_ingest_if_allowed(paper_id: str, workspace_id: Opt
         return
     _ABSTRACT_INGEST_COOLDOWN[paper_id] = now
     try:
-        from src.ingest.runner import enqueue_paper_ingest
-        await enqueue_paper_ingest(paper_id, workspace_id=workspace_id)
+        from src.ingest.runner import get_ingest_runner
+        await get_ingest_runner().enqueue(paper_id=paper_id, workspace_id=workspace_id)
     except Exception as exc:
         logger.debug("[PaperAnalysis] Background ingest enqueue skipped for '%s': %s", paper_id, exc)
 
