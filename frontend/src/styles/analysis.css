@@ -144,6 +144,8 @@
 
 .analysis-table-wrap {
   overflow-x: auto;
+  overflow-y: auto;
+  max-height: calc(100vh - 220px);
   border: 1px solid var(--border-color, #333);
   border-radius: 10px;
 }
@@ -161,8 +163,9 @@
 
 .analysis-th-paper {
   position: sticky;
+  top: 0;
   left: 0;
-  z-index: 2;
+  z-index: 3;
   background: var(--bg-secondary, #1a1a1a);
   text-align: left;
   padding: 10px 12px;
@@ -172,6 +175,10 @@
 }
 
 .analysis-th-field {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-secondary, #1a1a1a);
   text-align: left;
   padding: 10px 12px;
   min-width: 200px;
