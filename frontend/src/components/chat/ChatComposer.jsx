@@ -13,7 +13,12 @@ import {
   Cpu,
 } from 'lucide-react';
 import ModelPickerPopover from './ModelPickerPopover';
-import { formatCustomParamsTooltip, getLengthGuardState } from './genParams';
+import {
+  formatCustomParamsTooltip,
+  getLengthGuardState,
+  getModelContextWindow,
+  formatContextWindowDisplay,
+} from './genParams';
 
 const MODE_ITEMS = [
   {
@@ -133,6 +138,11 @@ export default function ChatComposer({
   const lengthGuard = getLengthGuardState(input, 40000, 50000);
   const canSend = Boolean(input.trim()) && providerConfigured && !lengthGuard.overLimit;
   const customParamsTip = formatCustomParamsTooltip(genParams);
+  const currentCtx = getModelContextWindow(selectedProviderId, selectedModel);
+  const currentCtxTip = currentCtx
+    ? formatContextWindowDisplay(currentCtx.contextWindow, currentCtx.windowSource).tooltip
+    : '';
+  const modelPillTooltip = [modelPillText, currentCtxTip, customParamsTip].filter(Boolean).join('\n');
   const hasCustomParams = Boolean(customParamsTip);
   const modelPillText = selectedProviderId
     ? `${selectedProviderId} · ${selectedModel || 'default'}`
@@ -303,7 +313,7 @@ export default function ChatComposer({
                   }}
                   aria-expanded={modelOpen}
                   aria-label={`Model: ${modelPillText}`}
-                  title={customParamsTip ? `${modelPillText}\n${customParamsTip}` : modelPillText}
+                  title={modelPillTooltip}
                 >
                   <Cpu size={13} className="rc-chat-pill-icon-mobile" />
                   <span className="rc-chat-pill-text rc-chat-model-pill-label">

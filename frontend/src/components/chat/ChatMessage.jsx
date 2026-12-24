@@ -259,7 +259,7 @@ function ChatMessage({
   const usageTooltip = msg.usage
     ? formatUsageTooltip({ provider: msg.provider, usage: msg.usage, params: msg.params })
     : '';
-  const paramsNotes = formatParamsNotes(msg.params);
+  const paramsNotes = formatParamsNotes(msg.params, msg.provider);
 
   const autoModeText =
     msg.modeUsed && (!msg.mode || msg.mode === 'auto')

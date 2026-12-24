@@ -13,6 +13,9 @@
 
 import {
   buildParamFields,
+  setProviderCapabilities,
+  setProvidersListCapabilities,
+  setModelContextWindow,
 } from './genParams.js';
 import {
   normalizePapersList,
@@ -956,17 +959,99 @@ export async function sendFeedback(messageId, uiOrNumericValue, comment = null, 
   };
 }
 
+export function getMockProvidersList() {
+  return [
+    {
+      provider_id: 'agy',
+      model: 'gemini-4-hydrogen-medium',
+      has_key: true,
+      capabilities: {
+        supports_temperature: false,
+        supports_max_tokens: false,
+        supports_streaming: true,
+        reports_usage: false,
+      },
+    },
+    {
+      provider_id: 'groq',
+      model: 'llama-3.3-70b-versatile',
+      has_key: true,
+      capabilities: {
+        supports_temperature: true,
+        supports_max_tokens: true,
+        supports_streaming: true,
+        reports_usage: true,
+      },
+    },
+  ];
+}
+
+export function getMockProviderModelsResponse(providerId) {
+  const pid = String(providerId || '').toLowerCase();
+  if (pid === 'agy') {
+    return {
+      provider: 'agy',
+      models: [
+        {
+          id: 'gemini-4-hydrogen-medium',
+          name: 'gemini-4-hydrogen-medium',
+          is_default: true,
+          context_window: 32768,
+          window_source: 'known',
+        },
+      ],
+      source: 'live',
+      error: null,
+      capabilities: {
+        supports_temperature: false,
+        supports_max_tokens: false,
+        supports_streaming: true,
+        reports_usage: false,
+      },
+    };
+  }
+  return {
+    provider: pid || 'groq',
+    models: [
+      {
+        id: 'llama-3.3-70b-versatile',
+        name: 'llama-3.3-70b-versatile',
+        is_default: true,
+        context_window: 131072,
+        window_source: 'known',
+      },
+      {
+        id: 'experimental-custom-model',
+        name: 'experimental-custom-model',
+        is_default: false,
+        context_window: 8192,
+        window_source: 'default',
+      },
+    ],
+    source: 'live',
+    error: null,
+    capabilities: {
+      supports_temperature: true,
+      supports_max_tokens: true,
+      supports_streaming: true,
+      reports_usage: true,
+    },
+  };
+}
+
 /**
  * Fetch available models for a provider with 5-minute in-memory cache.
  * Falls back to the single configured model from /api/v1/settings/providers on 404/error.
+ * Stores backend capabilities (models response overrides list row) and per-model context windows.
  *
- * @param {Array<{provider_id: string, model?: string, has_key?: boolean}>} providers
+ * @param {Array<{provider_id: string, model?: string, has_key?: boolean, capabilities?: object}>} providers
  * @param {typeof fetch} [fetchFn]
  * @returns {Promise<Record<string, string[]>>}
  */
 export async function fetchProviderModelsMap(providers, fetchFn = fetch) {
   const result = {};
   const now = Date.now();
+  setProvidersListCapabilities(providers);
 
   await Promise.all(
     (providers || []).map(async (p) => {
@@ -977,8 +1062,27 @@ export async function fetchProviderModelsMap(providers, fetchFn = fetch) {
         return;
       }
 
+      if (isChatMockEnabled()) {
+        const mockData = getMockProviderModelsResponse(pid);
+        if (mockData.capabilities) setProviderCapabilities(pid, mockData.capabilities);
+        const list = mockData.models
+          .map((m) => {
+            setModelContextWindow(pid, m.id, m.context_window, m.window_source);
+            return m.id;
+          })
+          .filter(Boolean);
+        result[pid] = list.length > 0 ? list : fallback;
+        return;
+      }
+
       const cached = modelCache.get(pid);
       if (cached && now - cached.ts < MODEL_CACHE_TTL_MS) {
+        if (cached.capabilities) setProviderCapabilities(pid, cached.capabilities);
+        if (Array.isArray(cached.meta)) {
+          for (const m of cached.meta) {
+            setModelContextWindow(pid, m.id, m.context_window, m.window_source);
+          }
+        }
         result[pid] = cached.models;
         return;
       }
@@ -987,11 +1091,28 @@ export async function fetchProviderModelsMap(providers, fetchFn = fetch) {
         const res = await fetchFn(`/api/v1/settings/providers/${encodeURIComponent(pid)}/models`);
         if (res.ok) {
           const data = await res.json();
-          const list = Array.isArray(data?.models)
-            ? data.models.map((m) => (typeof m === 'string' ? m : m?.id || m?.name)).filter(Boolean)
-            : [];
+          if (data?.capabilities) {
+            setProviderCapabilities(pid, data.capabilities);
+          }
+          const rawModels = Array.isArray(data?.models) ? data.models : [];
+          const meta = [];
+          const list = rawModels
+            .map((m) => {
+              const id = typeof m === 'string' ? m : m?.id || m?.name;
+              if (id && typeof m === 'object' && m.context_window != null) {
+                setModelContextWindow(pid, id, m.context_window, m.window_source);
+                meta.push({ id, context_window: m.context_window, window_source: m.window_source });
+              }
+              return id;
+            })
+            .filter(Boolean);
           const finalModels = list.length > 0 ? list : fallback;
-          modelCache.set(pid, { ts: now, models: finalModels });
+          modelCache.set(pid, {
+            ts: now,
+            models: finalModels,
+            capabilities: data?.capabilities || null,
+            meta,
+          });
           result[pid] = finalModels;
           return;
         }
@@ -999,7 +1120,7 @@ export async function fetchProviderModelsMap(providers, fetchFn = fetch) {
         // Endpoint optional — fall back to single configured model
       }
 
-      modelCache.set(pid, { ts: now, models: fallback });
+      modelCache.set(pid, { ts: now, models: fallback, capabilities: null, meta: [] });
       result[pid] = fallback;
     })
   );

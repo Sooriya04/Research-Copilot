@@ -547,7 +547,7 @@ test('streamClient handles gen params, done.context/params, 413 context_too_larg
   const pickerSrc = fs.readFileSync(path.join(chatDir, 'ModelPickerPopover.jsx'), 'utf8');
   const msgSrc = fs.readFileSync(path.join(chatDir, 'ChatMessage.jsx'), 'utf8');
   const headerSrc = fs.readFileSync(path.join(chatDir, 'ChatHeader.jsx'), 'utf8');
-  assert.match(pickerSrc, /Not supported by this provider/);
+  assert.match(pickerSrc, /ignores this setting/);
   assert.match(msgSrc, /context_too_large/);
   assert.match(msgSrc, /trimmingMessage/);
   assert.match(headerSrc, /Custom instructions/);

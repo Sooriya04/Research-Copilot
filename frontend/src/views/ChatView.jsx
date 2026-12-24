@@ -11,6 +11,7 @@ import LibraryPaperPickerModal from '../components/chat/LibraryPaperPickerModal'
 import {
   runMockStream,
   isChatMockEnabled,
+  getMockProvidersList,
   buildStreamRequestBody,
   sendChatWithStreamFallback,
   streamRegenerate,
@@ -23,6 +24,7 @@ import {
   loadGenParams,
   saveGenParams,
   learnUnsupportedParams,
+  setProvidersListCapabilities,
 } from '../components/chat/genParams';
 import {
   fetchChatThreads,
@@ -273,10 +275,16 @@ export default function ChatView() {
 
   const loadProviders = useCallback(async () => {
     try {
-      const res = await fetch('/api/v1/settings/providers');
-      if (!res.ok) return;
-      const data = await res.json();
-      const list = Array.isArray(data?.providers) ? data.providers : [];
+      let list = [];
+      if (isChatMockEnabled()) {
+        list = getMockProvidersList();
+      } else {
+        const res = await fetch('/api/v1/settings/providers');
+        if (!res.ok) return;
+        const data = await res.json();
+        list = Array.isArray(data?.providers) ? data.providers : [];
+      }
+      setProvidersListCapabilities(list);
       setProviders(list);
       const preferred =
         list.find((p) => p.provider_id === selectedProviderId && p.has_key) ||
@@ -788,7 +796,7 @@ export default function ChatView() {
       // Route ALL sends (single-paper, multi-paper, library, general) through /api/v1/chat/stream
       appendPlaceholder();
       setStreaming(true);
-      const paramFields = buildParamFields(genParams);
+      const paramFields = buildParamFields(genParams, selectedProviderId);
       const streamBody = buildStreamRequestBody({
         threadId: targetThreadId,
         messages: sanitizedHistory,
@@ -966,7 +974,7 @@ export default function ChatView() {
           paper_id: primaryPaperId || null,
           paper_ids: paperIds,
           query: lastUser.content,
-          ...buildParamFields(genParams),
+          ...buildParamFields(genParams, selectedProviderId),
         },
         { signal: controller.signal }
       )) {
@@ -1090,7 +1098,7 @@ export default function ChatView() {
           mode: researchMode,
           paper_id: primaryPaperId || null,
           paper_ids: paperIds,
-          ...buildParamFields(genParams),
+          ...buildParamFields(genParams, selectedProviderId),
         },
         { signal: controller.signal }
       )) {

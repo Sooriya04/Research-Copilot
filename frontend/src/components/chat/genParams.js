@@ -9,12 +9,118 @@ export const MAX_TEMPERATURE = 2.0;
 export const MIN_MAX_TOKENS = 16;
 export const MAX_MAX_TOKENS = 32768;
 
+// legacy fallback for backends without capabilities
 export const UNSUPPORTED_PARAMS = {
   agy: ['temperature', 'max_tokens'],
   antigravity: ['temperature', 'max_tokens'],
 };
 
 export const LEARNED_UNSUPPORTED_KEY = 'rc.chat.params.learned_unsupported';
+
+// In-memory store populated from GET /settings/providers and overridden by /settings/providers/{id}/models
+const providerCapabilitiesMap = new Map();
+const modelContextWindowMap = new Map();
+
+function normPid(providerId) {
+  return String(providerId || '').trim().toLowerCase();
+}
+
+export function normalizeCapabilities(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (
+    typeof raw.supports_temperature !== 'boolean' &&
+    typeof raw.supports_max_tokens !== 'boolean' &&
+    typeof raw.supports_streaming !== 'boolean' &&
+    typeof raw.reports_usage !== 'boolean'
+  ) {
+    return null;
+  }
+  return {
+    supports_temperature:
+      typeof raw.supports_temperature === 'boolean' ? raw.supports_temperature : true,
+    supports_max_tokens:
+      typeof raw.supports_max_tokens === 'boolean' ? raw.supports_max_tokens : true,
+    supports_streaming:
+      typeof raw.supports_streaming === 'boolean' ? raw.supports_streaming : true,
+    reports_usage:
+      typeof raw.reports_usage === 'boolean' ? raw.reports_usage : true,
+  };
+}
+
+export function setProviderCapabilities(providerId, capabilities) {
+  const pid = normPid(providerId);
+  const norm = normalizeCapabilities(capabilities);
+  if (!pid || !norm) return null;
+  providerCapabilitiesMap.set(pid, norm);
+  return norm;
+}
+
+export function setProvidersListCapabilities(providers) {
+  if (!Array.isArray(providers)) return;
+  for (const p of providers) {
+    if (p?.provider_id && p?.capabilities) {
+      setProviderCapabilities(p.provider_id, p.capabilities);
+    }
+  }
+}
+
+export function getProviderCapabilities(providerId) {
+  const pid = normPid(providerId);
+  if (!pid) return null;
+  return providerCapabilitiesMap.get(pid) || null;
+}
+
+export function resetProviderCapabilities() {
+  providerCapabilitiesMap.clear();
+  modelContextWindowMap.clear();
+}
+
+export function setModelContextWindow(providerId, modelId, contextWindow, windowSource) {
+  const pid = normPid(providerId);
+  const mid = String(modelId || '').trim();
+  const num = Number(contextWindow);
+  if (!pid || !mid || !Number.isFinite(num) || num <= 0) return null;
+  const entry = {
+    contextWindow: Math.round(num),
+    windowSource: windowSource === 'default' ? 'default' : 'known',
+  };
+  modelContextWindowMap.set(`${pid}:${mid}`, entry);
+  return entry;
+}
+
+export function getModelContextWindow(providerId, modelId) {
+  const pid = normPid(providerId);
+  const mid = String(modelId || '').trim();
+  if (!pid || !mid) return null;
+  return modelContextWindowMap.get(`${pid}:${mid}`) || null;
+}
+
+export function formatContextWindow(tokens) {
+  const num = Number(tokens);
+  if (!Number.isFinite(num) || num <= 0) return '';
+  if (num < 1000) return String(Math.round(num));
+  if (num < 1_000_000) return `${Math.round(num / 1024)}K`;
+  const m = num / 1_048_576;
+  if (Math.abs(m - Math.round(m)) < 0.05) {
+    return `${Math.round(m)}M`;
+  }
+  return `${m.toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+export function formatContextWindowDisplay(tokens, windowSource) {
+  const base = formatContextWindow(tokens);
+  if (!base) return { label: '', base: '', tooltip: '', isAssumed: false };
+  const isAssumed = windowSource === 'default';
+  const rounded = Math.round(Number(tokens));
+  return {
+    label: isAssumed ? `~${base}` : base,
+    base,
+    isAssumed,
+    tooltip: isAssumed
+      ? `Context window: ${rounded.toLocaleString()} tokens (assumed — unknown model)`
+      : `Context window: ${rounded.toLocaleString()} tokens`,
+  };
+}
 
 const defaultStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
 
@@ -97,15 +203,17 @@ export function resetGenParams(provider, model, storage = defaultStorage()) {
 }
 
 /**
- * Return an object containing ONLY explicitly set generation parameters (omits unset/null).
+ * Return an object containing ONLY explicitly set generation parameters supported by the provider.
  */
-export function buildParamFields(params) {
+export function buildParamFields(params, providerId = null, storage = defaultStorage()) {
   const out = {};
   if (!params || typeof params !== 'object') return out;
-  if (typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
+  const allowTemp = providerId ? isParamSupported(providerId, 'temperature', storage) : true;
+  const allowMaxTok = providerId ? isParamSupported(providerId, 'max_tokens', storage) : true;
+  if (allowTemp && typeof params.temperature === 'number' && Number.isFinite(params.temperature)) {
     out.temperature = params.temperature;
   }
-  if (typeof params.max_tokens === 'number' && Number.isFinite(params.max_tokens)) {
+  if (allowMaxTok && typeof params.max_tokens === 'number' && Number.isFinite(params.max_tokens)) {
     out.max_tokens = Math.trunc(params.max_tokens);
   }
   return out;
@@ -123,9 +231,33 @@ function loadLearnedMap(storage = defaultStorage()) {
   }
 }
 
+export function isParamSupported(provider, param, storage = defaultStorage()) {
+  const p = normPid(provider);
+  if (!p || !param) return true;
+  const caps = getProviderCapabilities(p);
+  if (caps) {
+    if (param === 'temperature') return caps.supports_temperature;
+    if (param === 'max_tokens') return caps.supports_max_tokens;
+    return true;
+  }
+  // legacy fallback for backends without capabilities
+  const staticList = UNSUPPORTED_PARAMS[p] || [];
+  const learnedMap = loadLearnedMap(storage);
+  const learnedList = Array.isArray(learnedMap[p]) ? learnedMap[p] : [];
+  return !staticList.includes(param) && !learnedList.includes(param);
+}
+
 export function getUnsupportedParams(provider, storage = defaultStorage()) {
-  const p = String(provider || '').trim().toLowerCase();
+  const p = normPid(provider);
   if (!p) return [];
+  const caps = getProviderCapabilities(p);
+  if (caps) {
+    const out = [];
+    if (!caps.supports_temperature) out.push('temperature');
+    if (!caps.supports_max_tokens) out.push('max_tokens');
+    return out;
+  }
+  // legacy fallback for backends without capabilities
   const staticList = UNSUPPORTED_PARAMS[p] || [];
   const learnedMap = loadLearnedMap(storage);
   const learnedList = Array.isArray(learnedMap[p]) ? learnedMap[p] : [];
@@ -133,8 +265,10 @@ export function getUnsupportedParams(provider, storage = defaultStorage()) {
 }
 
 export function learnUnsupportedParams(provider, ignoredList, storage = defaultStorage()) {
-  const p = String(provider || '').trim().toLowerCase();
+  const p = normPid(provider);
   if (!p || !Array.isArray(ignoredList) || ignoredList.length === 0) return [];
+  // Do not persist learned overrides when the backend already supplies authoritative capabilities
+  if (getProviderCapabilities(p)) return [];
   const learnedMap = loadLearnedMap(storage);
   const existing = Array.isArray(learnedMap[p]) ? learnedMap[p] : [];
   const merged = Array.from(new Set([...existing, ...ignoredList.filter((x) => typeof x === 'string')]));
@@ -174,16 +308,24 @@ export function formatCustomParamsTooltip(params) {
   return parts.length > 0 ? `Custom settings: ${parts.join(', ')}` : '';
 }
 
-export function formatParamsNotes(params) {
+export function formatParamsNotes(params, providerId = null) {
   if (!params || typeof params !== 'object') {
     return { honoredText: '', clampedText: '', ignoredText: '' };
   }
-  const ignored = Array.isArray(params.params_ignored) ? params.params_ignored : [];
+  const caps = providerId ? getProviderCapabilities(providerId) : null;
+  const rawIgnored = Array.isArray(params.params_ignored) ? params.params_ignored : [];
+  const ignored = caps
+    ? rawIgnored.filter((p) => {
+        if (p === 'temperature' && !caps.supports_temperature) return false;
+        if (p === 'max_tokens' && !caps.supports_max_tokens) return false;
+        return true;
+      })
+    : rawIgnored;
   const honoredParts = [];
-  if (typeof params.temperature === 'number' && !ignored.includes('temperature')) {
+  if (typeof params.temperature === 'number' && !rawIgnored.includes('temperature')) {
     honoredParts.push(`temperature ${params.temperature}`);
   }
-  if (typeof params.max_tokens === 'number' && !ignored.includes('max_tokens')) {
+  if (typeof params.max_tokens === 'number' && !rawIgnored.includes('max_tokens')) {
     honoredParts.push(`max tokens ${params.max_tokens}`);
   }
   const honoredText = honoredParts.join(', ');
@@ -217,8 +359,12 @@ export function formatUsageTooltip({ provider, usage, params } = {}) {
         pt != null && ct != null ? `${prefix}${pt} in / ${prefix}${ct} out` : `${prefix}${tot} total`;
       lines.push(`Tokens: ${detail}${estSuffix}`);
     }
+    const caps = getProviderCapabilities(provider);
+    if (caps && caps.reports_usage === false) {
+      lines.push("This provider doesn't report token usage.");
+    }
   }
-  const { honoredText, clampedText, ignoredText } = formatParamsNotes(params);
+  const { honoredText, clampedText, ignoredText } = formatParamsNotes(params, provider);
   if (honoredText) lines.push(honoredText);
   if (clampedText) lines.push(clampedText);
   if (ignoredText) lines.push(ignoredText);

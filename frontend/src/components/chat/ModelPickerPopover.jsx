@@ -8,7 +8,9 @@ import {
   MAX_MAX_TOKENS,
   clampTemperature,
   clampMaxTokens,
-  getUnsupportedParams,
+  isParamSupported,
+  getModelContextWindow,
+  formatContextWindowDisplay,
 } from './genParams';
 
 export default function ModelPickerPopover({
@@ -37,9 +39,13 @@ export default function ModelPickerPopover({
     setMaxTokHint('');
   }, [genParams?.max_tokens, selectedProviderId, selectedModel]);
 
-  const unsupported = getUnsupportedParams(selectedProviderId);
-  const tempUnsupported = unsupported.includes('temperature');
-  const maxTokUnsupported = unsupported.includes('max_tokens');
+  const tempUnsupported = !isParamSupported(selectedProviderId, 'temperature');
+  const maxTokUnsupported = !isParamSupported(selectedProviderId, 'max_tokens');
+  const selectedCtx = getModelContextWindow(selectedProviderId, selectedModel);
+  const selectedCtxDisplay = selectedCtx
+    ? formatContextWindowDisplay(selectedCtx.contextWindow, selectedCtx.windowSource)
+    : null;
+  const providerDisplayName = selectedProviderId || 'This provider';
 
   useEffect(() => {
     let active = true;
@@ -162,6 +168,10 @@ export default function ModelPickerPopover({
                       const isSelected =
                         group.provider_id === selectedProviderId &&
                         modelName === selectedModel;
+                      const ctx = getModelContextWindow(group.provider_id, modelName);
+                      const ctxDisplay = ctx
+                        ? formatContextWindowDisplay(ctx.contextWindow, ctx.windowSource)
+                        : null;
                       return (
                         <button
                           key={`${group.provider_id}:${modelName}`}
@@ -176,6 +186,23 @@ export default function ModelPickerPopover({
                           }}
                         >
                           <span className="rc-chat-model-option-name">{modelName}</span>
+                          {ctxDisplay?.label && (
+                            <span
+                              className="rc-chat-model-ctx"
+                              title={ctxDisplay.tooltip}
+                              style={{
+                                marginLeft: 'auto',
+                                paddingLeft: '8px',
+                                fontSize: '11px',
+                                color: 'var(--text-muted, #888)',
+                                opacity: ctxDisplay.isAssumed ? 0.65 : 0.9,
+                                fontStyle: ctxDisplay.isAssumed ? 'italic' : 'normal',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {ctxDisplay.label}
+                            </span>
+                          )}
                           {isSelected && <Check size={13} className="rc-chat-model-check" />}
                         </button>
                       );
@@ -237,7 +264,7 @@ export default function ModelPickerPopover({
                   }}
                 />
                 {tempUnsupported && (
-                  <div className="rc-chat-param-hint">Not supported by this provider</div>
+                  <div className="rc-chat-param-hint">{providerDisplayName} ignores this setting</div>
                 )}
               </div>
 
@@ -281,9 +308,16 @@ export default function ModelPickerPopover({
                   }}
                 />
                 {maxTokUnsupported ? (
-                  <div className="rc-chat-param-hint">Not supported by this provider</div>
+                  <div className="rc-chat-param-hint">{providerDisplayName} ignores this setting</div>
                 ) : (
-                  maxTokHint && <div className="rc-chat-param-hint">{maxTokHint}</div>
+                  <>
+                    {selectedCtxDisplay?.base && (
+                      <div className="rc-chat-param-hint">
+                        Model context: {selectedCtxDisplay.base}. Output is limited to fit the conversation.
+                      </div>
+                    )}
+                    {maxTokHint && <div className="rc-chat-param-hint">{maxTokHint}</div>}
+                  </>
                 )}
               </div>
             </div>
