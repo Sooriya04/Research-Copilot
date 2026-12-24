@@ -291,3 +291,43 @@ async def test_single_flight_and_rate_guard():
     assert r_rate["source"] == "fallback"
     assert r_rate["error"]["code"] == "rate_limited"
     assert call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_context_too_large_does_not_burn_rate_limit_slot(monkeypatch):
+    prov = MagicMock()
+    prov.complete = AsyncMock(return_value=json.dumps(["Follow-up A?", "Follow-up B?"]))
+
+    # First call fails fit_messages() with context_too_large
+    monkeypatch.setenv("CHAT_CONTEXT_WINDOW_OVERRIDE", "100")
+    r_big = await sug_mod.generate_suggestions(
+        message_id=101,
+        answer_content=_long_answer("x" * 2000),
+        answer_mode="paper",
+        citations=[],
+        last_user_question="Q big?",
+        count=2,
+        provider_id="groq",
+        model_name="m",
+        provider=prov,
+    )
+    assert r_big["source"] == "fallback"
+    assert r_big["error"]["code"] == "context_too_large"
+    assert prov.complete.call_count == 0
+
+    # Immediate next call with normal window must NOT be rate-limited
+    monkeypatch.delenv("CHAT_CONTEXT_WINDOW_OVERRIDE", raising=False)
+    r_ok = await sug_mod.generate_suggestions(
+        message_id=102,
+        answer_content=_long_answer(),
+        answer_mode="paper",
+        citations=[],
+        last_user_question="Q ok?",
+        count=2,
+        provider_id="groq",
+        model_name="m",
+        provider=prov,
+    )
+    assert r_ok["source"] == "llm"
+    assert r_ok["error"] is None
+    assert prov.complete.call_count == 1

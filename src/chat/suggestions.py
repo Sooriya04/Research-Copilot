@@ -271,6 +271,24 @@ async def generate_suggestions(
         if cached and (time.monotonic() - cached[0]) < SUGGESTION_CACHE_TTL_SECONDS:
             return {"suggestions": list(cached[1]), "source": "cache", "error": None}
 
+        messages = build_suggestion_prompt(
+            last_user_question=last_user_question,
+            answer_text=answer_content,
+            paper_titles=paper_titles,
+            count=count,
+        )
+
+        # Token budgeting before consuming the global rate-limit slot
+        window = get_context_window(provider_id, model_name)
+        try:
+            budgeted_messages, _report = fit_messages(messages, window=window, reserve_output=256)
+        except ChatError as budget_err:
+            return {
+                "suggestions": build_template_fallback(paper_titles, count),
+                "source": "fallback",
+                "error": _error_payload(budget_err),
+            }
+
         # Global rate guard: at most 1 LLM call per 2 seconds
         rate_lock = _get_rate_lock()
         async with rate_lock:
@@ -285,24 +303,6 @@ async def generate_suggestions(
                     },
                 }
             _LAST_LLM_CALL_TS = now_mono
-
-        messages = build_suggestion_prompt(
-            last_user_question=last_user_question,
-            answer_text=answer_content,
-            paper_titles=paper_titles,
-            count=count,
-        )
-
-        # Token budgeting
-        window = get_context_window(provider_id, model_name)
-        try:
-            budgeted_messages, _report = fit_messages(messages, window=window, reserve_output=256)
-        except ChatError as budget_err:
-            return {
-                "suggestions": build_template_fallback(paper_titles, count),
-                "source": "fallback",
-                "error": _error_payload(budget_err),
-            }
 
         eff_timeout = SUGGESTION_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
         try:
