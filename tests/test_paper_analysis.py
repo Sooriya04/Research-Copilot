@@ -301,3 +301,66 @@ async def test_abstract_only_retry_429_fatal_bad_key_busy_409_and_concurrency(tm
     svc.release_paper_analysis_lock("p_abs")
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_early_disconnect_and_unstarted_stream_release_lock(tmp_path):
+    from src.api import routes_analysis as ra
+
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        db.add(PaperDocumentModel(id="p_disc", title="Disconnect Paper", abstract="Abstract text."))
+        await db.commit()
+
+    fake_prov = MagicMock()
+    fake_prov.complete_ex = AsyncMock(return_value=(
+        json.dumps({"summary": "OK.", "detail": "- Detail [p.1 · Abstract]."}),
+        None,
+    ))
+
+    # Case 1: Client disconnects before event_generator() is ever iterated
+    mock_req_disc = MagicMock()
+    mock_req_disc.is_disconnected = AsyncMock(return_value=True)
+    async with factory() as db:
+        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "m", fake_prov))):
+            resp = await ra.run_paper_analysis(
+                paper_id="p_disc",
+                request=mock_req_disc,
+                req=ra.PaperAnalysisRequest(fields=["objective"], force=True),
+                db=db,
+            )
+            assert resp.status_code == 200
+            # Never iterate resp.body_iterator; allow guard task to observe is_disconnected()
+            await asyncio.sleep(0.05)
+
+    # Lock must be released so a subsequent POST succeeds (not 409)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "m", fake_prov))):
+            r_next = await ac.post("/api/v1/papers/p_disc/analysis", json={"fields": ["objective"], "force": True})
+            assert r_next.status_code == 200
+
+    # Case 2: Stream never iterated and is_disconnected() stays False -> timeout guard releases lock
+    mock_req_hang = MagicMock()
+    mock_req_hang.is_disconnected = AsyncMock(return_value=False)
+    async with factory() as db:
+        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "m", fake_prov))), \
+             patch.object(ra, "_EARLY_START_TIMEOUT_S", 0.05), \
+             patch.object(ra, "_EARLY_DISCONNECT_POLL_S", 0.01):
+            resp2 = await ra.run_paper_analysis(
+                paper_id="p_disc",
+                request=mock_req_hang,
+                req=ra.PaperAnalysisRequest(fields=["objective"], force=True),
+                db=db,
+            )
+            assert resp2.status_code == 200
+            await asyncio.sleep(0.1)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "m", fake_prov))):
+            r_next2 = await ac.post("/api/v1/papers/p_disc/analysis", json={"fields": ["objective"], "force": True})
+            assert r_next2.status_code == 200
+
+    await engine.dispose()

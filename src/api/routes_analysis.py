@@ -10,7 +10,7 @@ import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
@@ -36,6 +36,8 @@ router = APIRouter(prefix="/api/v1/papers", tags=["Paper Analysis"])
 
 MAX_ANALYSIS_BATCH = 20
 _DEFAULT_RETRIEVER = HybridRetriever()
+_EARLY_START_TIMEOUT_S = 5.0
+_EARLY_DISCONNECT_POLL_S = 0.25
 
 
 class PaperAnalysisRequest(BaseModel):
@@ -136,6 +138,7 @@ async def get_papers_analysis(
 @router.post("/{paper_id:path}/analysis")
 async def run_paper_analysis(
     paper_id: str,
+    request: Request,
     req: Optional[PaperAnalysisRequest] = None,
     db: AsyncSession = Depends(get_db),
 ):
@@ -186,7 +189,46 @@ async def run_paper_analysis(
         chat_err = classify_provider_exception(exc, body.provider or "unknown")
         return _err_json(chat_err.http_status or 502, chat_err.code.value, chat_err.message)
 
+    started = False
+    released = False
+
+    def _release_once() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            release_paper_analysis_lock(canonical_id)
+
+    async def _early_disconnect_guard() -> None:
+        """Release the per-paper lock if the client disconnects before streaming starts."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _EARLY_START_TIMEOUT_S
+        try:
+            while not started and not released:
+                try:
+                    if await request.is_disconnected():
+                        logger.debug("[PaperAnalysis] Early disconnect before stream start for '%s'", canonical_id)
+                        _release_once()
+                        return
+                except Exception:
+                    pass
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    if not started:
+                        logger.debug("[PaperAnalysis] Stream did not start in time for '%s'; releasing lock", canonical_id)
+                        _release_once()
+                    return
+                await asyncio.sleep(min(_EARLY_DISCONNECT_POLL_S, remaining))
+        except asyncio.CancelledError:
+            return
+
+    guard_task = asyncio.create_task(_early_disconnect_guard())
+
     async def event_generator():
+        nonlocal started
+        if released:
+            return
+        started = True
+        guard_task.cancel()
         try:
             async for event_name, payload in analyze_paper_stream(
                 db=db,
@@ -226,7 +268,7 @@ async def run_paper_analysis(
                 }),
             }
         finally:
-            release_paper_analysis_lock(canonical_id)
+            _release_once()
 
     return EventSourceResponse(event_generator())
 
