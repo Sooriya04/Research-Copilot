@@ -29,6 +29,7 @@ from src.chat.budget import count_tokens, fit_messages, get_context_window
 from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
 from src.chat.history import select_history
 from src.chat.limits import MAX_THREAD_SYSTEM_PROMPT_CHARS, validate_chat_request_limits
+from src.chat.suggestions import generate_suggestions, should_skip_suggestions
 from src.core.config import settings
 from src.core.database import get_db
 from src.core.logger import logger
@@ -1962,6 +1963,93 @@ async def edit_chat_message(
             workspace_id=thread.workspace_id,
             busy_thread_id=thread.id,
         )
+    )
+
+
+class SuggestionsRequest(BaseModel):
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    count: int = Field(default=3, ge=1, le=5)
+
+
+@router.post("/messages/{message_id}/suggestions")
+async def suggest_followups_for_message(
+    message_id: int,
+    req: Optional[SuggestionsRequest] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Best-effort follow-up question suggestions for an assistant message (never 500 on provider issues)."""
+    body = req or SuggestionsRequest()
+    res = await db.execute(select(ChatMessageModel).where(ChatMessageModel.id == message_id))
+    msg = res.scalar_one_or_none()
+    if msg is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": {"code": "invalid_request", "message": f"Message '{message_id}' not found"}},
+        )
+    if msg.role != "assistant" or not (msg.content or "").strip():
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "code": "invalid_request",
+                    "message": "Suggestions are only supported for non-empty assistant messages.",
+                }
+            },
+        )
+
+    if should_skip_suggestions(msg.content, msg.mode):
+        return {"suggestions": [], "source": "fallback", "error": None}
+
+    # Find the last user message before this assistant message in the same thread
+    prev_user_res = await db.execute(
+        select(ChatMessageModel.content)
+        .where(
+            ChatMessageModel.thread_id == msg.thread_id,
+            ChatMessageModel.role == "user",
+            ChatMessageModel.id < msg.id,
+        )
+        .order_by(ChatMessageModel.id.desc())
+        .limit(1)
+    )
+    last_user_question = prev_user_res.scalar_one_or_none() or ""
+
+    req_provider = body.provider or msg.provider
+    req_model = body.model or msg.model
+    try:
+        effective_provider_id, active_model, provider = await _resolve_chat_provider(
+            req_provider, req_model
+        )
+    except ChatError as chat_err:
+        from src.chat.suggestions import build_template_fallback, extract_cited_paper_titles
+
+        titles = extract_cited_paper_titles(msg.citations_json)
+        return {
+            "suggestions": build_template_fallback(titles, body.count),
+            "source": "fallback",
+            "error": {"code": chat_err.code.value, "message": chat_err.message},
+        }
+    except Exception as exc:
+        from src.chat.suggestions import build_template_fallback, extract_cited_paper_titles
+
+        chat_err = classify_provider_exception(exc, req_provider or "unknown")
+        titles = extract_cited_paper_titles(msg.citations_json)
+        return {
+            "suggestions": build_template_fallback(titles, body.count),
+            "source": "fallback",
+            "error": {"code": chat_err.code.value, "message": chat_err.message},
+        }
+
+    return await generate_suggestions(
+        message_id=msg.id,
+        answer_content=msg.content,
+        answer_mode=msg.mode,
+        citations=msg.citations_json,
+        last_user_question=last_user_question,
+        count=body.count,
+        provider_id=effective_provider_id,
+        model_name=active_model,
+        provider=provider,
     )
 
 
