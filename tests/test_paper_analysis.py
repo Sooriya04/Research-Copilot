@@ -570,3 +570,110 @@ def test_build_field_messages_neutralizes_spoofed_source_boundaries():
     assert "--- SOURCE 2 ---" in user_text
     assert "--- SOURCE 9 ---" not in user_text
     assert "- - - SOURCE 9 ---" in user_text
+
+
+@pytest.mark.asyncio
+async def test_cancel_mid_stream_keeps_finished_fields_and_releases_lock(tmp_path):
+    from sqlalchemy import select
+    from src.api import routes_analysis as ra
+
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        db.add(PaperDocumentModel(id="p_cancel", title="Cancel Paper", abstract="Abstract text."))
+        await db.commit()
+
+    first_done = asyncio.Event()
+    block_second = asyncio.Event()
+    call_idx = 0
+
+    async def _staggered_complete(messages, model=None, temperature=0.2, max_tokens=700):
+        nonlocal call_idx
+        call_idx += 1
+        if call_idx == 1:
+            return json.dumps({"summary": "First done.", "detail": "- First [p.1 · Abstract]."}), None
+        await block_second.wait()
+        return json.dumps({"summary": "Second.", "detail": "- Second [p.1 · Abstract]."}), None
+
+    prov = MagicMock()
+    prov.complete_ex = _staggered_complete
+
+    mock_req = MagicMock()
+    mock_req.is_disconnected = AsyncMock(return_value=False)
+
+    async def _consume_until_first_field():
+        async with factory() as db:
+            with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "m", prov))):
+                resp = await ra.run_paper_analysis(
+                    paper_id="p_cancel",
+                    request=mock_req,
+                    req=ra.PaperAnalysisRequest(fields=["objective", "methodology"], force=True),
+                    db=db,
+                )
+                async for item in resp.body_iterator:
+                    if isinstance(item, dict) and item.get("event") == "field":
+                        first_done.set()
+
+    task = asyncio.create_task(_consume_until_first_field())
+    await asyncio.wait_for(first_done.wait(), timeout=2.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Lock must be released after cancellation
+    assert svc.acquire_paper_analysis_lock("p_cancel") is True
+    svc.release_paper_analysis_lock("p_cancel")
+
+    # Finished field row must remain persisted in SQLite
+    async with factory() as db:
+        rows = (
+            await db.execute(select(PaperAnalysisModel).where(PaperAnalysisModel.paper_id == "p_cancel"))
+        ).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == "done"
+
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_papers_respect_global_semaphore_cap(tmp_path):
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        db.add(PaperDocumentModel(id="p_c1", title="Concurrent 1", abstract="Abstract 1."))
+        db.add(PaperDocumentModel(id="p_c2", title="Concurrent 2", abstract="Abstract 2."))
+        await db.commit()
+
+    in_flight = 0
+    peak = 0
+
+    async def _tracked_complete(messages, model=None, temperature=0.2, max_tokens=700):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            await asyncio.sleep(0.03)
+            return json.dumps({"summary": "Concurrent.", "detail": "- Detail [p.1 · Abstract]."}), None
+        finally:
+            in_flight -= 1
+
+    prov = MagicMock()
+    prov.complete_ex = _tracked_complete
+
+    fields = ["objective", "methodology", "results", "limitations"]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "m", prov))):
+            r1, r2 = await asyncio.gather(
+                ac.post("/api/v1/papers/p_c1/analysis", json={"fields": fields, "force": True}),
+                ac.post("/api/v1/papers/p_c2/analysis", json={"fields": fields, "force": True}),
+            )
+
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert _parse_sse(r1.text)[-1][1]["status"] == "completed"
+    assert _parse_sse(r2.text)[-1][1]["status"] == "completed"
+    assert 1 <= peak <= 2
+    await engine.dispose()
