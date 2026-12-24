@@ -70,12 +70,22 @@ export default function AnalysisView() {
   const lastTriggerRef = useRef(null);
   const drawerRef = useRef(null);
   const drawerCloseRef = useRef(null);
-  const providerSel = useMemo(() => getStoredChatProviderSelection(), []);
+  const [providerSel, setProviderSel] = useState(() => getStoredChatProviderSelection());
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (!e || e.key === null || e.key === 'rc_chat_provider' || e.key === 'rc_chat_model') {
+        setProviderSel(getStoredChatProviderSelection());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   // Load stored analyses without calling LLM
@@ -139,10 +149,12 @@ export default function AnalysisView() {
 
   const runOnePaper = useCallback(
     async (pid, { fields = ANALYSIS_FIELD_KEYS, force = false, signal } = {}) => {
+      const latestProvider = getStoredChatProviderSelection();
+      setProviderSel(latestProvider);
       const body = { force };
       if (fields && fields.length < ANALYSIS_FIELD_KEYS.length) body.fields = fields;
-      if (providerSel.provider) body.provider = providerSel.provider;
-      if (providerSel.model) body.model = providerSel.model;
+      if (latestProvider.provider) body.provider = latestProvider.provider;
+      if (latestProvider.model) body.model = latestProvider.model;
       if (activeWsId) body.workspace_id = activeWsId;
 
       setRowErrors((prev) => {
