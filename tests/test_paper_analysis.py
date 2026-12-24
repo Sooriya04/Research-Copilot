@@ -82,6 +82,17 @@ def test_parse_output_variants_and_citation_validation():
     )
     assert e2 is None and s2 == "Short." and "94.2%" in d2
 
+    # Prose containing braces before/after JSON
+    s_b1, d_b1, e_b1 = svc.parse_analysis_output(
+        'Note {see below}: {"summary": "Clean.", "detail": "- Point [p.1]."} trailing {x}'
+    )
+    assert e_b1 is None and s_b1 == "Clean." and d_b1 == "- Point [p.1]."
+
+    s_b2, d_b2, e_b2 = svc.parse_analysis_output(
+        '{"unrelated": 1} {"summary": "Second.", "detail": "- Real detail."}'
+    )
+    assert e_b2 is None and s_b2 == "Second." and d_b2 == "- Real detail."
+
     # Invalid JSON -> raw fallback
     s3, d3, e3 = svc.parse_analysis_output("First sentence here. Second sentence here.")
     assert e3 is None and s3 == "First sentence here." and "Second sentence" in d3

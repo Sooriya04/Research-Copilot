@@ -115,27 +115,31 @@ def parse_analysis_output(raw_text: str) -> Tuple[Optional[str], Optional[str], 
     if not cleaned:
         return None, None, "empty_output"
 
-    # Extract first JSON object {...}
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end > start:
-        candidate = cleaned[start : end + 1]
+    # Scan for the first JSON object containing "detail" or "summary"
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = cleaned.find("{", pos)
+        if idx == -1:
+            break
         try:
-            obj = json.loads(candidate)
-            if isinstance(obj, dict):
-                detail = str(obj.get("detail") or "").strip()
-                summary_raw = str(obj.get("summary") or "").strip()
-                # Strip citation tags from summary (plain text, no citations)
-                summary_clean = _CIT_TAG_RE.sub("", summary_raw)
-                summary_clean = _truncate_words(summary_clean, MAX_SUMMARY_WORDS, MAX_SUMMARY_CHARS)
-                if not detail:
-                    return None, None, "empty_output"
-                if not summary_clean:
-                    first_sent = re.split(r"(?<=[.!?])\s+", _CIT_TAG_RE.sub("", detail).strip())[0]
-                    summary_clean = _truncate_words(first_sent, MAX_SUMMARY_WORDS, MAX_SUMMARY_CHARS)
-                return summary_clean, detail, None
-        except Exception:
-            pass
+            obj, _ = decoder.raw_decode(cleaned, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict) and ("detail" in obj or "summary" in obj):
+            detail = str(obj.get("detail") or "").strip()
+            summary_raw = str(obj.get("summary") or "").strip()
+            # Strip citation tags from summary (plain text, no citations)
+            summary_clean = _CIT_TAG_RE.sub("", summary_raw)
+            summary_clean = _truncate_words(summary_clean, MAX_SUMMARY_WORDS, MAX_SUMMARY_CHARS)
+            if not detail:
+                return None, None, "empty_output"
+            if not summary_clean:
+                first_sent = re.split(r"(?<=[.!?])\s+", _CIT_TAG_RE.sub("", detail).strip())[0]
+                summary_clean = _truncate_words(first_sent, MAX_SUMMARY_WORDS, MAX_SUMMARY_CHARS)
+            return summary_clean, detail, None
+        pos = idx + 1
 
     # Fallback: raw text as detail, first sentence (<=35 words) as summary
     detail = cleaned.strip()
