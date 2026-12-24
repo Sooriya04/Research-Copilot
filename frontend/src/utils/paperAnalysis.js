@@ -400,13 +400,13 @@ export function buildMockAnalysisResults(ids) {
   });
 }
 
-async function runMockAnalysisStream(paperId, body, { signal, onEvent } = {}) {
+async function runMockAnalysisStream(paperId, body, { signal, onEvent, delayMs = 600 } = {}) {
   const fields = Array.isArray(body?.fields) && body.fields.length > 0 ? body.fields : ANALYSIS_FIELD_KEYS;
   onEvent?.('status', { stage: 'reading', message: 'Reading paper' });
   let doneCount = 0;
   for (const fk of fields) {
     if (signal?.aborted) return { aborted: true, error: null };
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, delayMs));
     if (signal?.aborted) return { aborted: true, error: null };
     doneCount += 1;
     onEvent?.('status', { stage: 'analyzing', message: `Analyzing ${doneCount}/${fields.length}: ${fk}` });
