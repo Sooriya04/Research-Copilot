@@ -57,6 +57,12 @@ export const PRIMARY_NAV_ITEMS = [
         matchPaths: ['/novelty', '/novelty-studio', '/research-gaps'],
       },
       {
+        key: 'paper-analysis',
+        to: '/analysis',
+        label: 'Paper Analysis',
+        matchPaths: ['/analysis'],
+      },
+      {
         key: 'compare',
         to: '/compare',
         label: 'Paper Comparison',

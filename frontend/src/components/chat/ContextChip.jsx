@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { BookOpen, ChevronDown, Layers, Library, X, Check } from 'lucide-react';
 import { MAX_SELECTED_PAPERS, getPaperIdentity } from '../../utils/researchState';
 import { isAbstractEvidence, isDiscoveryPaperId } from './citationHelpers';
@@ -26,6 +27,7 @@ export default function ContextChip({
   onCancelIngest,
   onUploadPdfClick,
 }) {
+  const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [unresolvedMap, setUnresolvedMap] = useState({});
   const rootRef = useRef(null);
@@ -257,6 +259,28 @@ export default function ContextChip({
                 </option>
               ))}
             </select>
+          </div>
+          <div className="rc-chat-popover-section" style={{ paddingTop: 4 }}>
+            <button
+              type="button"
+              className="rc-chat-scope-analyze-btn"
+              onClick={() => {
+                setOpen(false);
+                navigate('/analysis');
+              }}
+              style={{
+                width: '100%',
+                padding: '6px 10px',
+                borderRadius: 8,
+                border: '1px solid var(--border-color, #444)',
+                background: 'transparent',
+                color: 'inherit',
+                fontSize: 12,
+                cursor: 'pointer',
+              }}
+            >
+              Analyze selected papers
+            </button>
           </div>
         </div>
       )}

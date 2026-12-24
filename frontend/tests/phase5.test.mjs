@@ -43,7 +43,7 @@ test('ResearchAnalysisView integrates all 5 analysis modules with shared selecte
 test('App.jsx registers ResearchAnalysisView at /novelty and /analysis while preserving legacy routes', () => {
   const appSrc = fs.readFileSync(path.resolve('src/App.jsx'), 'utf8');
   assert.ok(appSrc.includes('path="/novelty" element={<ResearchAnalysisView />}'));
-  assert.ok(appSrc.includes('path="/analysis" element={<ResearchAnalysisView />}'));
+  assert.ok(appSrc.includes('path="/analysis" element={<AnalysisView />}'));
 
   for (const legacy of [
     'path="/novelty-studio" element={<NoveltyStudioView />}',

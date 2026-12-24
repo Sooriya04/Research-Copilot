@@ -29,7 +29,7 @@ test('Primary navigation preserves 5 destinations and required secondary childre
   );
   assert.deepEqual(
     byKey.analysis.children.map((c) => c.to),
-    ['/novelty', '/compare', '/knowledge-graph', '/experiment-studio', '/manuscript', '/pdf-inspector']
+    ['/novelty', '/analysis', '/compare', '/knowledge-graph', '/experiment-studio', '/manuscript', '/pdf-inspector']
   );
 });
 
@@ -45,14 +45,14 @@ test('Auto-expansion and active highlighting work for nested and legacy routes',
   // Research Analysis -> Paper Reader (including /pdf-inspector/:id)
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector/arxiv-123'), ['analysis']);
   assert.equal(isNavItemActive(byKey.analysis, '/pdf-inspector/arxiv-123'), true);
-  assert.equal(isChildNavActive(byKey.analysis.children[5], '/pdf-inspector/arxiv-123'), true);
+  assert.equal(isChildNavActive(byKey.analysis.children[6], '/pdf-inspector/arxiv-123'), true);
 
   // Research Analysis -> legacy aliases (/matrix, /novelty-studio, /research-gaps, /experiment-studio, /manuscript)
   for (const legacyPath of ['/matrix', '/paper-comparison', '/novelty-studio', '/research-gaps', '/knowledge-graph', '/experiment-studio', '/manuscript']) {
     assert.deepEqual(getExpandedParentKeys(legacyPath), ['analysis']);
     assert.equal(isNavItemActive(byKey.analysis, legacyPath), true);
   }
-  assert.equal(isChildNavActive(byKey.analysis.children[1], '/matrix'), true);
+  assert.equal(isChildNavActive(byKey.analysis.children[2], '/matrix'), true);
   assert.equal(isChildNavActive(byKey.analysis.children[0], '/research-gaps'), true);
 });
 
