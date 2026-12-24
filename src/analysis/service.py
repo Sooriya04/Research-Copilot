@@ -34,6 +34,7 @@ from src.analysis.constants import (
 )
 from src.chat.budget import fit_messages, get_context_window
 from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
+from src.chat.suggestions import strip_code_fences
 from src.core.logger import logger
 from src.core.models import PaperAnalysisModel, PaperChunkModel, utcnow
 from src.providers.base import ChatMessage
@@ -101,19 +102,12 @@ def _truncate_words(text: str, max_words: int, max_chars: int = MAX_SUMMARY_CHAR
     return clipped.strip()
 
 
-def _strip_code_fences(raw: str) -> str:
-    text = (raw or "").strip()
-    text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
-    text = re.sub(r"\s*```$", "", text)
-    return text.strip()
-
-
 def parse_analysis_output(raw_text: str) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """
     Parse LLM output into (summary, detail, error_code).
     Returns error_code='empty_output' if detail is empty.
     """
-    cleaned = _strip_code_fences(str(raw_text or ""))
+    cleaned = strip_code_fences(str(raw_text or ""))
     if not cleaned:
         return None, None, "empty_output"
 

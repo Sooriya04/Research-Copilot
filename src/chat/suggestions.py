@@ -173,7 +173,8 @@ def build_suggestion_prompt(
     ]
 
 
-def _strip_code_fences(text: str) -> str:
+def strip_code_fences(text: str) -> str:
+    """Strip leading/trailing markdown code fences (``` or ```json)."""
     cleaned = (text or "").strip()
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -182,7 +183,7 @@ def _strip_code_fences(text: str) -> str:
 
 def _extract_raw_candidates(raw_text: str) -> Tuple[List[str], bool]:
     """Extract candidate strings from JSON array (preferred) or line-split fallback."""
-    cleaned = _strip_code_fences(raw_text)
+    cleaned = strip_code_fences(raw_text)
     if not cleaned:
         return [], False
 
