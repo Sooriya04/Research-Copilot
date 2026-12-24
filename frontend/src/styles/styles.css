@@ -7925,6 +7925,96 @@ body.dark-theme .cfg-btn.primary:disabled {
   flex-shrink: 0;
 }
 
+/* Task I2b: Embedder health banner & retrieval-mode tag */
+.rc-embedder-banner {
+  max-width: 768px;
+  width: calc(100% - 32px);
+  margin: 0 auto 6px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rc-embedder-banner.kind-down {
+  color: var(--status-warning, #d97706);
+  border-color: var(--status-warning, #d97706);
+}
+
+.rc-embedder-banner.kind-recovered {
+  color: var(--status-success, var(--text-primary));
+}
+
+.rc-embedder-banner-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.rc-embedder-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.rc-embedder-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.rc-embedder-error {
+  font-size: 11px;
+  color: var(--status-warning, #d97706);
+}
+
+.rc-embedder-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px;
+}
+
+.rc-embedder-dismiss:hover {
+  color: var(--text-primary);
+}
+
+.rc-chat-retrieval-tag {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.rc-chat-retrieval-tag:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
 /* Claude-style 2-row Composer */
 .rc-chat-composer-wrap {
   padding: 6px 16px 12px;

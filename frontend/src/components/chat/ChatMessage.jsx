@@ -24,6 +24,7 @@ import {
   formatPaperStatesNotice,
   isAbstractEvidence,
 } from './citationHelpers';
+import { getRetrievalModeTag } from './embedderStatus';
 import {
   formatUsageLatency,
   formatUsageTooltip,
@@ -102,7 +103,8 @@ function ChatMessage({
   const webSources = Array.isArray(msg.web_sources) ? msg.web_sources : [];
   const papers = normalizePapersList(msg.papers);
   const skippedPapers = Array.isArray(msg.skipped_papers) ? msg.skipped_papers : [];
-  const paperStatesNotice = formatPaperStatesNotice(msg.paper_states);
+  const paperStatesNotice = formatPaperStatesNotice(msg.paper_states, citations);
+  const retrievalTag = getRetrievalModeTag(msg.retrievalMode, msg.lexicalReason);
   const isMultiPaper = papers.length >= 2 || new Set(citations.map((c) => c.paper_id).filter(Boolean)).size >= 2;
   const totalSources = citations.length + webSources.length;
 
@@ -270,13 +272,29 @@ function ChatMessage({
       title={formattedTime || undefined}
       aria-live={isStreamingLast ? 'polite' : undefined}
     >
-      {autoModeText && (
+      {(autoModeText || retrievalTag) && (
         <div
-          className="rc-chat-mode-tag"
-          title={autoModeText}
-          style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}
+          className="rc-chat-mode-row"
+          style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'nowrap', maxWidth: '100%' }}
         >
-          {autoModeText}
+          {autoModeText && (
+            <div
+              className="rc-chat-mode-tag"
+              title={autoModeText}
+              style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}
+            >
+              {autoModeText}
+            </div>
+          )}
+          {retrievalTag && (
+            <span
+              className="rc-chat-retrieval-tag"
+              title={retrievalTag.tooltip}
+              tabIndex={0}
+            >
+              {retrievalTag.label}
+            </span>
+          )}
         </div>
       )}
 

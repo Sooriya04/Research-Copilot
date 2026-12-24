@@ -46,6 +46,12 @@ import {
   cancelPaperIngest,
   getIngestErrorMessage,
 } from '../components/chat/ingestStatus';
+import EmbedderBanner from '../components/chat/EmbedderBanner';
+import {
+  useEmbedderStatus,
+  requestReindexStale,
+  setMockEmbedderScenario,
+} from '../components/chat/embedderStatus';
 
 const getStorage = () => (typeof localStorage !== 'undefined' ? localStorage : null);
 
@@ -161,7 +167,17 @@ export default function ChatView() {
   const [openScopeSignal, setOpenScopeSignal] = useState(0);
   const [paperStatesMap, setPaperStatesMap] = useState({});
   const [ingestNote, setIngestNote] = useState(null);
+  const [dismissedEmbedderReason, setDismissedEmbedderReason] = useState(null);
+  const [reindexError, setReindexError] = useState(null);
   const composerTextareaRef = useRef(null);
+
+  const {
+    status: embedderStatus,
+    apiAvailable: embedderApiAvailable,
+    recoveredBanner: embedderRecoveredBanner,
+    refreshNow: refreshEmbedderNow,
+    triggerDebouncedRefresh: triggerEmbedderRefresh,
+  } = useEmbedderStatus();
 
   const trackedIngestIds = useMemo(() => {
     const ids = new Set(paperIds || []);
@@ -178,6 +194,7 @@ export default function ChatView() {
     (pId, _fromState, toState, item) => {
       if (toState === 'ready') {
         setPaperStatesMap((prev) => ({ ...prev, [pId]: 'full_text' }));
+        triggerEmbedderRefresh();
         const match = (selectedPapers || []).find((p) => getPaperIdentity(p) === pId);
         const title = match?.title || (getPaperIdentity(activeReaderPaper) === pId ? activeReaderPaper?.title : null) || pId;
         setIngestNote({
@@ -635,10 +652,15 @@ export default function ChatView() {
                 paper_states: pStates,
                 modeUsed: ev.payload.mode_used || '',
                 routerReason: ev.payload.router_reason || '',
+                ...(ev.payload.retrieval_mode ? { retrievalMode: ev.payload.retrieval_mode } : {}),
+                ...(ev.payload.lexical_reason ? { lexicalReason: ev.payload.lexical_reason } : {}),
               }
             : m
         )
       );
+      if (ev.payload.retrieval_mode === 'lexical') {
+        triggerEmbedderRefresh();
+      }
     } else if (ev.type === 'delta') {
       if (!ev.payload.content) return;
       updateThreadMessages(targetThreadId, (prev) =>
@@ -732,7 +754,9 @@ export default function ChatView() {
     };
 
     try {
-      // Mock mode: full SSE contract (status -> sources -> delta* -> done / error)
+      if (isChatMockEnabled()) {
+      setMockEmbedderScenario(text);
+    }
       if (isChatMockEnabled()) {
         appendPlaceholder();
         setStreaming(true);
@@ -1358,6 +1382,29 @@ export default function ChatView() {
             </span>
           </div>
         )}
+
+        <EmbedderBanner
+          status={embedderStatus}
+          apiAvailable={embedderApiAvailable}
+          hasPaperInScope={trackedIngestIds.length > 0}
+          recoveredBanner={embedderRecoveredBanner}
+          dismissedReason={dismissedEmbedderReason}
+          reindexError={reindexError}
+          onDismiss={(reason) => setDismissedEmbedderReason(reason)}
+          onCheckAgain={() => {
+            setReindexError(null);
+            refreshEmbedderNow();
+          }}
+          onReindexNow={async () => {
+            setReindexError(null);
+            const res = await requestReindexStale();
+            if (!res.ok) {
+              setReindexError(res.error);
+            } else {
+              refreshEmbedderNow();
+            }
+          }}
+        />
 
         <ChatComposer
           input={input}

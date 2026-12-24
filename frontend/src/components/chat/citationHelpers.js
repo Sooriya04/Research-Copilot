@@ -45,12 +45,41 @@ export function isDiscoveryPaperId(rawId) {
 }
 
 /**
- * Format the muted notice above an assistant message when any paper is abstract_only/title_only.
- * Returns null when all papers are full_text or missing.
+ * Derive minimal per-paper states from message citations (used for history-loaded
+ * messages that don't persist `paper_states`). No in-flight ingest stage text.
  */
-export function formatPaperStatesNotice(paperStates = []) {
-  if (!Array.isArray(paperStates) || paperStates.length === 0) return null;
-  const usable = paperStates.filter((ps) => ps && ps.state && ps.state !== 'missing');
+export function derivePaperStatesFromCitations(citations = []) {
+  if (!Array.isArray(citations) || citations.length === 0) return [];
+  const byKey = new Map();
+  for (const c of citations) {
+    if (!c || typeof c !== 'object') continue;
+    const key = c.paper_id || (c.paper_index != null ? `idx:${c.paper_index}` : 'default');
+    const level = c.evidence_level || 'full_text';
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        paper_id: c.paper_id || null,
+        state: level,
+        title: c.paper_title || c.paper_id || 'Paper',
+      });
+    } else if (existing.state === 'full_text' && isAbstractEvidence(level)) {
+      existing.state = level;
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+/**
+ * Format the muted notice above an assistant message when any paper is abstract_only/title_only.
+ * When `paperStates` is absent (history reload), derives states from `citations`.
+ */
+export function formatPaperStatesNotice(paperStates = [], citations = null) {
+  const sourceStates =
+    Array.isArray(paperStates) && paperStates.length > 0
+      ? paperStates
+      : derivePaperStatesFromCitations(citations);
+  if (sourceStates.length === 0) return null;
+  const usable = sourceStates.filter((ps) => ps && ps.state && ps.state !== 'missing');
   const affected = usable.filter((ps) => isAbstractEvidence(ps.state));
   if (affected.length === 0) return null;
 

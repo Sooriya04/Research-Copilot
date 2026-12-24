@@ -116,6 +116,12 @@ export function normalizeSseEvent(rawEvent, rawData) {
         papers: normalizePapersList(parsed.papers),
         skipped_papers: Array.isArray(parsed.skipped_papers) ? parsed.skipped_papers : [],
         paper_states: Array.isArray(parsed.paper_states) ? parsed.paper_states : [],
+        ...(typeof parsed.retrieval_mode === 'string'
+          ? { retrieval_mode: parsed.retrieval_mode }
+          : {}),
+        ...(typeof parsed.lexical_reason === 'string'
+          ? { lexical_reason: parsed.lexical_reason }
+          : {}),
       },
     };
   }
@@ -313,6 +319,49 @@ export async function parsePreStreamError(res) {
  */
 export async function runMockStream({ query = '', mode = 'auto', provider = 'agy', model = 'gemini-4-hydrogen-medium', signal, onEvent }) {
   const qLower = String(query).toLowerCase();
+
+  if (qLower.includes('mock lexical')) {
+    onEvent({
+      type: 'status',
+      payload: { stage: 'retrieving_paper', message: 'Embeddings unavailable — using keyword search' },
+    });
+    await waitMs(80, signal);
+    onEvent({
+      type: 'sources',
+      payload: {
+        mode_used: 'paper',
+        router_reason: 'mode: paper',
+        retrieval_mode: 'lexical',
+        lexical_reason: 'embedder_unavailable',
+        paper_ids: ['mock-p1'],
+        papers: [{ paper_id: 'mock-p1', paper_title: 'Indexed Paper One', paper_index: 1, chunks_used: 1 }],
+        citations: [
+          {
+            chunk_id: 'mock-lex-1',
+            paper_id: 'mock-p1',
+            paper_title: 'Indexed Paper One',
+            paper_index: 1,
+            page: 2,
+            section: 'Intro',
+            score: 0.72,
+            excerpt: 'Keyword-matched chunk.',
+            evidence_level: 'full_text',
+          },
+        ],
+        web_sources: [],
+      },
+    });
+    await waitMs(80, signal);
+    onEvent({
+      type: 'delta',
+      payload: { content: 'Based on keyword matching in the paper [p.2].' },
+    });
+    onEvent({
+      type: 'done',
+      payload: { status: 'completed', message_id: `mock-${Date.now()}`, provider, model },
+    });
+    return;
+  }
 
   if (qLower.includes('mock notfound')) {
     onEvent({
