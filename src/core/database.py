@@ -81,6 +81,8 @@ def migrate_sqlite_columns(sync_conn):
             cursor.execute("ALTER TABLE chunks ADD COLUMN embedding_model VARCHAR")
         if ch_cols and "embedding_dim" not in ch_cols:
             cursor.execute("ALTER TABLE chunks ADD COLUMN embedding_dim INTEGER")
+        if ch_cols and "embedding_blob" not in ch_cols:
+            cursor.execute("ALTER TABLE chunks ADD COLUMN embedding_blob BLOB")
         cursor.execute("PRAGMA table_info(papers)")
         p_cols = {row[1] for row in cursor.fetchall()}
         if p_cols and "embedding_state" not in p_cols:

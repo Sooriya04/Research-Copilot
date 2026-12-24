@@ -49,8 +49,28 @@ async def lifespan(app: FastAPI):
         await ingest_runner.start(recover_delay_s=5.0)
     except Exception as exc:
         logger.warning("[App] Failed to start ingest runner: %s", exc)
+    backfill_task = None
+    try:
+        from src.rag.vecstore import startup_backfill_blobs
+        backfill_task = asyncio.create_task(startup_backfill_blobs(delay_seconds=20.0))
+    except Exception as exc:
+        logger.warning("[App] Failed to schedule blob backfill task: %s", exc)
     yield
     logger.info("Shutting down Research Copilot API Server...")
+    if backfill_task is not None and not backfill_task.done():
+        backfill_task.cancel()
+    try:
+        from src.rag.warmup import get_warmup_manager
+        await get_warmup_manager().stop()
+    except Exception:
+        pass
+    try:
+        from src.rag.active_cache import get_active_paper_cache
+        ac = get_active_paper_cache()
+        if hasattr(ac, "_redis_manager") and hasattr(ac._redis_manager, "aclose"):
+            await ac._redis_manager.aclose()
+    except Exception:
+        pass
     if ingest_runner is not None:
         try:
             await ingest_runner.stop()

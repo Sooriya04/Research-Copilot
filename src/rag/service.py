@@ -447,7 +447,7 @@ class PaperRAGService:
                     if retrieved_chunks:
                         retrieval_source = retrieved_chunks[0].get("retrieval_source", "sqlite")
                         fetch_lat = retrieved_chunks[0].get("fetch_latency_ms", 0.0)
-                        if retrieval_source == "redis":
+                        if retrieval_source in ("redis", "memory"):
                             cache_hit = True
                             redis_lat = fetch_lat
                         else:

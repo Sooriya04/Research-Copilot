@@ -46,15 +46,20 @@ class Settings(BaseSettings):
     embedding_dim: int = 768
     embedding_batch_size: int = 16
     embedding_timeout_read: float = 30.0
+    embedding_store_json: bool = True
     rag_top_k: int = 5
     rag_chunk_size: int = 800
     rag_chunk_overlap: int = 150
+    rag_index_cache_mb: int = 256
+    rag_warm_max_papers: int = 40
+    rag_backfill_batch: int = 200
 
     # Redis Active Paper Cache Configuration
     redis_url: str = "redis://localhost:6379"
     redis_active_paper_ttl: int = 3600
     redis_html_cache_ttl: int = 604800
     redis_enabled: bool = True
+    redis_breaker_open_seconds: float = 10.0
 
     
     # Searqon External Web Research Configuration

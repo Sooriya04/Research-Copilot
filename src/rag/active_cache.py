@@ -24,44 +24,108 @@ class ActivePaperCache:
     def __init__(
         self,
         redis_client: Optional[Any] = None,
+        binary_redis_client: Optional[Any] = None,
         ttl_seconds: Optional[int] = None,
         enabled: Optional[bool] = None,
+        redis_manager: Optional[Any] = None,
     ):
         self.enabled = getattr(settings, "redis_enabled", True) if enabled is None else enabled
         self.ttl = ttl_seconds or getattr(settings, "redis_active_paper_ttl", 3600)
         self._custom_client = redis_client
-        self._client: Optional[Any] = None
-        self._connection_failed: bool = False
+        self._custom_binary_client = binary_redis_client
+        if redis_manager is not None:
+            self._redis_manager = redis_manager
+        else:
+            from src.rag.redis_client import RecoveringRedisClient
+            self._redis_manager = RecoveringRedisClient(
+                enabled=self.enabled,
+                text_client=redis_client,
+                binary_client=binary_redis_client,
+            )
+
+    @property
+    def _client(self) -> Optional[Any]:
+        return self._redis_manager._text
+
+    @property
+    def _connection_failed(self) -> bool:
+        return self._redis_manager._state == "open"
+
+    @_connection_failed.setter
+    def _connection_failed(self, val: bool) -> None:
+        if val:
+            self._redis_manager.record_failure("marked failed")
+        else:
+            self._redis_manager.record_success()
 
     async def get_client(self) -> Optional[Any]:
-        """Obtain or lazily establish Redis async connection."""
-        if not self.enabled or aioredis is None:
+        """Obtain or lazily establish recovering Redis async text client."""
+        if not self.enabled:
             return None
         if self._custom_client is not None:
             return self._custom_client
-        if self._client is not None:
-            return self._client
-        if self._connection_failed:
+        return await self._redis_manager.get_text_client()
+
+    async def get_binary_client(self) -> Optional[Any]:
+        """Obtain or lazily establish recovering Redis async binary client (decode_responses=False)."""
+        if not self.enabled:
+            return None
+        if self._custom_binary_client is not None:
+            return self._custom_binary_client
+        return await self._redis_manager.get_binary_client()
+
+    def _emb_key(self, paper_id: str, v_hash: str) -> str:
+        return f"paper:{paper_id}:emb:{v_hash}"
+
+    def _emb_meta_key(self, paper_id: str, v_hash: str) -> str:
+        return f"paper:{paper_id}:emb:meta:{v_hash}"
+
+    async def get_binary_embeddings(self, paper_id: str, v_hash: str) -> Optional[Dict[str, Any]]:
+        """Fetch binary float32 matrix bytes + JSON meta for a specific version hash."""
+        bin_cli = await self.get_binary_client()
+        if not bin_cli:
+            return None
+        try:
+            raw_bytes = await bin_cli.get(self._emb_key(paper_id, v_hash))
+            raw_meta = await bin_cli.get(self._emb_meta_key(paper_id, v_hash))
+            if raw_bytes is None or raw_meta is None:
+                return None
+            meta = json.loads(raw_meta.decode("utf-8") if isinstance(raw_meta, (bytes, bytearray)) else raw_meta)
+            return {"bytes": bytes(raw_bytes), "meta": meta}
+        except Exception as e:
+            self._redis_manager.record_failure(e)
             return None
 
+    async def set_binary_embeddings(
+        self,
+        paper_id: str,
+        version_hash: str,
+        matrix: Any,
+        chunk_ids: List[str],
+        dim: int,
+        model: Optional[str],
+        eligible_mask: List[int],
+        version: List[Any],
+    ) -> bool:
+        """Store float32 matrix bytes and metadata under versioned binary Redis keys."""
+        bin_cli = await self.get_binary_client()
+        if not bin_cli:
+            return False
         try:
-            url = getattr(settings, "redis_url", "redis://localhost:6379")
-            client = aioredis.from_url(
-                url,
-                encoding="utf-8",
-                decode_responses=True,
-                socket_timeout=1.5,
-                socket_connect_timeout=1.5,
-            )
-            # Probe connection
-            await client.ping()
-            self._client = client
-            logger.info("[ActivePaperCache] Connected to Redis at %s", url)
-            return self._client
+            raw_bytes = matrix.astype("<f4", copy=False).tobytes() if matrix is not None and matrix.size > 0 else b""
+            meta_bytes = json.dumps({
+                "chunk_ids": chunk_ids,
+                "dim": dim,
+                "model": model,
+                "eligible_mask": eligible_mask,
+                "version": version,
+            }).encode("utf-8")
+            await bin_cli.set(self._emb_key(paper_id, version_hash), raw_bytes, ex=self.ttl)
+            await bin_cli.set(self._emb_meta_key(paper_id, version_hash), meta_bytes, ex=self.ttl)
+            return True
         except Exception as e:
-            self._connection_failed = True
-            logger.warning("[ActivePaperCache] Redis unavailable (%s). Falling back seamlessly to SQLite.", e)
-            return None
+            self._redis_manager.record_failure(e)
+            return False
 
     def _meta_key(self, paper_id: str) -> str:
         return f"paper:{paper_id}:metadata"
@@ -383,6 +447,7 @@ class ActivePaperCache:
             "cached_at": time.time(),
         }
 
+        # Text chunk cache no longer stores embedding vectors (stored in binary keys instead)
         chunks_data = [
             {
                 "chunk_id": c.id,
@@ -392,7 +457,6 @@ class ActivePaperCache:
                 "page_number": c.page_number,
                 "section": c.section,
                 "token_count": c.token_count,
-                "embedding_json": c.embedding_json,
                 "embedding_model": getattr(c, "embedding_model", None),
                 "embedding_dim": getattr(c, "embedding_dim", None),
                 "metadata": c.metadata_json or {},
@@ -431,7 +495,13 @@ class ActivePaperCache:
         return meta_data
 
     async def invalidate_paper(self, paper_id: str) -> bool:
-        """Evict paper keys from Redis cache to prevent stale context."""
+        """Evict paper keys (text + binary emb*) from Redis and invalidate in-process PaperIndex."""
+        try:
+            from src.rag.index_cache import invalidate_index
+            invalidate_index(paper_id)
+        except Exception:
+            pass
+
         client = await self.get_client()
         if not client:
             return False
@@ -444,6 +514,14 @@ class ActivePaperCache:
                 self._reproduction_map_key(paper_id),
             ]
             await client.delete(*keys)
+
+            # Evict all versioned binary embedding keys matching paper:{id}:emb*
+            bin_cli = await self.get_binary_client()
+            if bin_cli and hasattr(bin_cli, "scan_iter"):
+                pattern = f"paper:{paper_id}:emb*"
+                emb_keys = [k async for k in bin_cli.scan_iter(match=pattern)]
+                if emb_keys:
+                    await bin_cli.delete(*emb_keys)
 
             active = await self.get_active_paper_id()
             if active == paper_id:

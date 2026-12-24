@@ -135,8 +135,13 @@ async def reembed_paper(
                             "message": f"Expected {len(chunks)} vectors, got {len(vectors)}.",
                         }
 
+                    from src.core.config import settings as _cfg
+                    from src.rag.vecstore import vec_to_blob
+                    store_json = bool(getattr(_cfg, "embedding_store_json", True))
+
                     for chunk, vec in zip(chunks, vectors):
-                        chunk.embedding_json = vec
+                        chunk.embedding_json = vec if store_json else None
+                        chunk.embedding_blob = vec_to_blob(vec)
                         chunk.embedding_model = model_name
                         chunk.embedding_dim = len(vec)
 

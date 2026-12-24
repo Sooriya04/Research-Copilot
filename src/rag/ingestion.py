@@ -611,7 +611,11 @@ class PaperIngestionService:
         # 3. Remove previous chunks for this paper
         await db.execute(delete(PaperChunkModel).where(PaperChunkModel.paper_id == paper_id))
 
-        # 4. Insert new chunk records with tagged embeddings (or NULL when lexical_only)
+        # 4. Insert new chunk records with tagged embeddings (dual-write blob + optional JSON)
+        from src.core.config import settings as _cfg
+        from src.rag.vecstore import vec_to_blob
+        store_json = bool(getattr(_cfg, "embedding_store_json", True))
+
         stored_emb_count = 0
         for i, c in enumerate(chunks):
             emb = embeddings[i] if i < len(embeddings) else None
@@ -626,7 +630,8 @@ class PaperIngestionService:
                 page_number=c.page_number,
                 section=c.section,
                 token_count=c.token_count,
-                embedding_json=emb if has_vec else None,
+                embedding_json=(emb if (has_vec and store_json) else None),
+                embedding_blob=(vec_to_blob(emb) if has_vec else None),
                 embedding_model=emb_model if has_vec else None,
                 embedding_dim=len(emb) if has_vec else None,
                 metadata_json=c.metadata,

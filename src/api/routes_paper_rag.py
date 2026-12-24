@@ -468,3 +468,68 @@ async def bulk_reembed_endpoint(
     queued = await queue_stale_reembeds()
     return {"queued": queued, "scope": req.scope}
 
+
+@router.post("/api/v1/rag/backfill-blobs")
+@router.post("/rag/backfill-blobs")
+async def backfill_blobs_endpoint():
+    """Idempotently convert chunks.embedding_json -> embedding_blob (skips legacy-unverified)."""
+    from src.rag.vecstore import backfill_blobs
+    return await backfill_blobs()
+
+
+@router.post("/api/v1/workspaces/{workspace_id}/activate")
+@router.post("/workspaces/{workspace_id}/activate")
+async def activate_workspace_endpoint(workspace_id: str):
+    """Mark a workspace active and sequentially warm its PaperIndex entries in the background."""
+    from src.rag.warmup import get_warmup_manager
+    res = await get_warmup_manager().activate(workspace_id)
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=res)
+
+
+@router.get("/api/v1/rag/cache-status")
+@router.get("/rag/cache-status")
+async def get_rag_cache_status_endpoint():
+    """Report in-process index LRU stats, Redis binary cache/breaker state, active workspace warm-up, and blob backfill remaining. Never 500."""
+    from src.rag.index_cache import get_index_cache
+    from src.rag.vecstore import count_remaining_backfill
+    from src.rag.warmup import get_warmup_manager
+
+    try:
+        mem_stats = get_index_cache().stats()
+    except Exception:
+        mem_stats = {"papers": 0, "bytes": 0, "budget_bytes": 0, "hits": 0, "misses": 0, "evictions": 0}
+
+    redis_info: Dict[str, Any] = {"available": False, "breaker": "open", "binary_keys": 0}
+    try:
+        mgr = active_cache._redis_manager
+        st = mgr.get_status()
+        binary_keys = 0
+        bin_cli = await active_cache.get_binary_client()
+        if bin_cli and hasattr(bin_cli, "scan_iter"):
+            async for _ in bin_cli.scan_iter(match="paper:*:emb:*"):
+                binary_keys += 1
+        redis_info = {
+            "available": bool(st.get("available")),
+            "breaker": st.get("breaker", "open"),
+            "binary_keys": binary_keys,
+        }
+    except Exception:
+        pass
+
+    try:
+        ws_info = get_warmup_manager().status()
+    except Exception:
+        ws_info = {"id": None, "warmed": 0, "total": 0, "running": False, "last_warm_ms": None}
+
+    try:
+        remaining = await count_remaining_backfill()
+    except Exception:
+        remaining = 0
+
+    return {
+        "memory": mem_stats,
+        "redis": redis_info,
+        "active_workspace": ws_info,
+        "backfill": {"remaining": remaining},
+    }
+

@@ -174,7 +174,7 @@ async def test_active_paper_retrieval_and_timing_metrics():
         )
 
         assert response.cache_hit is True
-        assert response.retrieval_source == "redis"
+        assert response.retrieval_source in ("redis", "memory")
         assert response.redis_latency_ms >= 0.0
         assert response.total_latency_ms > 0.0
 

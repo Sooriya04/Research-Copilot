@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Integer, SmallInteger, Float, Text, Boolean, DateTime, ForeignKey, JSON, Index
+from sqlalchemy import Column, String, Integer, SmallInteger, Float, Text, Boolean, DateTime, ForeignKey, JSON, Index, LargeBinary
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -195,6 +195,7 @@ class PaperChunkModel(Base):
     section = Column(String, default="General", index=True)
     token_count = Column(Integer, default=0)
     embedding_json = Column(JSON, nullable=True)
+    embedding_blob = Column(LargeBinary, nullable=True)
     embedding_model = Column(String, nullable=True)
     embedding_dim = Column(Integer, nullable=True)
     metadata_json = Column(JSON, default=dict)
