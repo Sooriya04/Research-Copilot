@@ -401,3 +401,73 @@ async def test_delete_returns_409_when_locked_and_logs_resolve_failure(tmp_path,
         assert any("Failed to resolve paper 'p_del' on delete" in rec.message for rec in caplog.records)
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_global_semaphore_released_during_429_sleep(tmp_path):
+    app, engine, factory = _make_app(tmp_path)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with factory() as db:
+        db.add(PaperDocumentModel(id="p_sem", title="Semaphore Paper", abstract="Abstract text."))
+        await db.commit()
+
+    sleep_entered = asyncio.Event()
+    allow_sleep_finish = asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def _controlled_sleep(delay, *args, **kwargs):
+        if delay >= 0.5:
+            sleep_entered.set()
+            await allow_sleep_finish.wait()
+            return
+        await real_sleep(delay, *args, **kwargs)
+
+    attempts = 0
+
+    async def _rate_limited_once(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RateLimitError("429 slow down")
+        return json.dumps({"summary": "OK.", "detail": "- Detail [p.1 · Abstract]."}), None
+
+    prov = MagicMock()
+    prov.complete_ex = _rate_limited_once
+
+    async def _consume():
+        async with factory() as db:
+            return [
+                ev async for ev in svc.analyze_paper_stream(
+                    db=db,
+                    canonical_id="p_sem",
+                    paper_title="Semaphore Paper",
+                    abstract_text="Abstract text.",
+                    fields=["objective"],
+                    force=True,
+                    provider_id="groq",
+                    model_name="m",
+                    provider=prov,
+                    retriever=MagicMock(),
+                    rate_retry_delay_s=0.5,
+                )
+            ]
+
+    with patch("src.analysis.service.asyncio.sleep", side_effect=_controlled_sleep):
+        task = asyncio.create_task(_consume())
+        await asyncio.wait_for(sleep_entered.wait(), timeout=2.0)
+
+        # While field is sleeping on 429, both global semaphore slots (size 2) must be available
+        sem = svc._get_global_semaphore()
+        await asyncio.wait_for(sem.acquire(), timeout=0.5)
+        await asyncio.wait_for(sem.acquire(), timeout=0.5)
+        sem.release()
+        sem.release()
+
+        allow_sleep_finish.set()
+        evs = await asyncio.wait_for(task, timeout=2.0)
+
+    assert attempts == 2
+    assert evs[-1][0] == "done" and evs[-1][1]["status"] == "completed"
+    await engine.dispose()

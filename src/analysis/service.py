@@ -520,33 +520,36 @@ async def analyze_paper_stream(
         async with req_sem:
             if abort_event.is_set():
                 return fk, {}, None
-            async with global_sem:
+            ev_chunks = evidence_by_field[fk]
+            try:
+                messages = build_field_messages(
+                    fk,
+                    ev_chunks,
+                    paper_title=paper_title,
+                    provider_id=provider_id,
+                    model_name=model_name,
+                )
+            except ChatError as b_err:
+                return fk, {
+                    "key": fk,
+                    "status": "failed",
+                    "summary": None,
+                    "detail": None,
+                    "citations": [],
+                    "evidence_level": evidence_level,
+                    "error_code": b_err.code.value,
+                    "error_message": b_err.message[:MAX_ERROR_CHARS],
+                }, None
+
+            raw = ""
+            last_err: Optional[ChatError] = None
+            for attempt in range(2):
                 if abort_event.is_set():
                     return fk, {}, None
-                ev_chunks = evidence_by_field[fk]
-                try:
-                    messages = build_field_messages(
-                        fk,
-                        ev_chunks,
-                        paper_title=paper_title,
-                        provider_id=provider_id,
-                        model_name=model_name,
-                    )
-                except ChatError as b_err:
-                    return fk, {
-                        "key": fk,
-                        "status": "failed",
-                        "summary": None,
-                        "detail": None,
-                        "citations": [],
-                        "evidence_level": evidence_level,
-                        "error_code": b_err.code.value,
-                        "error_message": b_err.message[:MAX_ERROR_CHARS],
-                    }, None
-
-                raw = ""
-                last_err: Optional[ChatError] = None
-                for attempt in range(2):
+                should_retry = False
+                async with global_sem:
+                    if abort_event.is_set():
+                        return fk, {}, None
                     try:
                         raw = await _call_provider_once(provider, messages, model_name)
                         last_err = None
@@ -557,58 +560,60 @@ async def analyze_paper_stream(
                         chat_err = classify_provider_exception(exc, provider_id)
                         last_err = chat_err
                         if chat_err.code == ChatErrorCode.rate_limited and attempt == 0:
-                            await asyncio.sleep(rate_retry_delay_s)
-                            continue
-                        break
+                            should_retry = True
+                if should_retry:
+                    await asyncio.sleep(rate_retry_delay_s)
+                    continue
+                break
 
-                if last_err is not None:
-                    # Fatal bad_key / provider_unavailable before any field succeeded aborts the run
-                    if not completed_any and last_err.code in (
-                        ChatErrorCode.bad_key,
-                        ChatErrorCode.provider_unavailable,
-                    ):
-                        fatal_error = last_err
-                        abort_event.set()
-                        return fk, {}, last_err
-                    return fk, {
-                        "key": fk,
-                        "status": "failed",
-                        "summary": None,
-                        "detail": None,
-                        "citations": [],
-                        "evidence_level": evidence_level,
-                        "error_code": last_err.code.value,
-                        "error_message": last_err.message[:MAX_ERROR_CHARS],
-                    }, None
-
-                summary, detail, parse_err = parse_analysis_output(raw)
-                if parse_err or not detail:
-                    return fk, {
-                        "key": fk,
-                        "status": "failed",
-                        "summary": None,
-                        "detail": None,
-                        "citations": [],
-                        "evidence_level": evidence_level,
-                        "error_code": parse_err or "empty_output",
-                        "error_message": "Provider returned empty output.",
-                    }, None
-
-                clean_detail, citations = validate_and_extract_citations(
-                    detail,
-                    ev_chunks,
-                    paper_id=canonical_id,
-                    paper_title=paper_title,
-                    evidence_level=evidence_level,
-                )
+            if last_err is not None:
+                # Fatal bad_key / provider_unavailable before any field succeeded aborts the run
+                if not completed_any and last_err.code in (
+                    ChatErrorCode.bad_key,
+                    ChatErrorCode.provider_unavailable,
+                ):
+                    fatal_error = last_err
+                    abort_event.set()
+                    return fk, {}, last_err
                 return fk, {
                     "key": fk,
-                    "status": "done",
-                    "summary": summary or "",
-                    "detail": clean_detail,
-                    "citations": citations,
+                    "status": "failed",
+                    "summary": None,
+                    "detail": None,
+                    "citations": [],
                     "evidence_level": evidence_level,
+                    "error_code": last_err.code.value,
+                    "error_message": last_err.message[:MAX_ERROR_CHARS],
                 }, None
+
+            summary, detail, parse_err = parse_analysis_output(raw)
+            if parse_err or not detail:
+                return fk, {
+                    "key": fk,
+                    "status": "failed",
+                    "summary": None,
+                    "detail": None,
+                    "citations": [],
+                    "evidence_level": evidence_level,
+                    "error_code": parse_err or "empty_output",
+                    "error_message": "Provider returned empty output.",
+                }, None
+
+            clean_detail, citations = validate_and_extract_citations(
+                detail,
+                ev_chunks,
+                paper_id=canonical_id,
+                paper_title=paper_title,
+                evidence_level=evidence_level,
+            )
+            return fk, {
+                "key": fk,
+                "status": "done",
+                "summary": summary or "",
+                "detail": clean_detail,
+                "citations": citations,
+                "evidence_level": evidence_level,
+            }, None
 
     tasks = [
         asyncio.create_task(_run_field(idx, fk))
