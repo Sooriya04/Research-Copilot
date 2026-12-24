@@ -20,6 +20,7 @@ import { getPaperIdentity } from '../utils/researchState';
 import { useIngestStatus } from '../components/chat/ingestStatus';
 import PaperStatusBadge from '../components/chat/PaperStatusBadge';
 import MarkdownRenderer from '../components/common/MarkdownRenderer';
+import '../styles/analysis.css';
 import {
   ANALYSIS_FIELDS,
   ANALYSIS_FIELD_KEYS,
@@ -300,9 +301,9 @@ export default function AnalysisView() {
 
   if (visiblePapers.length === 0) {
     return (
-      <div style={{ padding: '48px 24px', textAlign: 'center', maxWidth: 520, margin: '0 auto' }}>
-        <h2 style={{ fontSize: 20, fontWeight: 600, marginBottom: 8 }}>Paper Analysis</h2>
-        <p style={{ color: 'var(--text-muted, #888)', marginBottom: 20 }}>
+      <div className="analysis-empty">
+        <h2 className="analysis-empty-title">Paper Analysis</h2>
+        <p className="analysis-empty-subtitle">
           Select papers in Discover or Library to analyze them.
         </p>
         <button
@@ -310,19 +311,19 @@ export default function AnalysisView() {
           className="btn btn-primary"
           onClick={() => navigate('/library')}
         >
-          Go to Library <ArrowRight size={14} style={{ marginLeft: 6 }} />
+          Go to Library <ArrowRight size={14} className="analysis-icon-trailing" />
         </button>
       </div>
     );
   }
 
   return (
-    <div style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>
+    <div className="analysis-page">
       {/* Toolbar */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, justifyContent: 'space-between' }}>
+      <div className="analysis-toolbar">
         <div>
-          <h1 style={{ fontSize: 18, fontWeight: 600, margin: 0 }}>Paper Analysis</h1>
-          <div style={{ fontSize: 12, color: 'var(--text-muted, #888)', marginTop: 2 }}>
+          <h1 className="analysis-title">Paper Analysis</h1>
+          <div className="analysis-subtitle">
             {providerSel.provider
               ? `Using ${providerSel.provider}${providerSel.model ? ` · ${providerSel.model}` : ''}`
               : 'Using default provider'}
@@ -330,15 +331,7 @@ export default function AnalysisView() {
             <button
               type="button"
               onClick={() => navigate('/chat')}
-              style={{
-                background: 'none',
-                border: 'none',
-                padding: 0,
-                color: 'var(--accent-primary, #4f8cff)',
-                cursor: 'pointer',
-                fontSize: 12,
-                textDecoration: 'underline',
-              }}
+              className="analysis-link-btn"
             >
               Change in chat
             </button>
@@ -346,10 +339,10 @@ export default function AnalysisView() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+        <div className="analysis-actions">
           {running ? (
             <button type="button" className="btn btn-secondary" onClick={handleStop}>
-              <Square size={13} style={{ marginRight: 5 }} /> Stop
+              <Square size={13} className="analysis-icon-leading" /> Stop
             </button>
           ) : (
             <button
@@ -358,7 +351,7 @@ export default function AnalysisView() {
               disabled={!analysisAvailable}
               onClick={handleAnalyzeAll}
             >
-              <Play size={13} style={{ marginRight: 5 }} /> Analyze all
+              <Play size={13} className="analysis-icon-leading" /> Analyze all
             </button>
           )}
           <button
@@ -367,7 +360,7 @@ export default function AnalysisView() {
             disabled={!hasAnyAnalyzed}
             onClick={handleCopyMarkdown}
           >
-            {copiedKey === 'md' ? <Check size={13} style={{ marginRight: 5 }} /> : <Copy size={13} style={{ marginRight: 5 }} />}
+            {copiedKey === 'md' ? <Check size={13} className="analysis-icon-leading" /> : <Copy size={13} className="analysis-icon-leading" />}
             {copiedKey === 'md' ? 'Copied' : 'Copy as Markdown'}
           </button>
           <button
@@ -376,84 +369,53 @@ export default function AnalysisView() {
             disabled={!hasAnyAnalyzed}
             onClick={handleDownloadMarkdown}
           >
-            <Download size={13} style={{ marginRight: 5 }} /> Download .md
+            <Download size={13} className="analysis-icon-leading" /> Download .md
           </button>
         </div>
       </div>
 
       {!analysisAvailable && (
-        <div
-          role="alert"
-          style={{
-            padding: '10px 14px',
-            borderRadius: 8,
-            border: '1px solid var(--border-color, #333)',
-            background: 'var(--bg-secondary, #1a1a1a)',
-            fontSize: 13,
-          }}
-        >
+        <div role="alert" className="analysis-alert">
           Analysis isn&apos;t available on this backend.
         </div>
       )}
 
       {fatalError && (
-        <div
-          role="alert"
-          style={{
-            padding: '10px 14px',
-            borderRadius: 8,
-            border: '1px solid #d97706',
-            background: 'var(--bg-secondary, #1a1a1a)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            fontSize: 13,
-          }}
-        >
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div role="alert" className="analysis-alert analysis-alert--fatal">
+          <span className="analysis-alert-msg">
             <AlertTriangle size={15} /> {fatalError.message}
           </span>
           <button type="button" className="btn btn-secondary" onClick={() => navigate('/settings')}>
-            <Settings size={13} style={{ marginRight: 5 }} /> Configure providers
+            <Settings size={13} className="analysis-icon-leading" /> Configure providers
           </button>
         </div>
       )}
 
       {statusLine && (
-        <div style={{ fontSize: 12, color: 'var(--text-muted, #888)' }} aria-live="polite">
+        <div className="analysis-status-line" aria-live="polite">
           {statusLine}
         </div>
       )}
 
       {/* Desktop horizontal table / Mobile accordion */}
       {isMobile ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="analysis-mobile-list">
           {visiblePapers.map((p) => {
             const pid = getPaperIdentity(p);
             const row = resultsMap[pid];
             const ingestState = ingestStatusMap instanceof Map ? ingestStatusMap.get(pid)?.state : null;
             const stale = shouldShowStaleNudge(row, ingestState);
             return (
-              <details
-                key={pid}
-                open
-                style={{
-                  border: '1px solid var(--border-color, #333)',
-                  borderRadius: 10,
-                  padding: 12,
-                  background: 'var(--bg-secondary, #161616)',
-                }}
-              >
-                <summary style={{ fontWeight: 600, cursor: 'pointer', marginBottom: 8 }}>
+              <details key={pid} open className="analysis-mobile-card">
+                <summary className="analysis-mobile-summary">
                   {p.title || pid}
                 </summary>
                 {stale && (
-                  <div style={{ fontSize: 11, color: '#d97706', marginBottom: 6 }}>
+                  <div className="analysis-stale-nudge analysis-stale-nudge--mobile">
                     Re-analyze with full text
                   </div>
                 )}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="analysis-mobile-fields">
                   {ANALYSIS_FIELDS.map((f) => {
                     const cell = row?.fields?.[f.key] || null;
                     const vm = getCellViewModel(cell, pendingMap[pid]?.has(f.key));
@@ -462,20 +424,12 @@ export default function AnalysisView() {
                         key={f.key}
                         type="button"
                         onClick={(e) => openCellDrawer(pid, f.key, e.currentTarget)}
-                        style={{
-                          textAlign: 'left',
-                          padding: '8px 10px',
-                          borderRadius: 6,
-                          border: '1px solid var(--border-color, #2a2a2a)',
-                          background: 'var(--bg-primary, #111)',
-                          color: 'inherit',
-                          cursor: 'pointer',
-                        }}
+                        className="analysis-mobile-field-btn"
                       >
-                        <div style={{ fontSize: 11, color: 'var(--text-muted, #888)', fontWeight: 600 }}>
+                        <div className="analysis-mobile-field-label">
                           {f.number}. {f.title}
                         </div>
-                        <div style={{ fontSize: 12, marginTop: 2 }}>{vm.text}</div>
+                        <div className="analysis-mobile-field-text">{vm.text}</div>
                       </button>
                     );
                   })}
@@ -485,50 +439,13 @@ export default function AnalysisView() {
           })}
         </div>
       ) : (
-        <div
-          style={{
-            overflowX: 'auto',
-            border: '1px solid var(--border-color, #333)',
-            borderRadius: 10,
-          }}
-        >
-          <table
-            style={{
-              width: '100%',
-              minWidth: 1400,
-              borderCollapse: 'collapse',
-              fontSize: 13,
-            }}
-          >
+        <div className="analysis-table-wrap">
+          <table className="analysis-table">
             <thead>
-              <tr style={{ background: 'var(--bg-secondary, #1a1a1a)' }}>
-                <th
-                  style={{
-                    position: 'sticky',
-                    left: 0,
-                    zIndex: 2,
-                    background: 'var(--bg-secondary, #1a1a1a)',
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    minWidth: 240,
-                    borderBottom: '1px solid var(--border-color, #333)',
-                    borderRight: '1px solid var(--border-color, #333)',
-                  }}
-                >
-                  Research Paper
-                </th>
+              <tr className="analysis-thead-row">
+                <th className="analysis-th-paper">Research Paper</th>
                 {ANALYSIS_FIELDS.map((f) => (
-                  <th
-                    key={f.key}
-                    style={{
-                      textAlign: 'left',
-                      padding: '10px 12px',
-                      minWidth: 200,
-                      borderBottom: '1px solid var(--border-color, #333)',
-                      fontWeight: 600,
-                      fontSize: 12,
-                    }}
-                  >
+                  <th key={f.key} className="analysis-th-field">
                     {f.number}. {f.title}
                   </th>
                 ))}
@@ -542,55 +459,43 @@ export default function AnalysisView() {
                 const stale = shouldShowStaleNudge(row, ingestItem?.state);
                 const rErr = rowErrors[pid];
                 return (
-                  <tr key={pid} style={{ borderBottom: '1px solid var(--border-color, #2a2a2a)' }}>
-                    <td
-                      style={{
-                        position: 'sticky',
-                        left: 0,
-                        zIndex: 1,
-                        background: 'var(--bg-primary, #121212)',
-                        padding: '10px 12px',
-                        verticalAlign: 'top',
-                        borderRight: '1px solid var(--border-color, #333)',
-                      }}
-                    >
-                      <div style={{ fontWeight: 600, lineHeight: 1.35, marginBottom: 4 }}>
+                  <tr key={pid} className="analysis-tr">
+                    <td className="analysis-td-paper">
+                      <div className="analysis-paper-title">
                         {p.title || pid}
                       </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 11, color: 'var(--text-muted, #888)' }}>
+                      <div className="analysis-paper-meta">
                         {p.year && <span>{p.year}</span>}
                         <PaperStatusBadge statusItem={ingestItem} isSelected />
                         {row?.evidenceLevel === 'abstract_only' && (
-                          <span style={{ padding: '1px 6px', borderRadius: 4, border: '1px solid var(--border-color, #444)' }}>
-                            Abstract only
-                          </span>
+                          <span className="analysis-badge-abstract">Abstract only</span>
                         )}
                       </div>
                       {stale && (
-                        <div style={{ fontSize: 11, color: '#d97706', marginTop: 4 }}>
+                        <div className="analysis-stale-nudge">
                           Re-analyze with full text
                         </div>
                       )}
                       {rErr && (
-                        <div style={{ fontSize: 11, color: '#ef4444', marginTop: 4 }}>
+                        <div className="analysis-row-error">
                           {rErr.message}
                           {rErr.code === 'paper_not_found' && (
                             <button
                               type="button"
                               onClick={() => removeSelectedPaper?.(pid)}
-                              style={{ marginLeft: 6, background: 'none', border: 'none', color: 'inherit', textDecoration: 'underline', cursor: 'pointer', fontSize: 11 }}
+                              className="analysis-row-remove-btn"
                             >
                               Remove from selection
                             </button>
                           )}
                         </div>
                       )}
-                      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                      <div className="analysis-row-actions">
                         <button
                           type="button"
                           disabled={!analysisAvailable || running}
                           onClick={() => handleRunSingle(pid, { force: false })}
-                          style={{ fontSize: 11, padding: '3px 7px', borderRadius: 5, border: '1px solid var(--border-color, #444)', background: 'transparent', color: 'inherit', cursor: 'pointer' }}
+                          className="analysis-mini-btn analysis-mini-btn--wide"
                         >
                           Analyze
                         </button>
@@ -599,7 +504,7 @@ export default function AnalysisView() {
                           disabled={!analysisAvailable || running}
                           onClick={() => handleRunSingle(pid, { force: true })}
                           title="Re-analyze all fields"
-                          style={{ fontSize: 11, padding: '3px 6px', borderRadius: 5, border: '1px solid var(--border-color, #444)', background: 'transparent', color: 'inherit', cursor: 'pointer' }}
+                          className="analysis-mini-btn"
                         >
                           <RotateCcw size={11} />
                         </button>
@@ -608,7 +513,7 @@ export default function AnalysisView() {
                           disabled={!row || running}
                           onClick={() => handleDeleteRow(pid)}
                           title="Delete analysis"
-                          style={{ fontSize: 11, padding: '3px 6px', borderRadius: 5, border: '1px solid var(--border-color, #444)', background: 'transparent', color: 'inherit', cursor: 'pointer' }}
+                          className="analysis-mini-btn"
                         >
                           <Trash2 size={11} />
                         </button>
@@ -619,14 +524,7 @@ export default function AnalysisView() {
                       const cell = row?.fields?.[f.key] || null;
                       const vm = getCellViewModel(cell, pendingMap[pid]?.has(f.key));
                       return (
-                        <td
-                          key={f.key}
-                          style={{
-                            padding: '10px 12px',
-                            verticalAlign: 'top',
-                            borderRight: '1px solid var(--border-color, #222)',
-                          }}
-                        >
+                        <td key={f.key} className="analysis-td-cell">
                           <div
                             role="button"
                             tabIndex={0}
@@ -637,21 +535,21 @@ export default function AnalysisView() {
                                 openCellDrawer(pid, f.key, e.currentTarget);
                               }
                             }}
-                            style={{ cursor: 'pointer', minHeight: 56 }}
+                            className="analysis-cell-btn"
                           >
                             {vm.kind === 'pending' && (
-                              <span style={{ color: 'var(--text-muted, #888)', fontSize: 12 }}>
+                              <span className="analysis-cell-pending">
                                 Analyzing…
                               </span>
                             )}
                             {vm.kind === 'empty' && (
-                              <div style={{ color: 'var(--text-muted, #777)', fontSize: 12 }}>
+                              <div className="analysis-cell-empty">
                                 —
                               </div>
                             )}
                             {vm.kind === 'failed' && (
-                              <div style={{ color: '#ef4444', fontSize: 12 }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                              <div className="analysis-cell-failed">
+                                <div className="analysis-cell-failed-row">
                                   <AlertTriangle size={12} /> {vm.text}
                                 </div>
                                 <button
@@ -661,23 +559,14 @@ export default function AnalysisView() {
                                     e.stopPropagation();
                                     handleRunSingle(pid, { fields: [f.key], force: true });
                                   }}
-                                  style={{ marginTop: 4, fontSize: 11, padding: '2px 6px', borderRadius: 4, border: '1px solid #ef4444', background: 'transparent', color: '#ef4444', cursor: 'pointer' }}
+                                  className="analysis-retry-btn"
                                 >
                                   Retry
                                 </button>
                               </div>
                             )}
                             {vm.kind === 'done' && (
-                              <div
-                                style={{
-                                  display: '-webkit-box',
-                                  WebkitLineClamp: 4,
-                                  WebkitBoxOrient: 'vertical',
-                                  overflow: 'hidden',
-                                  lineHeight: 1.45,
-                                  fontSize: 12.5,
-                                }}
-                              >
+                              <div className="analysis-cell-done">
                                 {vm.text}
                               </div>
                             )}
@@ -701,35 +590,21 @@ export default function AnalysisView() {
               setDrawer(null);
               lastTriggerRef.current?.focus?.();
             }}
-            style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 40 }}
+            className="analysis-drawer-backdrop"
           />
           <aside
             ref={drawerRef}
             role="dialog"
             aria-modal="true"
             aria-label={`${activeFieldMeta.title} detail`}
-            style={{
-              position: 'fixed',
-              top: 0,
-              right: 0,
-              bottom: 0,
-              width: 'min(480px, 100vw)',
-              background: 'var(--bg-primary, #121212)',
-              borderLeft: '1px solid var(--border-color, #333)',
-              zIndex: 50,
-              display: 'flex',
-              flexDirection: 'column',
-              padding: 20,
-              overflowY: 'auto',
-              gap: 14,
-            }}
+            className="analysis-drawer"
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+            <div className="analysis-drawer-header">
               <div>
-                <div style={{ fontSize: 11, color: 'var(--text-muted, #888)' }}>
+                <div className="analysis-drawer-paper">
                   {activePaper?.title || drawer.paperId}
                 </div>
-                <h2 style={{ fontSize: 17, fontWeight: 600, margin: '4px 0 0' }}>
+                <h2 className="analysis-drawer-title">
                   {activeFieldMeta.number}. {activeFieldMeta.title}
                 </h2>
               </div>
@@ -741,19 +616,19 @@ export default function AnalysisView() {
                   setDrawer(null);
                   lastTriggerRef.current?.focus?.();
                 }}
-                style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 4 }}
+                className="analysis-drawer-close"
               >
                 <X size={18} />
               </button>
             </div>
 
             {activeCell?.evidenceLevel === 'abstract_only' && (
-              <div style={{ fontSize: 12, color: 'var(--text-muted, #888)' }}>
+              <div className="analysis-drawer-note">
                 Based on abstract only (full text not indexed yet).
               </div>
             )}
 
-            <div style={{ flex: 1, lineHeight: 1.6, fontSize: 14 }}>
+            <div className="analysis-drawer-body">
               {activeCell?.status === 'done' && activeCell.detail ? (
                 <MarkdownRenderer
                   content={activeCell.detail}
@@ -764,22 +639,22 @@ export default function AnalysisView() {
                   }
                 />
               ) : activeCell?.status === 'failed' ? (
-                <div style={{ color: '#ef4444' }}>
+                <div className="analysis-drawer-error">
                   Failed: {activeCell.errorMessage || activeCell.errorCode}
                 </div>
               ) : (
-                <div style={{ color: 'var(--text-muted, #888)' }}>Not analyzed yet.</div>
+                <div className="analysis-drawer-muted">Not analyzed yet.</div>
               )}
             </div>
 
             {activeCell?.provider && (
-              <div style={{ fontSize: 11, color: 'var(--text-muted, #888)' }}>
+              <div className="analysis-drawer-meta">
                 {activeCell.provider}{activeCell.model ? ` · ${activeCell.model}` : ''}
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid var(--border-color, #333)', paddingTop: 12, gap: 8 }}>
-              <div style={{ display: 'flex', gap: 6 }}>
+            <div className="analysis-drawer-footer">
+              <div className="analysis-drawer-btn-group">
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -803,7 +678,7 @@ export default function AnalysisView() {
                   Next <ChevronRight size={14} />
                 </button>
               </div>
-              <div style={{ display: 'flex', gap: 6 }}>
+              <div className="analysis-drawer-btn-group">
                 {activeCell?.detail && (
                   <button
                     type="button"
@@ -819,7 +694,7 @@ export default function AnalysisView() {
                   disabled={!analysisAvailable || running}
                   onClick={() => handleRunSingle(drawer.paperId, { fields: [drawer.fieldKey], force: true })}
                 >
-                  <RotateCcw size={13} style={{ marginRight: 5 }} /> Re-analyze
+                  <RotateCcw size={13} className="analysis-icon-leading" /> Re-analyze
                 </button>
               </div>
             </div>
