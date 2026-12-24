@@ -129,22 +129,6 @@ class ActivePaperCache:
             self._redis_manager.record_failure(e)
             return None
 
-    async def get_binary_embeddings(self, paper_id: str, v_hash: str) -> Optional[Dict[str, Any]]:
-        """Fetch binary float32 matrix bytes + JSON meta for a specific version hash."""
-        bin_cli = await self.get_binary_client()
-        if not bin_cli:
-            return None
-        try:
-            raw_bytes = await bin_cli.get(self._emb_key(paper_id, v_hash))
-            raw_meta = await bin_cli.get(self._emb_meta_key(paper_id, v_hash))
-            if raw_bytes is None or raw_meta is None:
-                return None
-            meta = json.loads(raw_meta.decode("utf-8") if isinstance(raw_meta, (bytes, bytearray)) else raw_meta)
-            return {"bytes": bytes(raw_bytes), "meta": meta}
-        except Exception as e:
-            self._redis_manager.record_failure(e)
-            return None
-
     async def set_binary_embeddings(
         self,
         paper_id: str,
