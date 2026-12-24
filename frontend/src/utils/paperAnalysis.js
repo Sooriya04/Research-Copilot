@@ -429,3 +429,43 @@ async function runMockAnalysisStream(paperId, body, { signal, onEvent } = {}) {
   });
   return { aborted: false, error: null };
 }
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function trapDrawerTabFocus(
+  container,
+  event,
+  activeElement = typeof document !== 'undefined' ? document.activeElement : null
+) {
+  if (!container || !event || event.key !== 'Tab') return false;
+  const nodes = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.disabled && el.getAttribute?.('aria-hidden') !== 'true'
+  );
+  if (nodes.length === 0) {
+    event.preventDefault?.();
+    return true;
+  }
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  const inside =
+    typeof container.contains === 'function'
+      ? container.contains(activeElement)
+      : nodes.includes(activeElement);
+
+  if (event.shiftKey) {
+    if (!inside || activeElement === first) {
+      event.preventDefault?.();
+      last.focus?.();
+      return true;
+    }
+    return false;
+  }
+
+  if (!inside || activeElement === last) {
+    event.preventDefault?.();
+    first.focus?.();
+    return true;
+  }
+  return false;
+}

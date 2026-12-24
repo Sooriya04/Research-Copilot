@@ -13,6 +13,7 @@ import {
   mapAnalysisHttpError,
   exportAnalysisToMarkdown,
   fetchPapersAnalysis,
+  trapDrawerTabFocus,
 } from '../src/utils/paperAnalysis.js';
 
 describe('paperAnalysis data layer', () => {
@@ -116,5 +117,48 @@ describe('paperAnalysis data layer', () => {
     assert.ok(md.includes('Line 1 Line \\| 2'));
     assert.ok(md.includes('| — |'));
     assert.ok(md.includes('Full [p.1].'));
+  });
+
+  it('traps Tab and Shift+Tab inside the detail drawer', () => {
+    const focused = [];
+    const makeBtn = (name, disabled = false) => ({
+      name,
+      disabled,
+      getAttribute: () => null,
+      focus: () => focused.push(name),
+    });
+    const first = makeBtn('close');
+    const middle = makeBtn('copy');
+    const last = makeBtn('next');
+    const nodes = [first, middle, last];
+    const container = {
+      querySelectorAll: () => nodes,
+      contains: (el) => nodes.includes(el),
+    };
+
+    let prevented = false;
+    const mkEvt = (shiftKey) => {
+      prevented = false;
+      return { key: 'Tab', shiftKey, preventDefault: () => { prevented = true; } };
+    };
+
+    // Tab on last wraps to first
+    assert.equal(trapDrawerTabFocus(container, mkEvt(false), last), true);
+    assert.equal(prevented, true);
+    assert.deepEqual(focused, ['close']);
+
+    // Shift+Tab on first wraps to last
+    assert.equal(trapDrawerTabFocus(container, mkEvt(true), first), true);
+    assert.equal(prevented, true);
+    assert.deepEqual(focused, ['close', 'next']);
+
+    // Tab on middle lets browser move naturally
+    assert.equal(trapDrawerTabFocus(container, mkEvt(false), middle), false);
+    assert.equal(prevented, false);
+
+    // Tab when focus escaped outside container pulls back to first
+    const outside = makeBtn('outside');
+    assert.equal(trapDrawerTabFocus(container, mkEvt(false), outside), true);
+    assert.deepEqual(focused, ['close', 'next', 'close']);
   });
 });

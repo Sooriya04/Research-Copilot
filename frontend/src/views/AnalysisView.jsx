@@ -33,6 +33,7 @@ import {
   deletePaperAnalysis,
   consumeAnalysisSseStream,
   runSequentialAnalysis,
+  trapDrawerTabFocus,
   exportAnalysisToMarkdown,
 } from '../utils/paperAnalysis';
 
@@ -66,6 +67,7 @@ export default function AnalysisView() {
 
   const abortRef = useRef(null);
   const lastTriggerRef = useRef(null);
+  const drawerRef = useRef(null);
   const drawerCloseRef = useRef(null);
   const providerSel = useMemo(() => getStoredChatProviderSelection(), []);
 
@@ -103,6 +105,8 @@ export default function AnalysisView() {
       if (e.key === 'Escape') {
         setDrawer(null);
         lastTriggerRef.current?.focus?.();
+      } else if (e.key === 'Tab') {
+        trapDrawerTabFocus(drawerRef.current, e);
       } else if (e.key === 'ArrowLeft') {
         const prev = getAdjacentFieldKey(drawer.fieldKey, -1);
         if (prev) setDrawer({ ...drawer, fieldKey: prev });
@@ -700,6 +704,7 @@ export default function AnalysisView() {
             style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 40 }}
           />
           <aside
+            ref={drawerRef}
             role="dialog"
             aria-modal="true"
             aria-label={`${activeFieldMeta.title} detail`}
