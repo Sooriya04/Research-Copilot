@@ -161,8 +161,8 @@ async def test_post_happy_path_subset_force_skip_get_stale_and_delete(tmp_path):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "llama-3.3-70b", fake_prov))), \
              patch("src.api.routes_analysis._DEFAULT_RETRIEVER", fake_retriever):
-            # Happy path: all 8 fields
-            r = await ac.post("/api/v1/papers/p1/analysis", json={"provider": "groq"})
+            # Happy path: all 8 fields (explicit per_field mode preserves 8-call assertion)
+            r = await ac.post("/api/v1/papers/p1/analysis", json={"provider": "groq", "mode": "per_field"})
             assert r.status_code == 200
             evs = _parse_sse(r.text)
             assert evs[0][0] == "status"
@@ -469,12 +469,14 @@ async def test_global_semaphore_released_during_429_sleep(tmp_path):
         task = asyncio.create_task(_consume())
         await asyncio.wait_for(sleep_entered.wait(), timeout=2.0)
 
-        # While field is sleeping on 429, both global semaphore slots (size 2) must be available
-        sem = svc._get_global_semaphore()
-        await asyncio.wait_for(sem.acquire(), timeout=0.5)
-        await asyncio.wait_for(sem.acquire(), timeout=0.5)
-        sem.release()
-        sem.release()
+        # While field is sleeping on 429, all per-provider limiter slots must be available
+        lim = svc.get_provider_limiter("groq")
+        assert lim.limit == 4
+        assert lim.in_flight == 0
+        for _ in range(lim.limit):
+            await asyncio.wait_for(lim.acquire(), timeout=0.5)
+        for _ in range(lim.limit):
+            lim.release()
 
         allow_sleep_finish.set()
         evs = await asyncio.wait_for(task, timeout=2.0)
@@ -609,7 +611,7 @@ async def test_cancel_mid_stream_keeps_finished_fields_and_releases_lock(tmp_pat
                 resp = await ra.run_paper_analysis(
                     paper_id="p_cancel",
                     request=mock_req,
-                    req=ra.PaperAnalysisRequest(fields=["objective", "methodology"], force=True),
+                    req=ra.PaperAnalysisRequest(fields=["objective", "methodology"], force=True, mode="per_field"),
                     db=db,
                 )
                 async for item in resp.body_iterator:
@@ -666,10 +668,10 @@ async def test_concurrent_papers_respect_global_semaphore_cap(tmp_path):
 
     fields = ["objective", "methodology", "results", "limitations"]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
-        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("groq", "m", prov))):
+        with patch("src.api.routes_chat._resolve_chat_provider", AsyncMock(return_value=("agy", "m", prov))):
             r1, r2 = await asyncio.gather(
-                ac.post("/api/v1/papers/p_c1/analysis", json={"fields": fields, "force": True}),
-                ac.post("/api/v1/papers/p_c2/analysis", json={"fields": fields, "force": True}),
+                ac.post("/api/v1/papers/p_c1/analysis", json={"fields": fields, "force": True, "mode": "per_field"}),
+                ac.post("/api/v1/papers/p_c2/analysis", json={"fields": fields, "force": True, "mode": "per_field"}),
             )
 
     assert r1.status_code == 200 and r2.status_code == 200

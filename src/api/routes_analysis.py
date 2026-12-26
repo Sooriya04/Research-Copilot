@@ -17,7 +17,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
-from src.analysis.constants import FIELD_KEYS, compute_source_fingerprint
+from src.analysis.constants import FIELD_KEYS, VALID_ANALYSIS_MODES, compute_source_fingerprint
 from src.analysis.service import (
     acquire_paper_analysis_lock,
     analyze_paper_stream,
@@ -45,6 +45,7 @@ class PaperAnalysisRequest(BaseModel):
     fields: Optional[List[str]] = None
     force: bool = False
     workspace_id: Optional[str] = None
+    mode: Optional[str] = None
 
 
 def _err_json(status_code: int, code: str, message: str) -> JSONResponse:
@@ -181,6 +182,12 @@ async def run_paper_analysis(
 ):
     """Stream 8-field Paper Analysis extraction via SSE."""
     body = req or PaperAnalysisRequest()
+    if body.mode is not None and body.mode.strip().lower() not in VALID_ANALYSIS_MODES:
+        return _err_json(
+            400,
+            ChatErrorCode.invalid_request.value,
+            f"Unknown analysis mode '{body.mode}'. Valid modes: {', '.join(VALID_ANALYSIS_MODES)}",
+        )
     # Validate requested fields
     target_fields = list(body.fields) if body.fields else list(FIELD_KEYS)
     unknown_fields = [f for f in target_fields if f not in FIELD_KEYS]
@@ -279,6 +286,7 @@ async def run_paper_analysis(
                 provider=provider,
                 retriever=_DEFAULT_RETRIEVER,
                 workspace_id=body.workspace_id,
+                mode=body.mode,
             ):
                 yield {"event": event_name, "data": json.dumps(payload)}
         except asyncio.CancelledError:

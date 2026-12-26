@@ -82,6 +82,20 @@ class Settings(BaseSettings):
     ingest_job_timeout_s: int = 300
     ingest_fetch_timeout_s: int = 45
 
+    # Paper Analysis extraction mode & per-provider concurrency caps
+    analysis_mode: str = "auto"  # auto | single | grouped | per_field
+    analysis_concurrency: dict[str, int] = {
+        "agy": 2,
+        "antigravity": 2,
+        "ollama": 1,
+        "local": 1,
+        "local-openai": 1,
+        "vllm": 1,
+        "lmstudio": 1,
+        "localai": 1,
+        "default": 4,
+    }
+
     # Graph & Loop Execution limits
     max_loop_iterations: int = 10
     default_rank_limit: int = 25
