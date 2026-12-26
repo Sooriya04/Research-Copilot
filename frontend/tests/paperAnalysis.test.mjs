@@ -9,6 +9,8 @@ import {
   getCellViewModel,
   applyAnalysisSseEvent,
   runSequentialAnalysis,
+  runConcurrentAnalysis,
+  formatAnalysisTimingSummary,
   shouldShowStaleNudge,
   mapAnalysisHttpError,
   exportAnalysisToMarkdown,
@@ -226,5 +228,83 @@ describe('paperAnalysis data layer', () => {
     assert.equal(getAdjacentPaperId(['p1', 'p2', 'p3'], 'p1', -1), null);
     assert.equal(getAdjacentPaperId(['p1', 'p2', 'p3'], 'p1', 1), 'p2');
     assert.equal(getAdjacentPaperId(['p1', 'p2', 'p3'], 'p3', 1), null);
+  });
+
+  it('runs up to 3 papers concurrently in FIFO order, tolerates failures, and aborts all on stop', async () => {
+    const order = [];
+    let inFlight = 0;
+    let peak = 0;
+    const res = await runConcurrentAnalysis(['p1', 'p2', 'p3', 'p4', 'p5'], {
+      concurrency: 3,
+      onPaperStart: (pid) => order.push(pid),
+      runOne: async (pid) => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((r) => setTimeout(r, pid === 'p1' ? 15 : 25));
+        inFlight -= 1;
+        if (pid === 'p2') {
+          return { aborted: false, error: { code: 'timeout', message: 'Timed out', fatal: false } };
+        }
+        return { aborted: false, error: null, timings: { mode: 'single', llm_calls: 1, total_ms: 25 } };
+      },
+    });
+    assert.equal(res.stopped, false);
+    assert.equal(res.fatalError, null);
+    assert.deepEqual(order, ['p1', 'p2', 'p3', 'p4', 'p5']);
+    assert.equal(peak, 3);
+    assert.equal(res.results.length, 5);
+
+    const ctrl = new AbortController();
+    const abortedStarted = [];
+    let abortedCount = 0;
+    const abortRes = await runConcurrentAnalysis(['a1', 'a2', 'a3', 'a4', 'a5'], {
+      concurrency: 3,
+      signal: ctrl.signal,
+      onPaperStart: (pid) => {
+        abortedStarted.push(pid);
+        if (abortedStarted.length === 2) ctrl.abort();
+      },
+      runOne: async (pid, { signal }) => {
+        if (signal.aborted) {
+          abortedCount += 1;
+          return { aborted: true, error: null };
+        }
+        return new Promise((resolve) => {
+          signal.addEventListener('abort', () => {
+            abortedCount += 1;
+            resolve({ aborted: true, error: null });
+          }, { once: true });
+        });
+      },
+    });
+    assert.equal(abortRes.stopped, true);
+    assert.ok(abortedStarted.length <= 3);
+    assert.ok(!abortedStarted.includes('a4'));
+    assert.ok(!abortedStarted.includes('a5'));
+    assert.ok(abortedCount >= 1);
+  });
+
+  it('formats timing summary with calls/mode tooltip and tolerates missing timings', () => {
+    const s = formatAnalysisTimingSummary(
+      [
+        { paperId: 'p1', title: 'Alpha', timings: { mode: 'single', llm_calls: 1, total_ms: 4000 } },
+        { paperId: 'p2', title: 'Beta', timings: { mode: 'grouped', llm_calls: 3, total_ms: 9000 } },
+        { paperId: 'p3', title: 'Gamma', timings: { mode: 'per_field', llm_calls: 8, total_ms: 14000 } },
+      ],
+      14200
+    );
+    assert.equal(s.text, 'Analyzed 3 papers in 14s');
+    assert.match(s.tooltip, /Alpha: 1 call, single/);
+    assert.match(s.tooltip, /Beta: 3 calls, grouped/);
+    assert.match(s.tooltip, /Gamma: 8 calls, per_field/);
+
+    const missing = formatAnalysisTimingSummary(
+      [{ paperId: 'p1', title: 'Alpha', timings: null }],
+      3000
+    );
+    assert.equal(missing.text, 'Analyzed 1 paper in 3s');
+    assert.equal(missing.tooltip, '');
+
+    assert.equal(formatAnalysisTimingSummary([], 0), null);
   });
 });

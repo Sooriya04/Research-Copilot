@@ -34,7 +34,8 @@ import {
   fetchPapersAnalysis,
   deletePaperAnalysis,
   consumeAnalysisSseStream,
-  runSequentialAnalysis,
+  runConcurrentAnalysis,
+  formatAnalysisTimingSummary,
   trapDrawerTabFocus,
   exportAnalysisToMarkdown,
   loadAnalysisViewMode,
@@ -225,6 +226,7 @@ export default function AnalysisView() {
   const [rowErrors, setRowErrors] = useState({}); // { [paperId]: { code, message } }
   const [fatalError, setFatalError] = useState(null);
   const [statusLine, setStatusLine] = useState('');
+  const [runSummary, setRunSummary] = useState(null); // { text, tooltip } | null
   const [globalProgress, setGlobalProgress] = useState(null); // { current, total }
   const [running, setRunning] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
@@ -380,6 +382,7 @@ export default function AnalysisView() {
       });
       setPendingFields(pid, fields);
       let completedFields = 0;
+      let doneTimings = null;
       setPaperProgressMap((prev) => ({ ...prev, [pid]: { done: 0, total: fields.length } }));
 
       const res = await consumeAnalysisSseStream(pid, body, {
@@ -399,6 +402,9 @@ export default function AnalysisView() {
               [pid]: applyAnalysisSseEvent(prev[pid] || { paperId: pid, fields: {} }, eventName, payload),
             }));
           } else if (eventName === 'done') {
+            if (payload?.timings && typeof payload.timings === 'object') {
+              doneTimings = payload.timings;
+            }
             setResultsMap((prev) => ({
               ...prev,
               [pid]: applyAnalysisSseEvent(prev[pid] || { paperId: pid, fields: {} }, eventName, payload),
@@ -420,7 +426,7 @@ export default function AnalysisView() {
           setRowErrors((prev) => ({ ...prev, [pid]: res.error }));
         }
       }
-      return res;
+      return { ...res, timings: doneTimings };
     },
     [activeWsId, setPendingFields, clearPendingField]
   );
@@ -437,22 +443,41 @@ export default function AnalysisView() {
     if (targets.length === 0) return;
 
     setFatalError(null);
+    setRunSummary(null);
     setRunning(true);
     setGlobalProgress({ current: 0, total: targets.length });
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    let idx = 0;
+    const t0 = performance.now();
+    let startedCount = 0;
+    let finishedCount = 0;
+    const timingEntries = [];
     try {
-      await runSequentialAnalysis(targets, {
+      await runConcurrentAnalysis(targets, {
+        concurrency: 3,
         signal: ctrl.signal,
         runOne: (pid, opts) => runOnePaper(pid, { force: false, ...opts }),
         onPaperStart: (pid) => {
-          idx += 1;
-          setGlobalProgress({ current: idx, total: targets.length });
+          startedCount += 1;
           const col = visibleColumns.find((c) => c.paperId === pid);
-          setStatusLine(`Analyzing ${idx} of ${targets.length} papers — ${col?.title || pid}`);
+          setStatusLine(`Analyzing ${startedCount} of ${targets.length} papers — ${col?.title || pid}`);
+        },
+        onPaperEnd: (pid, res) => {
+          finishedCount += 1;
+          setGlobalProgress({ current: finishedCount, total: targets.length });
+          if (!res?.aborted && !res?.error) {
+            const col = visibleColumns.find((c) => c.paperId === pid);
+            timingEntries.push({
+              paperId: pid,
+              title: col?.title || pid,
+              timings: res?.timings || null,
+            });
+          }
         },
       });
+      if (timingEntries.length > 0 && !ctrl.signal.aborted) {
+        setRunSummary(formatAnalysisTimingSummary(timingEntries, performance.now() - t0));
+      }
     } finally {
       abortRef.current = null;
       setRunning(false);
@@ -608,6 +633,11 @@ export default function AnalysisView() {
             </button>
             {grid.overflowCount > 0 && (
               <span>Showing first 10 of {selectedPapers.length} papers</span>
+            )}
+            {!running && runSummary && (
+              <span className="analysis-timing-summary" title={runSummary.tooltip || undefined}>
+                {runSummary.text}
+              </span>
             )}
           </div>
         </div>

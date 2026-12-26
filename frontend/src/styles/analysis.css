@@ -69,6 +69,11 @@
   color: var(--text-muted, #888);
 }
 
+.analysis-timing-summary {
+  color: var(--text-muted, #888);
+  font-variant-numeric: tabular-nums;
+}
+
 .analysis-provider-pill {
   display: inline-flex;
   align-items: center;

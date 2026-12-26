@@ -296,6 +296,8 @@ export async function consumeAnalysisSseStream(
   return { aborted: false, error: fatalError };
 }
 
+export const MAX_CONCURRENT_PAPERS = 3;
+
 export async function runSequentialAnalysis(
   paperIds,
   { signal, runOne, onPaperStart, onPaperEnd } = {}
@@ -313,6 +315,98 @@ export async function runSequentialAnalysis(
     }
   }
   return { stopped: false, fatalError: null };
+}
+
+/**
+ * Run up to `concurrency` (default 3) paper analyses in parallel with a FIFO queue.
+ * - A non-fatal failure on one paper does not stop the remaining queue.
+ * - Aborting `signal` clears the remaining queue and propagates to all in-flight streams.
+ * - A fatal provider error stops starting new papers and surfaces `fatalError`.
+ */
+export async function runConcurrentAnalysis(
+  paperIds,
+  { concurrency = MAX_CONCURRENT_PAPERS, signal, runOne, onPaperStart, onPaperEnd } = {}
+) {
+  const queue = Array.isArray(paperIds) ? [...paperIds] : [];
+  if (queue.length === 0) {
+    return { stopped: false, fatalError: null, results: [] };
+  }
+  const limit = Math.max(1, Math.min(Number(concurrency) || MAX_CONCURRENT_PAPERS, queue.length));
+  let nextIdx = 0;
+  let stopped = false;
+  let fatalError = null;
+  const results = [];
+
+  async function worker() {
+    while (true) {
+      if (stopped || signal?.aborted) {
+        stopped = true;
+        return;
+      }
+      if (nextIdx >= queue.length) return;
+      const pid = queue[nextIdx++];
+      onPaperStart?.(pid);
+      let res;
+      try {
+        res = await runOne(pid, { signal });
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          res = { aborted: true, error: null };
+        } else {
+          res = { aborted: false, error: { code: 'unknown', message: String(err?.message || 'Error'), fatal: false } };
+        }
+      }
+      results.push({ paperId: pid, res });
+      onPaperEnd?.(pid, res);
+      if (res?.aborted || signal?.aborted) {
+        stopped = true;
+        return;
+      }
+      if (res?.error?.fatal) {
+        fatalError = res.error;
+        stopped = true;
+        return;
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return { stopped, fatalError, results };
+}
+
+/**
+ * Format a muted toolbar timing summary from finished paper runs.
+ * Tolerates missing `timings` objects gracefully.
+ */
+export function formatAnalysisTimingSummary(entries, wallMs = 0) {
+  const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
+  const count = list.length;
+  if (count === 0) return null;
+
+  let ms = Number(wallMs) || 0;
+  if (ms <= 0) {
+    const withTiming = list
+      .map((e) => Number(e?.timings?.total_ms) || 0)
+      .filter((v) => v > 0);
+    if (withTiming.length > 0) ms = Math.max(...withTiming);
+  }
+  const secs = Math.max(0, Math.round(ms / 1000));
+  const paperLabel = count === 1 ? 'paper' : 'papers';
+  const text = `Analyzed ${count} ${paperLabel} in ${secs}s`;
+
+  const tooltipLines = [];
+  for (const e of list) {
+    const t = e?.timings;
+    if (!t || typeof t !== 'object') continue;
+    const calls = Number(t.llm_calls);
+    if (!Number.isFinite(calls)) continue;
+    const callLabel = calls === 1 ? '1 call' : `${calls} calls`;
+    const modeLabel = t.mode ? `, ${t.mode}` : '';
+    const name = e?.title || e?.paperId || 'Paper';
+    tooltipLines.push(`${name}: ${callLabel}${modeLabel}`);
+  }
+
+  return { text, tooltip: tooltipLines.join('\n') };
 }
 
 function escapeMdCell(text) {
