@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, memo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Play,
@@ -11,6 +11,8 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  MoreHorizontal,
   X,
   Settings,
   ArrowRight,
@@ -18,15 +20,14 @@ import {
 import { useApp } from '../context/AppContext';
 import { getPaperIdentity } from '../utils/researchState';
 import { useIngestStatus } from '../components/chat/ingestStatus';
-import PaperStatusBadge from '../components/chat/PaperStatusBadge';
 import MarkdownRenderer from '../components/common/MarkdownRenderer';
 import '../styles/analysis.css';
 import {
   ANALYSIS_FIELDS,
   ANALYSIS_FIELD_KEYS,
-  capAnalysisPapers,
   getStoredChatProviderSelection,
   getAdjacentFieldKey,
+  getAdjacentPaperId,
   getCellViewModel,
   shouldShowStaleNudge,
   applyAnalysisSseEvent,
@@ -36,32 +37,202 @@ import {
   runSequentialAnalysis,
   trapDrawerTabFocus,
   exportAnalysisToMarkdown,
+  loadAnalysisViewMode,
+  saveAnalysisViewMode,
+  resolveEffectiveViewMode,
+  getPaperMenuActions,
+  buildCompareGrid,
 } from '../utils/paperAnalysis';
+
+const CompareCell = memo(function CompareCell({
+  paperId,
+  fieldKey,
+  rowIdx,
+  colIdx,
+  vm,
+  isAbstract,
+  isStale,
+  analysisAvailable,
+  running,
+  onOpenDrawer,
+  onRetry,
+  onArrowNav,
+}) {
+  return (
+    <td className="analysis-td-cell">
+      <div
+        role="button"
+        tabIndex={rowIdx === 0 && colIdx === 0 ? 0 : -1}
+        data-grid-row={rowIdx}
+        data-grid-col={colIdx}
+        onClick={(e) => onOpenDrawer(paperId, fieldKey, e.currentTarget)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            onOpenDrawer(paperId, fieldKey, e.currentTarget);
+          } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            onArrowNav(rowIdx, colIdx, e.key);
+          }
+        }}
+        className="analysis-cell-btn"
+      >
+        {(isAbstract || isStale) && (
+          <div className="analysis-cell-tags">
+            {isAbstract && (
+              <span
+                className="analysis-cell-abstract-tag"
+                title="Based on the abstract only"
+              >
+                abstract
+              </span>
+            )}
+            {isStale && (
+              <span
+                className="analysis-cell-stale-dot"
+                title="Re-analyze with full text available"
+                aria-label="Re-analyze with full text available"
+              />
+            )}
+          </div>
+        )}
+
+        {vm.kind === 'pending' && (
+          <div className="analysis-skeleton-stack" aria-label="Analyzing…">
+            <div className="analysis-skeleton-line" />
+            <div className="analysis-skeleton-line" />
+            <div className="analysis-skeleton-line short" />
+          </div>
+        )}
+
+        {vm.kind === 'empty' && (
+          <div className="analysis-cell-empty">
+            <span>—</span>
+            <span className="analysis-cell-hover-hint">Analyze</span>
+          </div>
+        )}
+
+        {vm.kind === 'failed' && (
+          <div className="analysis-cell-failed">
+            <div className="analysis-cell-failed-row">
+              <AlertTriangle size={12} aria-hidden="true" />
+              <span>{vm.text}</span>
+            </div>
+            <button
+              type="button"
+              disabled={!analysisAvailable || running}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRetry(paperId, fieldKey);
+              }}
+              className="analysis-retry-btn"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {vm.kind === 'done' && (
+          <>
+            <div className="analysis-cell-summary">{vm.text}</div>
+            <span className="analysis-cell-hover-hint">View details</span>
+          </>
+        )}
+      </div>
+    </td>
+  );
+});
+
+function PaperHeaderMenu({
+  paperId,
+  title,
+  hasRow,
+  running,
+  analysisAvailable,
+  canRemove,
+  open,
+  onToggle,
+  onClose,
+  onAction,
+}) {
+  const menuRef = useRef(null);
+  const actions = getPaperMenuActions({ hasRow, running, analysisAvailable, canRemove });
+
+  useEffect(() => {
+    if (!open) return;
+    const onOutside = (e) => {
+      if (menuRef.current && !menuRef.current.contains(e.target)) onClose();
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [open, onClose]);
+
+  return (
+    <div className="analysis-menu-anchor" ref={menuRef}>
+      <button
+        type="button"
+        className="analysis-paper-menu-btn"
+        aria-label={`Actions for ${title}`}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={onToggle}
+      >
+        <MoreHorizontal size={15} />
+      </button>
+      {open && (
+        <div className="analysis-menu" role="menu">
+          {actions.map((act) => (
+            <button
+              key={act.key}
+              type="button"
+              role="menuitem"
+              disabled={act.disabled}
+              className={`analysis-menu-item ${act.key === 'delete' ? 'analysis-menu-item--danger' : ''}`}
+              onClick={() => {
+                onClose();
+                onAction(paperId, act.key);
+              }}
+            >
+              {act.key === 'analyze' && <Play size={12} />}
+              {act.key === 'reanalyze' && <RotateCcw size={12} />}
+              {act.key === 'delete' && <Trash2 size={12} />}
+              {act.key === 'remove' && <X size={12} />}
+              <span>{act.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function AnalysisView() {
   const navigate = useNavigate();
   const { selectedPapers = [], removeSelectedPaper, activeWorkspace, navigateToCitation } = useApp();
   const activeWsId = activeWorkspace?.id || null;
 
-  const { visible: visiblePapers, overflowCount } = useMemo(
-    () => capAnalysisPapers(selectedPapers),
-    [selectedPapers]
-  );
-  const paperIds = useMemo(
-    () => visiblePapers.map((p) => getPaperIdentity(p)).filter(Boolean),
-    [visiblePapers]
-  );
-  const ingestStatusMap = useIngestStatus(paperIds);
-
   const [analysisAvailable, setAnalysisAvailable] = useState(true);
   const [resultsMap, setResultsMap] = useState({});
   const [pendingMap, setPendingMap] = useState({}); // { [paperId]: Set<fieldKey> }
+  const [paperProgressMap, setPaperProgressMap] = useState({}); // { [paperId]: { done, total } }
   const [rowErrors, setRowErrors] = useState({}); // { [paperId]: { code, message } }
   const [fatalError, setFatalError] = useState(null);
   const [statusLine, setStatusLine] = useState('');
+  const [globalProgress, setGlobalProgress] = useState(null); // { current, total }
   const [running, setRunning] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
   const [drawer, setDrawer] = useState(null); // { paperId, fieldKey }
+  const [openMenuPaperId, setOpenMenuPaperId] = useState(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [savedViewMode, setSavedViewMode] = useState(() => loadAnalysisViewMode());
+  const [selectedByPaperId, setSelectedByPaperId] = useState('');
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
@@ -70,7 +241,36 @@ export default function AnalysisView() {
   const lastTriggerRef = useRef(null);
   const drawerRef = useRef(null);
   const drawerCloseRef = useRef(null);
+  const exportMenuRef = useRef(null);
+  const tableRef = useRef(null);
   const [providerSel, setProviderSel] = useState(() => getStoredChatProviderSelection());
+
+  const effectiveViewMode = resolveEffectiveViewMode(savedViewMode, isMobile);
+
+  const paperIds = useMemo(
+    () =>
+      (Array.isArray(selectedPapers) ? selectedPapers.slice(0, 10) : [])
+        .map((p) => getPaperIdentity(p))
+        .filter(Boolean),
+    [selectedPapers]
+  );
+  const ingestStatusMap = useIngestStatus(paperIds);
+
+  const grid = useMemo(
+    () => buildCompareGrid(selectedPapers, resultsMap, pendingMap, ingestStatusMap),
+    [selectedPapers, resultsMap, pendingMap, ingestStatusMap]
+  );
+  const visibleColumns = grid.columns;
+  const visiblePaperIds = useMemo(() => visibleColumns.map((c) => c.paperId), [visibleColumns]);
+  const visiblePapers = useMemo(() => visibleColumns.map((c) => c.paper), [visibleColumns]);
+
+  useEffect(() => {
+    if (!visiblePaperIds.length) {
+      setSelectedByPaperId('');
+    } else if (!visiblePaperIds.includes(selectedByPaperId)) {
+      setSelectedByPaperId(visiblePaperIds[0]);
+    }
+  }, [visiblePaperIds, selectedByPaperId]);
 
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
@@ -88,14 +288,30 @@ export default function AnalysisView() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onOutside = (e) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target)) setExportMenuOpen(false);
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [exportMenuOpen]);
+
   // Load stored analyses without calling LLM
   useEffect(() => {
     let active = true;
-    if (paperIds.length === 0) {
+    if (visiblePaperIds.length === 0) {
       setResultsMap({});
       return () => { active = false; };
     }
-    fetchPapersAnalysis(paperIds, { workspaceId: activeWsId }).then(({ available, results }) => {
+    fetchPapersAnalysis(visiblePaperIds, { workspaceId: activeWsId }).then(({ available, results }) => {
       if (!active) return;
       setAnalysisAvailable(available);
       if (!available) return;
@@ -106,9 +322,9 @@ export default function AnalysisView() {
       setResultsMap(next);
     });
     return () => { active = false; };
-  }, [paperIds.join(','), activeWsId]);
+  }, [visiblePaperIds.join(','), activeWsId]);
 
-  // Drawer Esc close + focus restore
+  // Drawer Esc close + focus trap + field/paper arrows
   useEffect(() => {
     if (!drawer) return;
     drawerCloseRef.current?.focus();
@@ -119,16 +335,16 @@ export default function AnalysisView() {
       } else if (e.key === 'Tab') {
         trapDrawerTabFocus(drawerRef.current, e);
       } else if (e.key === 'ArrowLeft') {
-        const prev = getAdjacentFieldKey(drawer.fieldKey, -1);
-        if (prev) setDrawer({ ...drawer, fieldKey: prev });
+        const prevPaper = getAdjacentPaperId(visiblePaperIds, drawer.paperId, -1);
+        if (prevPaper) setDrawer({ ...drawer, paperId: prevPaper });
       } else if (e.key === 'ArrowRight') {
-        const next = getAdjacentFieldKey(drawer.fieldKey, 1);
-        if (next) setDrawer({ ...drawer, fieldKey: next });
+        const nextPaper = getAdjacentPaperId(visiblePaperIds, drawer.paperId, 1);
+        if (nextPaper) setDrawer({ ...drawer, paperId: nextPaper });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawer]);
+  }, [drawer, visiblePaperIds]);
 
   const setPendingFields = useCallback((pid, keys) => {
     setPendingMap((prev) => ({
@@ -163,6 +379,8 @@ export default function AnalysisView() {
         return copy;
       });
       setPendingFields(pid, fields);
+      let completedFields = 0;
+      setPaperProgressMap((prev) => ({ ...prev, [pid]: { done: 0, total: fields.length } }));
 
       const res = await consumeAnalysisSseStream(pid, body, {
         signal,
@@ -170,6 +388,11 @@ export default function AnalysisView() {
           if (eventName === 'status' && payload?.message) {
             setStatusLine(payload.message);
           } else if (eventName === 'field' && payload?.key) {
+            completedFields += 1;
+            setPaperProgressMap((prev) => ({
+              ...prev,
+              [pid]: { done: completedFields, total: fields.length },
+            }));
             clearPendingField(pid, payload.key);
             setResultsMap((prev) => ({
               ...prev,
@@ -185,6 +408,11 @@ export default function AnalysisView() {
       });
 
       setPendingFields(pid, []);
+      setPaperProgressMap((prev) => {
+        const copy = { ...prev };
+        delete copy[pid];
+        return copy;
+      });
       if (res?.error) {
         if (res.error.fatal) {
           setFatalError(res.error);
@@ -194,12 +422,12 @@ export default function AnalysisView() {
       }
       return res;
     },
-    [providerSel.provider, providerSel.model, activeWsId, setPendingFields, clearPendingField]
+    [activeWsId, setPendingFields, clearPendingField]
   );
 
   const handleAnalyzeAll = async () => {
     if (!analysisAvailable || running) return;
-    const targets = paperIds.filter((pid) => {
+    const targets = visiblePaperIds.filter((pid) => {
       const row = resultsMap[pid];
       if (!row) return true;
       const ingestState = ingestStatusMap instanceof Map ? ingestStatusMap.get(pid)?.state : null;
@@ -210,42 +438,50 @@ export default function AnalysisView() {
 
     setFatalError(null);
     setRunning(true);
+    setGlobalProgress({ current: 0, total: targets.length });
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    let idx = 0;
     try {
       await runSequentialAnalysis(targets, {
         signal: ctrl.signal,
         runOne: (pid, opts) => runOnePaper(pid, { force: false, ...opts }),
         onPaperStart: (pid) => {
-          const p = visiblePapers.find((x) => getPaperIdentity(x) === pid);
-          setStatusLine(`Analyzing ${p?.title || pid}…`);
+          idx += 1;
+          setGlobalProgress({ current: idx, total: targets.length });
+          const col = visibleColumns.find((c) => c.paperId === pid);
+          setStatusLine(`Analyzing ${idx} of ${targets.length} papers — ${col?.title || pid}`);
         },
       });
     } finally {
       abortRef.current = null;
       setRunning(false);
+      setGlobalProgress(null);
       setStatusLine('');
     }
   };
 
-  const handleRunSingle = async (pid, { fields = ANALYSIS_FIELD_KEYS, force = false } = {}) => {
-    if (!analysisAvailable || running) return;
-    setFatalError(null);
-    setRunning(true);
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    try {
-      await runOnePaper(pid, { fields, force, signal: ctrl.signal });
-    } finally {
-      abortRef.current = null;
-      setRunning(false);
-      setStatusLine('');
-    }
-  };
+  const handleRunSingle = useCallback(
+    async (pid, { fields = ANALYSIS_FIELD_KEYS, force = false } = {}) => {
+      if (!analysisAvailable || running) return;
+      setFatalError(null);
+      setRunning(true);
+      setGlobalProgress({ current: 1, total: 1 });
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      try {
+        await runOnePaper(pid, { fields, force, signal: ctrl.signal });
+      } finally {
+        abortRef.current = null;
+        setRunning(false);
+        setGlobalProgress(null);
+        setStatusLine('');
+      }
+    },
+    [analysisAvailable, running, runOnePaper]
+  );
 
-  const handleStop = () => {
-    abortRef.current?.abort();
-  };
+  const handleStop = () => abortRef.current?.abort();
 
   const handleDeleteRow = async (pid) => {
     const res = await deletePaperAnalysis(pid, { workspaceId: activeWsId });
@@ -262,6 +498,13 @@ export default function AnalysisView() {
       });
       if (drawer?.paperId === pid) setDrawer(null);
     }
+  };
+
+  const handlePaperMenuAction = (pid, actionKey) => {
+    if (actionKey === 'analyze') handleRunSingle(pid, { force: false });
+    else if (actionKey === 'reanalyze') handleRunSingle(pid, { force: true });
+    else if (actionKey === 'delete') handleDeleteRow(pid);
+    else if (actionKey === 'remove') removeSelectedPaper?.(pid);
   };
 
   const hasAnyAnalyzed = useMemo(
@@ -283,8 +526,7 @@ export default function AnalysisView() {
   };
 
   const handleCopyMarkdown = () => {
-    const md = exportAnalysisToMarkdown(visiblePapers, resultsMap);
-    copyText(md, 'md');
+    copyText(exportAnalysisToMarkdown(visiblePapers, resultsMap), 'md');
   };
 
   const handleDownloadMarkdown = () => {
@@ -298,31 +540,48 @@ export default function AnalysisView() {
     URL.revokeObjectURL(url);
   };
 
-  const openCellDrawer = (paperId, fieldKey, triggerEl) => {
+  const openCellDrawer = useCallback((paperId, fieldKey, triggerEl) => {
     lastTriggerRef.current = triggerEl || null;
     setDrawer({ paperId, fieldKey });
+  }, []);
+
+  const handleCellRetry = useCallback(
+    (paperId, fieldKey) => handleRunSingle(paperId, { fields: [fieldKey], force: true }),
+    [handleRunSingle]
+  );
+
+  const handleGridArrowNav = useCallback(
+    (rowIdx, colIdx, key) => {
+      const nextRow = key === 'ArrowDown' ? rowIdx + 1 : key === 'ArrowUp' ? rowIdx - 1 : rowIdx;
+      const nextCol = key === 'ArrowRight' ? colIdx + 1 : key === 'ArrowLeft' ? colIdx - 1 : colIdx;
+      if (nextRow < 0 || nextRow >= ANALYSIS_FIELDS.length || nextCol < 0 || nextCol >= visibleColumns.length) return;
+      const target = tableRef.current?.querySelector(
+        `[data-grid-row="${nextRow}"][data-grid-col="${nextCol}"]`
+      );
+      if (target) target.focus();
+    },
+    [visibleColumns.length]
+  );
+
+  const handleToggleView = (mode) => {
+    setSavedViewMode(saveAnalysisViewMode(mode));
   };
 
-  const activePaper = drawer
-    ? visiblePapers.find((p) => getPaperIdentity(p) === drawer.paperId) || null
-    : null;
-  const activeFieldMeta = drawer
-    ? ANALYSIS_FIELDS.find((f) => f.key === drawer.fieldKey) || null
-    : null;
+  const activeCol = drawer ? visibleColumns.find((c) => c.paperId === drawer.paperId) || null : null;
+  const activeFieldMeta = drawer ? ANALYSIS_FIELDS.find((f) => f.key === drawer.fieldKey) || null : null;
   const activeCell = drawer ? resultsMap[drawer.paperId]?.fields?.[drawer.fieldKey] || null : null;
 
-  if (visiblePapers.length === 0) {
+  const byPaperCol =
+    visibleColumns.find((c) => c.paperId === selectedByPaperId) || visibleColumns[0] || null;
+
+  if (visibleColumns.length === 0) {
     return (
       <div className="analysis-empty">
         <h2 className="analysis-empty-title">Paper Analysis</h2>
         <p className="analysis-empty-subtitle">
           Select papers in Discover or Library to analyze them.
         </p>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => navigate('/library')}
-        >
+        <button type="button" className="btn btn-primary" onClick={() => navigate('/library')}>
           Go to Library <ArrowRight size={14} className="analysis-icon-trailing" />
         </button>
       </div>
@@ -330,28 +589,53 @@ export default function AnalysisView() {
   }
 
   return (
-    <div className="analysis-page">
+    <div className={`analysis-page ${drawer ? 'analysis-page--drawer-open' : ''}`}>
       {/* Toolbar */}
       <div className="analysis-toolbar">
-        <div>
+        <div className="analysis-heading">
           <h1 className="analysis-title">Paper Analysis</h1>
-          <div className="analysis-subtitle">
-            {providerSel.provider
-              ? `Using ${providerSel.provider}${providerSel.model ? ` · ${providerSel.model}` : ''}`
-              : 'Using default provider'}
-            {' · '}
+          <div className="analysis-subtitle-row">
+            <span>Compare extracted findings across selected papers.</span>
             <button
               type="button"
+              className="analysis-provider-pill"
               onClick={() => navigate('/chat')}
-              className="analysis-link-btn"
+              title="Change provider or model in chat"
             >
-              Change in chat
+              {providerSel.provider
+                ? `Using ${providerSel.provider}${providerSel.model ? ` · ${providerSel.model}` : ''}`
+                : 'Using default provider'}
             </button>
-            {overflowCount > 0 && ` · Showing first 10 of ${selectedPapers.length} selected papers`}
+            {grid.overflowCount > 0 && (
+              <span>Showing first 10 of {selectedPapers.length} papers</span>
+            )}
           </div>
         </div>
 
         <div className="analysis-actions">
+          {!isMobile && (
+            <div className="analysis-segmented" role="tablist" aria-label="Analysis view mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveViewMode === 'compare'}
+                className={`analysis-segmented-btn ${effectiveViewMode === 'compare' ? 'is-active' : ''}`}
+                onClick={() => handleToggleView('compare')}
+              >
+                Compare
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveViewMode === 'by_paper'}
+                className={`analysis-segmented-btn ${effectiveViewMode === 'by_paper' ? 'is-active' : ''}`}
+                onClick={() => handleToggleView('by_paper')}
+              >
+                By paper
+              </button>
+            </div>
+          )}
+
           {running ? (
             <button type="button" className="btn btn-secondary" onClick={handleStop}>
               <Square size={13} className="analysis-icon-leading" /> Stop
@@ -366,25 +650,68 @@ export default function AnalysisView() {
               <Play size={13} className="analysis-icon-leading" /> Analyze all
             </button>
           )}
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={!hasAnyAnalyzed}
-            onClick={handleCopyMarkdown}
-          >
-            {copiedKey === 'md' ? <Check size={13} className="analysis-icon-leading" /> : <Copy size={13} className="analysis-icon-leading" />}
-            {copiedKey === 'md' ? 'Copied' : 'Copy as Markdown'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={!hasAnyAnalyzed}
-            onClick={handleDownloadMarkdown}
-          >
-            <Download size={13} className="analysis-icon-leading" /> Download .md
-          </button>
+
+          <div className="analysis-menu-anchor" ref={exportMenuRef}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={!hasAnyAnalyzed}
+              aria-expanded={exportMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setExportMenuOpen((v) => !v)}
+            >
+              <span>Export</span>
+              <ChevronDown size={13} className="analysis-icon-trailing" />
+            </button>
+            {exportMenuOpen && (
+              <div className="analysis-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="analysis-menu-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    handleCopyMarkdown();
+                  }}
+                >
+                  {copiedKey === 'md' ? <Check size={13} /> : <Copy size={13} />}
+                  <span>{copiedKey === 'md' ? 'Copied' : 'Copy as Markdown'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="analysis-menu-item"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    handleDownloadMarkdown();
+                  }}
+                >
+                  <Download size={13} />
+                  <span>Download .md</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Global progress bar */}
+      {running && (
+        <div className="analysis-global-progress" aria-live="polite">
+          <div className="analysis-progress-track">
+            <div
+              className="analysis-progress-fill"
+              style={{
+                width:
+                  globalProgress && globalProgress.total > 0
+                    ? `${Math.round((globalProgress.current / globalProgress.total) * 100)}%`
+                    : '25%',
+              }}
+            />
+          </div>
+          {statusLine && <div className="analysis-status-line">{statusLine}</div>}
+        </div>
+      )}
 
       {!analysisAvailable && (
         <div role="alert" className="analysis-alert">
@@ -403,89 +730,61 @@ export default function AnalysisView() {
         </div>
       )}
 
-      {statusLine && (
-        <div className="analysis-status-line" aria-live="polite">
-          {statusLine}
-        </div>
-      )}
-
-      {/* Desktop horizontal table / Mobile accordion */}
-      {isMobile ? (
-        <div className="analysis-mobile-list">
-          {visiblePapers.map((p) => {
-            const pid = getPaperIdentity(p);
-            const row = resultsMap[pid];
-            const ingestState = ingestStatusMap instanceof Map ? ingestStatusMap.get(pid)?.state : null;
-            const stale = shouldShowStaleNudge(row, ingestState);
-            return (
-              <details key={pid} open className="analysis-mobile-card">
-                <summary className="analysis-mobile-summary">
-                  {p.title || pid}
-                </summary>
-                {stale && (
-                  <div className="analysis-stale-nudge analysis-stale-nudge--mobile">
-                    Re-analyze with full text
-                  </div>
-                )}
-                <div className="analysis-mobile-fields">
-                  {ANALYSIS_FIELDS.map((f) => {
-                    const cell = row?.fields?.[f.key] || null;
-                    const vm = getCellViewModel(cell, pendingMap[pid]?.has(f.key));
-                    return (
-                      <button
-                        key={f.key}
-                        type="button"
-                        onClick={(e) => openCellDrawer(pid, f.key, e.currentTarget)}
-                        className="analysis-mobile-field-btn"
-                      >
-                        <div className="analysis-mobile-field-label">
-                          {f.number}. {f.title}
-                        </div>
-                        <div className="analysis-mobile-field-text">{vm.text}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </details>
-            );
-          })}
-        </div>
-      ) : (
+      {/* Main content: Transposed Compare OR By paper */}
+      {effectiveViewMode === 'compare' ? (
         <div className="analysis-table-wrap">
-          <table className="analysis-table">
+          <table className="analysis-table" ref={tableRef}>
             <thead>
-              <tr className="analysis-thead-row">
-                <th className="analysis-th-paper">Research Paper</th>
-                {ANALYSIS_FIELDS.map((f) => (
-                  <th key={f.key} className="analysis-th-field">
-                    {f.number}. {f.title}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {visiblePapers.map((p) => {
-                const pid = getPaperIdentity(p);
-                const row = resultsMap[pid];
-                const ingestItem = ingestStatusMap instanceof Map ? ingestStatusMap.get(pid) : null;
-                const stale = shouldShowStaleNudge(row, ingestItem?.state);
-                const rErr = rowErrors[pid];
-                return (
-                  <tr key={pid} className="analysis-tr">
-                    <td className="analysis-td-paper">
-                      <div className="analysis-paper-title">
-                        {p.title || pid}
+              <tr>
+                <th scope="col" className="analysis-th-corner">Field</th>
+                {visibleColumns.map((col) => {
+                  const prog = paperProgressMap[col.paperId];
+                  const rErr = rowErrors[col.paperId];
+                  return (
+                    <th key={col.paperId} scope="col" className="analysis-th-paper">
+                      <div className="analysis-paper-head-row">
+                        <div className="analysis-paper-title" title={col.title}>
+                          {col.title}
+                        </div>
+                        <PaperHeaderMenu
+                          paperId={col.paperId}
+                          title={col.title}
+                          hasRow={Boolean(col.row)}
+                          running={running}
+                          analysisAvailable={analysisAvailable}
+                          canRemove={Boolean(removeSelectedPaper)}
+                          open={openMenuPaperId === col.paperId}
+                          onToggle={() =>
+                            setOpenMenuPaperId((cur) => (cur === col.paperId ? null : col.paperId))
+                          }
+                          onClose={() => setOpenMenuPaperId(null)}
+                          onAction={handlePaperMenuAction}
+                        />
                       </div>
                       <div className="analysis-paper-meta">
-                        {p.year && <span>{p.year}</span>}
-                        <PaperStatusBadge statusItem={ingestItem} isSelected />
-                        {row?.evidenceLevel === 'abstract_only' && (
-                          <span className="analysis-badge-abstract">Abstract only</span>
+                        <span
+                          className={`analysis-status-dot analysis-status-dot--${col.statusDot.tone} ${col.statusDot.pulsing ? 'analysis-status-dot--pulse' : ''}`}
+                          title={col.statusDot.label}
+                          aria-label={col.statusDot.label}
+                        />
+                        {col.year && <span>{col.year}</span>}
+                        {col.stale && (
+                          <span
+                            className="analysis-cell-stale-dot"
+                            title="Re-analyze with full text available"
+                            aria-label="Re-analyze with full text available"
+                          />
                         )}
                       </div>
-                      {stale && (
-                        <div className="analysis-stale-nudge">
-                          Re-analyze with full text
+                      {prog && prog.total > 0 && (
+                        <div className="analysis-paper-progress" aria-live="polite">
+                          <span>{prog.done}/{prog.total}</span>
+                          <div className="analysis-progress-track">
+                            <div
+                              className="analysis-progress-fill"
+                              style={{ width: `${Math.round((prog.done / prog.total) * 100)}%` }}
+                            />
+                          </div>
                         </div>
                       )}
                       {rErr && (
@@ -494,103 +793,171 @@ export default function AnalysisView() {
                           {rErr.code === 'paper_not_found' && (
                             <button
                               type="button"
-                              onClick={() => removeSelectedPaper?.(pid)}
+                              onClick={() => removeSelectedPaper?.(col.paperId)}
                               className="analysis-row-remove-btn"
                             >
-                              Remove from selection
+                              Remove
                             </button>
                           )}
                         </div>
                       )}
-                      <div className="analysis-row-actions">
-                        <button
-                          type="button"
-                          disabled={!analysisAvailable || running}
-                          onClick={() => handleRunSingle(pid, { force: false })}
-                          className="analysis-mini-btn analysis-mini-btn--wide"
-                        >
-                          Analyze
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!analysisAvailable || running}
-                          onClick={() => handleRunSingle(pid, { force: true })}
-                          title="Re-analyze all fields"
-                          className="analysis-mini-btn"
-                        >
-                          <RotateCcw size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!row || running}
-                          onClick={() => handleDeleteRow(pid)}
-                          title="Delete analysis"
-                          className="analysis-mini-btn"
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      </div>
-                    </td>
-
-                    {ANALYSIS_FIELDS.map((f) => {
-                      const cell = row?.fields?.[f.key] || null;
-                      const vm = getCellViewModel(cell, pendingMap[pid]?.has(f.key));
-                      return (
-                        <td key={f.key} className="analysis-td-cell">
-                          <div
-                            role="button"
-                            tabIndex={0}
-                            onClick={(e) => openCellDrawer(pid, f.key, e.currentTarget)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                openCellDrawer(pid, f.key, e.currentTarget);
-                              }
-                            }}
-                            className="analysis-cell-btn"
-                          >
-                            {vm.kind === 'pending' && (
-                              <span className="analysis-cell-pending">
-                                Analyzing…
-                              </span>
-                            )}
-                            {vm.kind === 'empty' && (
-                              <div className="analysis-cell-empty">
-                                —
-                              </div>
-                            )}
-                            {vm.kind === 'failed' && (
-                              <div className="analysis-cell-failed">
-                                <div className="analysis-cell-failed-row">
-                                  <AlertTriangle size={12} /> {vm.text}
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={!analysisAvailable || running}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleRunSingle(pid, { fields: [f.key], force: true });
-                                  }}
-                                  className="analysis-retry-btn"
-                                >
-                                  Retry
-                                </button>
-                              </div>
-                            )}
-                            {vm.kind === 'done' && (
-                              <div className="analysis-cell-done">
-                                {vm.text}
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {grid.rows.map((r, rowIdx) => (
+                <tr key={r.field.key}>
+                  <th scope="row" className="analysis-th-field">
+                    <span className="analysis-field-num">{r.field.number}</span>
+                    {r.field.title}
+                  </th>
+                  {r.cells.map((cellEntry, colIdx) => (
+                    <CompareCell
+                      key={`${cellEntry.paperId}:${cellEntry.fieldKey}`}
+                      paperId={cellEntry.paperId}
+                      fieldKey={cellEntry.fieldKey}
+                      rowIdx={rowIdx}
+                      colIdx={colIdx}
+                      vm={cellEntry.vm}
+                      isAbstract={cellEntry.isAbstract}
+                      isStale={cellEntry.isStale}
+                      analysisAvailable={analysisAvailable}
+                      running={running}
+                      onOpenDrawer={openCellDrawer}
+                      onRetry={handleCellRetry}
+                      onArrowNav={handleGridArrowNav}
+                    />
+                  ))}
+                </tr>
+              ))}
             </tbody>
           </table>
+        </div>
+      ) : (
+        <div className="analysis-bypaper">
+          {visibleColumns.length <= 4 ? (
+            <div className="analysis-bypaper-tabs" role="tablist" aria-label="Select paper">
+              {visibleColumns.map((col) => (
+                <button
+                  key={col.paperId}
+                  type="button"
+                  role="tab"
+                  aria-selected={byPaperCol?.paperId === col.paperId}
+                  className={`analysis-bypaper-tab ${byPaperCol?.paperId === col.paperId ? 'is-active' : ''}`}
+                  title={col.title}
+                  onClick={() => setSelectedByPaperId(col.paperId)}
+                >
+                  {col.title}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <select
+              className="analysis-bypaper-select"
+              aria-label="Select paper"
+              value={byPaperCol?.paperId || ''}
+              onChange={(e) => setSelectedByPaperId(e.target.value)}
+            >
+              {visibleColumns.map((col) => (
+                <option key={col.paperId} value={col.paperId}>
+                  {col.title}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {byPaperCol && (
+            <>
+              <div className="analysis-bypaper-head">
+                <h2 className="analysis-bypaper-title">{byPaperCol.title}</h2>
+                <PaperHeaderMenu
+                  paperId={byPaperCol.paperId}
+                  title={byPaperCol.title}
+                  hasRow={Boolean(byPaperCol.row)}
+                  running={running}
+                  analysisAvailable={analysisAvailable}
+                  canRemove={Boolean(removeSelectedPaper)}
+                  open={openMenuPaperId === byPaperCol.paperId}
+                  onToggle={() =>
+                    setOpenMenuPaperId((cur) => (cur === byPaperCol.paperId ? null : byPaperCol.paperId))
+                  }
+                  onClose={() => setOpenMenuPaperId(null)}
+                  onAction={handlePaperMenuAction}
+                />
+              </div>
+
+              <div className="analysis-bypaper-sections">
+                {ANALYSIS_FIELDS.map((f) => {
+                  const cell = byPaperCol.row?.fields?.[f.key] || null;
+                  const vm = getCellViewModel(cell, pendingMap[byPaperCol.paperId]?.has(f.key));
+                  const isAbs = cell?.evidenceLevel === 'abstract_only' || cell?.evidenceLevel === 'title_only';
+                  return (
+                    <details key={f.key} open className="analysis-section-card">
+                      <summary className="analysis-section-summary">
+                        <span>
+                          <span className="analysis-field-num">{f.number}</span>
+                          {f.title}
+                        </span>
+                        {isAbs && (
+                          <span className="analysis-cell-abstract-tag" title="Based on the abstract only">
+                            abstract
+                          </span>
+                        )}
+                      </summary>
+                      <div className="analysis-section-body">
+                        {vm.kind === 'pending' && (
+                          <div className="analysis-skeleton-stack">
+                            <div className="analysis-skeleton-line" />
+                            <div className="analysis-skeleton-line short" />
+                          </div>
+                        )}
+                        {vm.kind === 'empty' && <div className="analysis-drawer-muted">— Not analyzed yet.</div>}
+                        {vm.kind === 'failed' && (
+                          <div className="analysis-cell-failed">
+                            <div className="analysis-cell-failed-row">
+                              <AlertTriangle size={12} /> {vm.text}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!analysisAvailable || running}
+                              onClick={() => handleCellRetry(byPaperCol.paperId, f.key)}
+                              className="analysis-retry-btn"
+                            >
+                              Retry
+                            </button>
+                          </div>
+                        )}
+                        {vm.kind === 'done' && (
+                          <>
+                            <p className="analysis-section-lead">{vm.text}</p>
+                            {cell?.detail && (
+                              <div className="analysis-section-detail">
+                                <MarkdownRenderer
+                                  content={cell.detail}
+                                  onCitationClick={
+                                    navigateToCitation
+                                      ? (cit) =>
+                                          navigateToCitation({
+                                            paperId: byPaperCol.paperId,
+                                            page: cit?.page,
+                                            excerpt: cit?.excerpt,
+                                          })
+                                      : undefined
+                                  }
+                                />
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </details>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -613,9 +980,7 @@ export default function AnalysisView() {
           >
             <div className="analysis-drawer-header">
               <div>
-                <div className="analysis-drawer-paper">
-                  {activePaper?.title || drawer.paperId}
-                </div>
+                <div className="analysis-drawer-paper">{activeCol?.title || drawer.paperId}</div>
                 <h2 className="analysis-drawer-title">
                   {activeFieldMeta.number}. {activeFieldMeta.title}
                 </h2>
@@ -646,7 +1011,12 @@ export default function AnalysisView() {
                   content={activeCell.detail}
                   onCitationClick={
                     navigateToCitation
-                      ? (cit) => navigateToCitation({ paperId: drawer.paperId, page: cit?.page, excerpt: cit?.excerpt })
+                      ? (cit) =>
+                          navigateToCitation({
+                            paperId: drawer.paperId,
+                            page: cit?.page,
+                            excerpt: cit?.excerpt,
+                          })
                       : undefined
                   }
                 />
@@ -661,7 +1031,36 @@ export default function AnalysisView() {
 
             {activeCell?.provider && (
               <div className="analysis-drawer-meta">
-                {activeCell.provider}{activeCell.model ? ` · ${activeCell.model}` : ''}
+                {activeCell.provider}
+                {activeCell.model ? ` · ${activeCell.model}` : ''}
+              </div>
+            )}
+
+            {/* Same-field prev/next paper arrows */}
+            {visiblePaperIds.length > 1 && (
+              <div className="analysis-drawer-nav-bar">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!getAdjacentPaperId(visiblePaperIds, drawer.paperId, -1)}
+                  onClick={() => {
+                    const prevPaper = getAdjacentPaperId(visiblePaperIds, drawer.paperId, -1);
+                    if (prevPaper) setDrawer({ ...drawer, paperId: prevPaper });
+                  }}
+                >
+                  <ChevronLeft size={13} /> Prev paper
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={!getAdjacentPaperId(visiblePaperIds, drawer.paperId, 1)}
+                  onClick={() => {
+                    const nextPaper = getAdjacentPaperId(visiblePaperIds, drawer.paperId, 1);
+                    if (nextPaper) setDrawer({ ...drawer, paperId: nextPaper });
+                  }}
+                >
+                  Next paper <ChevronRight size={13} />
+                </button>
               </div>
             )}
 
@@ -676,7 +1075,7 @@ export default function AnalysisView() {
                     if (prev) setDrawer({ ...drawer, fieldKey: prev });
                   }}
                 >
-                  <ChevronLeft size={14} /> Prev
+                  <ChevronLeft size={14} /> Prev field
                 </button>
                 <button
                   type="button"
@@ -687,7 +1086,7 @@ export default function AnalysisView() {
                     if (next) setDrawer({ ...drawer, fieldKey: next });
                   }}
                 >
-                  Next <ChevronRight size={14} />
+                  Next field <ChevronRight size={14} />
                 </button>
               </div>
               <div className="analysis-drawer-btn-group">
@@ -695,6 +1094,7 @@ export default function AnalysisView() {
                   <button
                     type="button"
                     className="btn btn-secondary"
+                    aria-label="Copy field detail"
                     onClick={() => copyText(activeCell.detail, 'cell')}
                   >
                     {copiedKey === 'cell' ? <Check size={13} /> : <Copy size={13} />}
