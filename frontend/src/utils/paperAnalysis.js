@@ -469,3 +469,124 @@ export function trapDrawerTabFocus(
   }
   return false;
 }
+
+export const ANALYSIS_VIEW_STORAGE_KEY = 'rc.analysis.view';
+
+export function loadAnalysisViewMode(storage) {
+  try {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    const val = store?.getItem?.(ANALYSIS_VIEW_STORAGE_KEY);
+    return val === 'by_paper' ? 'by_paper' : 'compare';
+  } catch {
+    return 'compare';
+  }
+}
+
+export function saveAnalysisViewMode(mode, storage) {
+  const safe = mode === 'by_paper' ? 'by_paper' : 'compare';
+  try {
+    const store = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    store?.setItem?.(ANALYSIS_VIEW_STORAGE_KEY, safe);
+  } catch {
+    // ignore storage errors
+  }
+  return safe;
+}
+
+export function resolveEffectiveViewMode(savedMode, isMobile) {
+  if (isMobile) return 'by_paper';
+  return savedMode === 'by_paper' ? 'by_paper' : 'compare';
+}
+
+export function getAdjacentPaperId(paperIds, currentPaperId, direction) {
+  const list = Array.isArray(paperIds) ? paperIds : [];
+  const idx = list.indexOf(currentPaperId);
+  if (idx === -1) return null;
+  const nextIdx = idx + (direction < 0 ? -1 : 1);
+  if (nextIdx < 0 || nextIdx >= list.length) return null;
+  return list[nextIdx];
+}
+
+export function getPaperStatusDot(ingestItem, evidenceLevel) {
+  const st = ingestItem?.state || null;
+  if (st === 'failed') {
+    return { tone: 'red', pulsing: false, label: ingestItem?.errorMessage || 'Failed to read paper' };
+  }
+  if (st === 'queued' || st === 'running') {
+    return { tone: 'amber', pulsing: true, label: st === 'queued' ? 'Queued for reading' : 'Reading paper…' };
+  }
+  if (st === 'ready') {
+    return { tone: 'green', pulsing: false, label: 'Full text ready' };
+  }
+  if (st === 'abstract_only' || evidenceLevel === 'abstract_only' || evidenceLevel === 'title_only') {
+    return { tone: 'grey', pulsing: false, label: 'Abstract only' };
+  }
+  if (evidenceLevel === 'full_text') {
+    return { tone: 'green', pulsing: false, label: 'Full text ready' };
+  }
+  return { tone: 'grey', pulsing: false, label: 'Not indexed yet' };
+}
+
+export function getPaperMenuActions({
+  hasRow = false,
+  running = false,
+  analysisAvailable = true,
+  canRemove = true,
+} = {}) {
+  return [
+    { key: 'analyze', label: 'Analyze', disabled: !analysisAvailable || running },
+    { key: 'reanalyze', label: 'Re-analyze', disabled: !analysisAvailable || running },
+    { key: 'delete', label: 'Delete analysis', disabled: !hasRow || running },
+    { key: 'remove', label: 'Remove from selection', disabled: !canRemove || running },
+  ];
+}
+
+/**
+ * Build transposed Compare grid: rows = 8 ordered fields, columns = up to 10 papers.
+ * Summaries are NEVER truncated or clamped in the view-model.
+ */
+export function buildCompareGrid(papers, resultsMap = {}, pendingMap = {}, ingestStatusMap = null) {
+  const { visible, overflowCount } = capAnalysisPapers(papers, MAX_ANALYSIS_PAPERS);
+  const columns = visible.map((p) => {
+    const id = String(p?.id || p?.paper_id || p?.paperId || p?.arxiv_id || p?.doi || '');
+    const row = resultsMap?.[id] || null;
+    const ingestItem =
+      ingestStatusMap instanceof Map
+        ? ingestStatusMap.get(id) || null
+        : ingestStatusMap?.[id] || null;
+    const stale = shouldShowStaleNudge(row, ingestItem?.state || null);
+    return {
+      paperId: id,
+      paper: p,
+      title: p?.title || id,
+      year: p?.year || null,
+      row,
+      stale,
+      evidenceLevel: row?.evidenceLevel || null,
+      statusDot: getPaperStatusDot(ingestItem, row?.evidenceLevel || null),
+    };
+  });
+
+  const rows = ANALYSIS_FIELDS.map((field) => ({
+    field,
+    cells: columns.map((col) => {
+      const cell = col.row?.fields?.[field.key] || null;
+      const pendingSet = pendingMap?.[col.paperId];
+      const isPending =
+        pendingSet instanceof Set
+          ? pendingSet.has(field.key)
+          : Array.isArray(pendingSet) && pendingSet.includes(field.key);
+      const vm = getCellViewModel(cell, isPending);
+      return {
+        paperId: col.paperId,
+        fieldKey: field.key,
+        cell,
+        vm, // full unclamped summary text
+        isAbstract: cell?.evidenceLevel === 'abstract_only' || cell?.evidenceLevel === 'title_only',
+        isStale: col.stale && cell?.status === 'done',
+      };
+    }),
+  }));
+
+  return { columns, rows, overflowCount };
+}

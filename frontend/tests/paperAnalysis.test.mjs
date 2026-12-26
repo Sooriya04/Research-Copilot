@@ -14,6 +14,14 @@ import {
   exportAnalysisToMarkdown,
   fetchPapersAnalysis,
   trapDrawerTabFocus,
+  ANALYSIS_VIEW_STORAGE_KEY,
+  loadAnalysisViewMode,
+  saveAnalysisViewMode,
+  resolveEffectiveViewMode,
+  getAdjacentPaperId,
+  getPaperStatusDot,
+  getPaperMenuActions,
+  buildCompareGrid,
 } from '../src/utils/paperAnalysis.js';
 
 describe('paperAnalysis data layer', () => {
@@ -160,5 +168,63 @@ describe('paperAnalysis data layer', () => {
     const outside = makeBtn('outside');
     assert.equal(trapDrawerTabFocus(container, mkEvt(false), outside), true);
     assert.deepEqual(focused, ['close', 'next', 'close']);
+  });
+
+  it('builds transposed compare grid (fields x papers) for 1, 3, and 11 papers without clamping summaries', () => {
+    const longSummary = 'Exact word sequence '.repeat(40).trim();
+    for (const count of [1, 3, 11]) {
+      const papers = Array.from({ length: count }, (_, i) => ({ id: `p${i}`, title: `Paper ${i}` }));
+      const resultsMap = {
+        p0: normalizeAnalysisResult({
+          paper_id: 'p0',
+          evidence_level: 'abstract_only',
+          stale: true,
+          fields: {
+            objective: { status: 'done', summary: longSummary, detail: 'Detail.', evidence_level: 'abstract_only' },
+          },
+        }),
+      };
+      const grid = buildCompareGrid(papers, resultsMap, { p0: new Set(['results']) }, new Map([['p0', { state: 'ready' }]]));
+      assert.equal(grid.columns.length, Math.min(count, 10));
+      assert.equal(grid.overflowCount, Math.max(0, count - 10));
+      assert.equal(grid.rows.length, 8);
+      assert.equal(grid.rows[0].field.key, 'objective');
+      assert.equal(grid.rows[7].field.key, 'limitations');
+      assert.equal(grid.rows[0].cells[0].vm.text, longSummary);
+      assert.equal(grid.rows[0].cells[0].isAbstract, true);
+      assert.equal(grid.rows[0].cells[0].isStale, true);
+      assert.equal(grid.rows[6].cells[0].vm.kind, 'pending');
+    }
+  });
+
+  it('persists view toggle and forces By paper below 768px', () => {
+    const store = new Map();
+    const fakeStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+    };
+    assert.equal(loadAnalysisViewMode(fakeStorage), 'compare');
+    saveAnalysisViewMode('by_paper', fakeStorage);
+    assert.equal(fakeStorage.getItem(ANALYSIS_VIEW_STORAGE_KEY), 'by_paper');
+    assert.equal(loadAnalysisViewMode(fakeStorage), 'by_paper');
+    assert.equal(resolveEffectiveViewMode('compare', true), 'by_paper');
+    assert.equal(resolveEffectiveViewMode('by_paper', false), 'by_paper');
+    assert.equal(resolveEffectiveViewMode('compare', false), 'compare');
+  });
+
+  it('maps paper status dots, menu actions, and same-field prev/next paper navigation', () => {
+    assert.equal(getPaperStatusDot({ state: 'ready' }, 'abstract_only').tone, 'green');
+    assert.equal(getPaperStatusDot({ state: 'running' }, 'full_text').pulsing, true);
+    assert.equal(getPaperStatusDot({ state: 'failed', errorMessage: 'boom' }, null).tone, 'red');
+    assert.equal(getPaperStatusDot(null, 'abstract_only').tone, 'grey');
+
+    const idleActions = getPaperMenuActions({ hasRow: true, running: false, analysisAvailable: true, canRemove: true });
+    assert.equal(idleActions.every((a) => !a.disabled), true);
+    const busyActions = getPaperMenuActions({ hasRow: true, running: true, analysisAvailable: true, canRemove: true });
+    assert.equal(busyActions.every((a) => a.disabled), true);
+
+    assert.equal(getAdjacentPaperId(['p1', 'p2', 'p3'], 'p1', -1), null);
+    assert.equal(getAdjacentPaperId(['p1', 'p2', 'p3'], 'p1', 1), 'p2');
+    assert.equal(getAdjacentPaperId(['p1', 'p2', 'p3'], 'p3', 1), null);
   });
 });
