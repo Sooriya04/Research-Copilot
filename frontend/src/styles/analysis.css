@@ -239,19 +239,18 @@
 
 /* ---------- Transposed Compare Table ---------- */
 
-/* Horizontal overflow only — NO max-height, NO vertical scrollbar */
+/* Horizontal overflow only — sticky header uses top: 0 so there is never a gap */
 .analysis-table-wrap {
   overflow-x: auto;
-  overflow-y: visible;
   border-top: 1px solid var(--border-color, #2e2e2e);
   border-bottom: 1px solid var(--border-color, #2e2e2e);
 }
 
 .analysis-table {
   width: 100%;
+  min-width: max-content;
   border-collapse: separate;
   border-spacing: 0;
-  table-layout: fixed;
   font-size: 13px;
   line-height: 1.5;
 }
@@ -259,7 +258,7 @@
 /* Opaque sticky top-left corner */
 .analysis-th-corner {
   position: sticky;
-  top: var(--header-height, 56px);
+  top: 0;
   left: 0;
   z-index: 4;
   width: 210px;
@@ -278,11 +277,12 @@
   vertical-align: bottom;
 }
 
-/* Paper column header — sticky top, opaque, equal width (280px–520px) */
+/* Paper column header — sticky top, opaque, generous readable width (280px–520px) */
 .analysis-th-paper {
   position: sticky;
-  top: var(--header-height, 56px);
+  top: 0;
   z-index: 3;
+  width: 300px;
   min-width: 280px;
   max-width: 520px;
   background: var(--bg-primary, #121212);
