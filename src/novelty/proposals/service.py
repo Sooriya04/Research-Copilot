@@ -76,6 +76,10 @@ def get_default_proposal_store() -> ProposalV2Store:
     return _DEFAULT_PROPOSAL_STORE
 
 
+def is_expand_locked(run_id: str, idea_id: str) -> bool:
+    return (run_id, idea_id) in _ACTIVE_EXPAND_LOCKS
+
+
 def reset_expand_locks() -> None:
     _ACTIVE_EXPAND_LOCKS.clear()
 
@@ -87,8 +91,8 @@ async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dic
         res = on_event(stage, payload)
         if asyncio.iscoroutine(res):
             await res
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("[ProposalsV2] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
 
 
 def _has_real_stream_chat_ex(provider: Any) -> bool:

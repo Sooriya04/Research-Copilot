@@ -40,6 +40,10 @@ def _lock_key(workspace_id: Optional[str], paper_ids: List[str]) -> str:
     return "papers:" + ",".join(sorted(p.strip() for p in paper_ids if p.strip()))
 
 
+def is_run_locked(workspace_id: Optional[str], paper_ids: List[str]) -> bool:
+    return _lock_key(workspace_id, paper_ids) in _ACTIVE_LOCKS
+
+
 def acquire_run_lock(workspace_id: Optional[str], paper_ids: List[str]) -> bool:
     key = _lock_key(workspace_id, paper_ids)
     if key in _ACTIVE_LOCKS:
@@ -63,8 +67,8 @@ async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dic
         res = on_event(stage, payload)
         if asyncio.iscoroutine(res):
             await res
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("[NoveltyV2] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
 
 
 async def _load_cell_hashes(db: AsyncSession, paper_ids: List[str]) -> Dict[Tuple[str, str], str]:

@@ -13,6 +13,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 import aiosqlite
 
+from src.core.database import get_sqlite_db_path
+
 from src.core.logger import logger
 from src.novelty.ideation.schemas import PROMPT_VERSION
 
@@ -41,8 +43,8 @@ def make_ideation_cache_key(
 class IdeationCache:
     """SQLite cache for verified IdeationResult payloads with per-key single-flight."""
 
-    def __init__(self, db_path: str = "./data/research_copilot.db") -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        self.db_path = db_path or get_sqlite_db_path()
         self._initialized = False
         self._in_flight: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
 

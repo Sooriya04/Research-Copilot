@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import aiosqlite
 
+from src.core.database import get_sqlite_db_path
 from src.core.logger import logger
 
 VERDICT_RANK_ORDER: Dict[Optional[str], int] = {
@@ -34,8 +35,8 @@ def rank_key_for_idea(verdict_status: Optional[str], ideation_rank: int) -> tupl
 class NoveltyRunStore:
     """Async SQLite repository for `novelty_runs` and `novelty_ideas`."""
 
-    def __init__(self, db_path: str = "./data/research_copilot.db") -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        self.db_path = db_path or get_sqlite_db_path()
         self._initialized = False
 
     async def ensure_tables(self) -> None:
@@ -308,16 +309,20 @@ class NoveltyRunStore:
             db.row_factory = aiosqlite.Row
             async with db.execute(q, params) as cur:
                 runs = await cur.fetchall()
-            for rr in runs:
+            counts_by_run: Dict[str, Dict[str, int]] = {}
+            total_by_run: Dict[str, int] = {}
+            if runs:
+                rids = [rr["id"] for rr in runs]
+                ph = ",".join("?" for _ in rids)
                 async with db.execute(
-                    "SELECT verdict_status FROM novelty_ideas WHERE run_id = ? AND deleted_at IS NULL",
-                    (rr["id"],),
+                    f"SELECT run_id, verdict_status, COUNT(*) FROM novelty_ideas WHERE run_id IN ({ph}) AND deleted_at IS NULL GROUP BY run_id, verdict_status",
+                    rids,
                 ) as icur:
-                    vrows = await icur.fetchall()
-                counts: Dict[str, int] = {}
-                for vr in vrows:
-                    key = vr[0] or "unchecked"
-                    counts[key] = counts.get(key, 0) + 1
+                    for rid, vstatus, cnt in await icur.fetchall():
+                        key = vstatus or "unchecked"
+                        counts_by_run.setdefault(rid, {})[key] = int(cnt)
+                        total_by_run[rid] = total_by_run.get(rid, 0) + int(cnt)
+            for rr in runs:
                 pids = json.loads(rr["paper_ids_json"] or "[]")
                 out.append({
                     "id": rr["id"],
@@ -327,8 +332,8 @@ class NoveltyRunStore:
                     "status": rr["status"],
                     "paper_count": len(pids),
                     "paper_ids": pids,
-                    "ideas_count": len(vrows),
-                    "verdict_counts": counts,
+                    "ideas_count": total_by_run.get(rr["id"], 0),
+                    "verdict_counts": counts_by_run.get(rr["id"], {}),
                     "params": json.loads(rr["params_json"] or "{}"),
                 })
         return out

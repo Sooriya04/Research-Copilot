@@ -28,6 +28,7 @@ from src.novelty.proposals import (
     get_proposal_with_stale,
     render_proposal_markdown,
 )
+from src.novelty.proposals.service import is_expand_locked
 
 router = APIRouter(prefix="/api/v1/novelty", tags=["Novelty Proposals v2"])
 
@@ -64,6 +65,8 @@ async def expand_idea_endpoint(
         return _err(409, "busy", "Cannot expand while run is running.")
     if await r_store.get_idea(run_id, idea_id) is None:
         return _err(404, "not_found", f"Idea '{idea_id}' not found.")
+    if is_expand_locked(run_id, idea_id):
+        return _err(409, "busy", "Proposal expansion already in progress.")
 
     queue: asyncio.Queue[Optional[tuple[str, dict]]] = asyncio.Queue()
 

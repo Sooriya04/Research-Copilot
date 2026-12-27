@@ -31,6 +31,15 @@ AsyncSessionLocal = async_sessionmaker(
     autoflush=False,
 )
 
+def get_sqlite_db_path() -> str:
+    """Resolve the filesystem SQLite path from settings.database_url."""
+    url = settings.database_url or ""
+    for prefix in ("sqlite+aiosqlite:///", "sqlite:///"):
+        if url.startswith(prefix):
+            return url[len(prefix):] or "./data/research_copilot.db"
+    return "./data/research_copilot.db"
+
+
 def migrate_sqlite_columns(sync_conn):
     """Idempotently add missing columns to existing SQLite tables."""
     try:
@@ -93,7 +102,7 @@ def migrate_sqlite_columns(sync_conn):
             cursor.execute("ALTER TABLE papers ADD COLUMN embedding_updated_at DATETIME")
 
         # Tag any pre-migration vectors as legacy-unverified (never trusted for vector scoring)
-        if ch_cols or True:
+        if ch_cols:
             cursor.execute(
                 "SELECT id, embedding_json FROM chunks WHERE embedding_json IS NOT NULL AND embedding_model IS NULL"
             )
@@ -116,7 +125,7 @@ def migrate_sqlite_columns(sync_conn):
                         "UPDATE chunks SET embedding_model = ?, embedding_dim = ? WHERE id = ?",
                         updates,
                     )
-        if p_cols or True:
+        if p_cols:
             cursor.execute(
                 """
                 UPDATE papers

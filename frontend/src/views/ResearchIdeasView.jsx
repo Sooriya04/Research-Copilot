@@ -433,7 +433,7 @@ const IdeaCard = memo(function IdeaCard({
 
 export default function ResearchIdeasView() {
   const navigate = useNavigate();
-  const { selectedPapers, removePaper, activeWorkspace } = useApp();
+  const { selectedPapers, removeSelectedPaper, activeWorkspace } = useApp();
   const workspaceId = activeWorkspace?.id || null;
 
   const [available, setAvailable] = useState(true);
@@ -753,7 +753,7 @@ export default function ResearchIdeasView() {
                     className="ri-paper-chip-remove"
                     aria-label={`Remove ${title}`}
                     disabled={isRunning}
-                    onClick={() => removePaper?.(pid)}
+                    onClick={() => removeSelectedPaper?.(pid)}
                   >
                     <X size={12} />
                   </button>

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.chat.budget import count_tokens, get_context_window
+from src.core.logger import logger
 from src.core.models import PaperAnalysisModel, PaperChunkModel
 from src.rag.retriever import HybridRetriever
 
@@ -199,7 +200,8 @@ async def build_proposal_context(
                     db=db,
                     top_k=MAX_CHUNKS_PER_PAPER,
                 )
-            except Exception:
+            except Exception as exc:
+                logger.debug("[ProposalsV2] retriever failed for paper (%s)", type(exc).__name__)
                 ret = []
             for ch in (ret or [])[:MAX_CHUNKS_PER_PAPER]:
                 if len(chunks) >= MAX_TOTAL_CHUNKS:

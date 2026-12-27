@@ -13,6 +13,8 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import aiosqlite
 
+from src.core.database import get_sqlite_db_path
+
 from src.core.config import settings
 from src.core.logger import logger
 from src.novelty.sources.schemas import SourcePaper
@@ -35,8 +37,8 @@ def make_search_cache_key(
 class NoveltySearchCache:
     """SQLite-backed prior-art search cache with single-flight request deduplication."""
 
-    def __init__(self, db_path: str = "./data/research_copilot.db") -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        self.db_path = db_path or get_sqlite_db_path()
         self._initialized = False
         self._last_purge_ts: float = 0.0
         self._in_flight: Dict[str, asyncio.Task[List[SourcePaper]]] = {}

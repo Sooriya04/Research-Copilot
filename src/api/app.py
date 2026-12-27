@@ -145,7 +145,7 @@ def create_app() -> FastAPI:
         session_cookie="rc_session",
         max_age=86400 * 14,
         same_site="lax",
-        https_only=False,
+        https_only=is_prod,
     )
 
     # Health Check Endpoint

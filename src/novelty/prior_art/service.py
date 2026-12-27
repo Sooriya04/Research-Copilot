@@ -45,8 +45,8 @@ async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dic
         res = on_event(stage, payload)
         if asyncio.iscoroutine(res):
             await res
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("[PriorArt] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
 
 
 def _pick_recent_queries(queries: List[str]) -> List[str]:
@@ -298,8 +298,8 @@ async def _safe_emit_idea(
         res = on_idea(idea_id, event, payload)
         if asyncio.iscoroutine(res):
             await res
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("[PriorArt] idea callback failed for event=%s (%s)", event, type(exc).__name__)
 
 
 async def check_ideas(

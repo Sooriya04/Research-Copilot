@@ -60,8 +60,8 @@ async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dic
         res = on_event(stage, payload)
         if asyncio.iscoroutine(res):
             await res
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("[Ideation] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
 
 
 def _fingerprint_for_paper(paper_id: str, cells: Dict[str, AnalysisCell]) -> str:

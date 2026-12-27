@@ -12,6 +12,8 @@ import uuid
 
 import aiosqlite
 
+from src.core.database import get_sqlite_db_path
+
 MAX_VERSIONS_PER_IDEA = 5
 
 
@@ -22,8 +24,8 @@ def _utc_iso() -> str:
 class ProposalV2Store:
     """Async SQLite repository for `novelty_proposals_v2`."""
 
-    def __init__(self, db_path: str = "./data/research_copilot.db") -> None:
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        self.db_path = db_path or get_sqlite_db_path()
         self._initialized = False
 
     async def ensure_tables(self) -> None:
@@ -106,11 +108,19 @@ class ProposalV2Store:
         timings: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         await self.ensure_tables()
-        ver = version if version is not None else await self.next_version(run_id, idea_id)
         pid = str(uuid.uuid4())
         now = _utc_iso()
         safe_err = (error_message or "")[:300] if error_message is not None else None
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            if version is None:
+                async with db.execute(
+                    "SELECT COALESCE(MAX(version), 0) + 1 FROM novelty_proposals_v2 WHERE run_id = ? AND idea_id = ?",
+                    (run_id, idea_id),
+                ) as cur:
+                    ver = int((await cur.fetchone())[0])
+            else:
+                ver = version
             await db.execute(
                 """
                 INSERT INTO novelty_proposals_v2 (

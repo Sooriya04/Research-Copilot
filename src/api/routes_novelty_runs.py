@@ -25,6 +25,7 @@ from src.novelty.pipeline_v2 import (
     recheck_idea,
     run_novelty,
 )
+from src.novelty.pipeline_v2.service import is_run_locked
 from src.novelty.sources import VALID_SOURCES
 from src.papers.identity import resolve_paper
 
@@ -90,6 +91,8 @@ async def create_novelty_run_endpoint(
             break
     if not resolved_any:
         return _err(404, "paper_not_found", "None of the requested paper_ids could be resolved.")
+    if is_run_locked(req.workspace_id, req.paper_ids):
+        return _err(409, "busy", "Another novelty run is already active for this workspace or paper set.")
 
     queue: asyncio.Queue[Optional[tuple[str, dict]]] = asyncio.Queue()
     run_id_box: dict = {"id": None, "status": "failed"}
