@@ -1,7 +1,7 @@
 import pytest
 from unittest.mock import AsyncMock, patch
 
-from src.graph.novelty_engine import GraphNoveltyEngine
+from src.novelty import GraphNoveltyEngine
 from src.graph.schema import PaperNode
 from src.graph.store import ResearchGraphStore
 from src.providers.gemini import GeminiFlashLiteProvider
@@ -98,25 +98,3 @@ async def test_graph_novelty_engine_synthesis_and_cache(tmp_path):
         cand_node = await store.get_node(cand_id)
         assert cand_node.name == "Inverted Linear Operators for Cross-Variate Time Series"
         assert len(inject_res["edges_added"]) == 2
-
-
-def test_generate_novelty_api_endpoints():
-    """Verify HTTP endpoints for novelty generation and candidate node injection."""
-    from fastapi.testclient import TestClient
-    from src.api.app import app
-
-    client = TestClient(app)
-
-    # 1. Test generate-novelty with heuristic fallback (or mock)
-    res = client.post(
-        "/api/v1/graph/generate-novelty",
-        json={"workspace_id": "ws-test-api", "topic": "Time Series Forecasting", "force_refresh": True},
-    )
-    assert res.status_code == 200
-    data = res.json()
-    assert data["status"] in ["synthesized", "cached"]
-    assert "novelties" in data
-
-    # 2. Test cache status endpoint
-    status_res = client.get("/api/v1/graph/novelty-cache-status?workspace_id=ws-test-api")
-    assert status_res.status_code == 200

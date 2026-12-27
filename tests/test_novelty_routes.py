@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from src.api.app import create_app
-from src.graph.novelty_engine import GraphNoveltyEngine
+from src.novelty import GraphNoveltyEngine
 from src.graph.schema import PaperNode
 from src.graph.store import ResearchGraphStore
 
@@ -97,7 +97,7 @@ def test_novelty_synthesize_endpoint_with_telemetry(client):
         ],
     }
 
-    with patch("src.graph.novelty_engine.GraphNoveltyEngine.synthesize_novelties", new_callable=AsyncMock) as mock_syn:
+    with patch("src.novelty.GraphNoveltyEngine.synthesize_novelties", new_callable=AsyncMock) as mock_syn:
         mock_syn.return_value = mock_response
 
         resp = client.post(

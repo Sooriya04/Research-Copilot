@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from src.chat.errors import ChatError, classify_provider_exception
 from src.core.config import settings
 from src.core.logger import logger
-from src.graph.novelty_engine import GraphNoveltyEngine
+from src.novelty import GraphNoveltyEngine
 from src.graph.schema import NodeType
 from src.providers.gemini import GeminiFlashLiteProvider
 from src.providers.groq import GroqProvider

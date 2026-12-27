@@ -438,13 +438,6 @@ export default function KnowledgeGraphView() {
   const [buildStatusMessage, setBuildStatusMessage] = useState('');
   const [synthesisInfo, setSynthesisInfo] = useState(null);
 
-  // Graph-Grounded Novelty Engine states
-  const [inspectorTab, setInspectorTab] = useState('inspector'); // 'inspector' | 'novelty'
-  const [generatingNovelty, setGeneratingNovelty] = useState(false);
-  const [noveltyList, setNoveltyList] = useState([]);
-  const [injectingNoveltyId, setInjectingNoveltyId] = useState(null);
-  const [noveltySuccessMsg, setNoveltySuccessMsg] = useState(null);
-
   // Filter & Layout states
   const [nodeTypeFilter, setNodeTypeFilter] = useState('all');
   const [relationFilter, setRelationFilter] = useState('all');
@@ -574,36 +567,6 @@ export default function KnowledgeGraphView() {
 
               if (cacheData.paper_ids && cacheData.paper_ids.length > 0 && (!addedToGraphPaperIds || addedToGraphPaperIds.length === 0)) {
                 setAddedToGraphPaperIds(cacheData.paper_ids);
-              }
-
-              // Check SQLite novelty cache status in background
-              try {
-                const novStatusUrl = `/api/v1/graph/novelty-cache-status?workspace_id=${encodeURIComponent(wsId)}${
-                  (cacheData.paper_ids || stagedPaperIds).map(id => `&paper_ids=${encodeURIComponent(id)}`).join('')
-                }`;
-                const novStatusRes = await fetch(novStatusUrl, { signal: controller.signal });
-                if (novStatusRes.ok) {
-                  const novStatus = await novStatusRes.json();
-                  if (novStatus.cached && novStatus.novelties_count > 0) {
-                    const novGenRes = await fetch('/api/v1/graph/generate-novelty', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        workspace_id: wsId,
-                        topic: activeTopic,
-                        paper_ids: cacheData.paper_ids || stagedPaperIds,
-                        force_refresh: false,
-                      }),
-                      signal: controller.signal,
-                    });
-                    if (novGenRes.ok) {
-                      const novGenData = await novGenRes.json();
-                      setNoveltyList(novGenData.novelties || []);
-                    }
-                  }
-                }
-              } catch (nErr) {
-                console.debug('Novelty cache status notice:', nErr);
               }
 
               // Fetch summary
@@ -767,63 +730,6 @@ export default function KnowledgeGraphView() {
     }
   };
 
-  const handleGenerateNovelty = async (forceRefresh = false) => {
-    setGeneratingNovelty(true);
-    setInspectorTab('novelty');
-    setNoveltySuccessMsg(null);
-    const activeTopic = (searchQuery || activeWorkspace?.title || graphSearchInput || 'Literature Synthesis').trim();
-    const wsId = (activeWorkspace?.id || '').trim();
-
-    try {
-      const res = await fetch('/api/v1/graph/generate-novelty', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace_id: wsId || null,
-          topic: activeTopic,
-          paper_ids: addedToGraphPaperIds,
-          force_refresh: forceRefresh,
-        }),
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        setNoveltyList(data.novelties || []);
-      } else {
-        console.error('Failed to generate novelty:', await res.text());
-      }
-    } catch (err) {
-      console.error('Error during novelty synthesis:', err);
-    } finally {
-      setGeneratingNovelty(false);
-    }
-  };
-
-  const handleAddNoveltyToGraph = async (novelty) => {
-    const wsId = (activeWorkspace?.id || '').trim();
-    setInjectingNoveltyId(novelty.id);
-    setNoveltySuccessMsg(null);
-    try {
-      const res = await fetch('/api/v1/graph/add-novelty-to-graph', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace_id: wsId || null,
-          novelty: novelty,
-        }),
-      });
-      if (res.ok) {
-        setNoveltySuccessMsg(`Candidate node "${novelty.title}" added to Knowledge Graph!`);
-        await fetchGraphData();
-      }
-    } catch (err) {
-      console.error('Failed to add novelty to graph:', err);
-    } finally {
-      setInjectingNoveltyId(null);
-    }
-  };
-
-  // Seed addedToGraphPaperIds from activeWorkspace if staged list is empty
   useEffect(() => {
     const wsPapers =
       activeWorkspace?.state_json?.top_papers ||
@@ -2032,37 +1938,6 @@ export default function KnowledgeGraphView() {
               )}
 
               <button
-                className="btn btn-sm"
-                onClick={() => handleGenerateNovelty(false)}
-                disabled={generatingNovelty || addedToGraphPaperIds.length === 0}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                  color: '#ffffff',
-                  fontWeight: 600,
-                  border: 'none',
-                  boxShadow: '0 1px 3px rgba(16, 185, 129, 0.3)',
-                  cursor: addedToGraphPaperIds.length === 0 ? 'not-allowed' : 'pointer',
-                  opacity: addedToGraphPaperIds.length === 0 ? 0.6 : 1,
-                }}
-                title="Synthesize 4-quadrant scientific novelty proposals from graph topology with Gemini & SQLite cache"
-              >
-                {generatingNovelty ? (
-                  <>
-                    <Loader2 size={13} className="animate-spin" />
-                    <span>Synthesizing...</span>
-                  </>
-                ) : (
-                  <>
-                    <Lightbulb size={13} />
-                    <span>Novelty Ideas {noveltyList.length > 0 ? `(${noveltyList.length})` : ''}</span>
-                  </>
-                )}
-              </button>
-
-              <button
                 className="btn btn-secondary btn-sm"
                 onClick={fetchGraphData}
                 style={{ display: 'flex', alignItems: 'center', gap: 6 }}
@@ -2856,38 +2731,9 @@ export default function KnowledgeGraphView() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setInspectorTab('novelty')}
-                  className={`btn btn-sm ${inspectorTab === 'novelty' ? 'btn-primary' : 'btn-secondary'}`}
-                  style={{
-                    fontSize: 12,
-                    padding: '4px 10px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    ...(inspectorTab === 'novelty' ? { background: '#059669', borderColor: '#059669', color: '#fff' } : {})
-                  }}
-                >
-                  <Lightbulb size={12} />
-                  <span>Novelty Ideas {noveltyList.length > 0 ? `(${noveltyList.length})` : ''}</span>
-                </button>
-                {inspectorTab === 'novelty' && noveltyList.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleGenerateNovelty(true)}
-                    disabled={generatingNovelty}
-                    className="btn btn-secondary btn-sm"
-                    style={{ marginLeft: 'auto', fontSize: 11, padding: '2px 8px', display: 'flex', alignItems: 'center', gap: 4 }}
-                    title="Re-synthesize novelties (bypasses SQLite cache)"
-                  >
-                    <RotateCw size={11} className={generatingNovelty ? 'animate-spin' : ''} />
-                    <span>Re-run</span>
-                  </button>
-                )}
-                <button
-                  type="button"
                   onClick={() => setIsInspectorOpen(false)}
                   style={{
-                    marginLeft: inspectorTab === 'novelty' && noveltyList.length > 0 ? 4 : 'auto',
+                    marginLeft: 'auto',
                     background: 'transparent',
                     border: 'none',
                     cursor: 'pointer',
@@ -2903,7 +2749,6 @@ export default function KnowledgeGraphView() {
                 </button>
               </div>
 
-            {inspectorTab === 'inspector' && (
               <div>
                 <h3 style={{ fontSize: 14, marginBottom: 4 }}>Entity & Relationship Inspector</h3>
                 <p className="panel-subtitle" style={{ fontSize: 12 }}>
@@ -3220,260 +3065,7 @@ export default function KnowledgeGraphView() {
               </div>
             )}
               </div>
-            )}
 
-            {/* Novelty Ideas Deck */}
-            {inspectorTab === 'novelty' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div>
-                  <h3 style={{ fontSize: 14, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Lightbulb size={15} style={{ color: '#10b981' }} />
-                    <span>Scientific Novelty Deck</span>
-                  </h3>
-                  <p className="panel-subtitle" style={{ fontSize: 12 }}>
-                    4-quadrant research proposals synthesized from graph topology & cross-paper citations.
-                  </p>
-                </div>
-
-                {noveltySuccessMsg && (
-                  <div
-                    style={{
-                      padding: '8px 12px',
-                      background: theme === 'dark' ? '#064e3b' : '#ecfdf5',
-                      border: '1px solid #10b981',
-                      borderRadius: 'var(--radius-sm)',
-                      fontSize: 12,
-                      color: theme === 'dark' ? '#ecfdf5' : '#065f46',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                    }}
-                  >
-                    <CheckCircle2 size={14} style={{ color: '#10b981', flexShrink: 0 }} />
-                    <span style={{ flex: 1 }}>{noveltySuccessMsg}</span>
-                    <button
-                      onClick={() => setNoveltySuccessMsg(null)}
-                      style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'inherit' }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                )}
-
-                {generatingNovelty ? (
-                  <div style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--text-muted)' }}>
-                    <Loader2 size={28} className="animate-spin" style={{ margin: '0 auto 12px', color: '#10b981' }} />
-                    <h4 style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
-                      Synthesizing Research Novelty...
-                    </h4>
-                    <p style={{ fontSize: 11.5, maxWidth: 320, margin: '0 auto', lineHeight: 1.4 }}>
-                      Evaluating cross-paper edges, contradictory claims, methodological limitations, and untested gap intersections via Gemini Flash-Lite.
-                    </p>
-                  </div>
-                ) : noveltyList.length === 0 ? (
-                  <div style={{ textAlign: 'center', padding: '36px 16px', color: 'var(--text-muted)' }}>
-                    <Lightbulb size={32} style={{ margin: '0 auto 10px', color: 'var(--text-muted)', opacity: 0.5 }} />
-                    <h4 style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)', marginBottom: 6 }}>
-                      No Novelties Synthesized Yet
-                    </h4>
-                    <p style={{ fontSize: 11.5, maxWidth: 300, margin: '0 auto 14px', lineHeight: 1.4 }}>
-                      Generate publication-grade hypothesis proposals grounded directly in the literature topology of this workspace.
-                    </p>
-                    <button
-                      className="btn btn-sm"
-                      onClick={() => handleGenerateNovelty(false)}
-                      disabled={generatingNovelty || addedToGraphPaperIds.length === 0}
-                      style={{
-                        margin: '0 auto',
-                        background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                        color: '#fff',
-                        fontWeight: 600,
-                        border: 'none',
-                        padding: '6px 14px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        cursor: addedToGraphPaperIds.length === 0 ? 'not-allowed' : 'pointer',
-                        opacity: addedToGraphPaperIds.length === 0 ? 0.6 : 1,
-                      }}
-                    >
-                      <Sparkles size={13} />
-                      <span>Synthesize Novelty ({addedToGraphPaperIds.length} papers)</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    {noveltyList.map((nov, idx) => {
-                      const isCandidateInGraph = rawNodes.some(
-                        rn => rn.id === nov.id || rn.id === `cand-${nov.id}` || rn.data?.name === nov.title || rn.label === nov.title
-                      );
-                      const mech = (nov.mechanism || '').toLowerCase();
-                      let badgeBg = 'var(--bg-secondary)';
-                      let badgeColor = 'var(--accent-primary)';
-                      let badgeLabel = 'Proposal';
-
-                      if (mech.includes('recombination') || mech.includes('orthogonal')) {
-                        badgeBg = theme === 'dark' ? '#064e3b' : '#ecfdf5';
-                        badgeColor = theme === 'dark' ? '#34d399' : '#059669';
-                        badgeLabel = 'Recombination';
-                      } else if (mech.includes('contradict') || mech.includes('tension')) {
-                        badgeBg = theme === 'dark' ? '#451a03' : '#fffbeb';
-                        badgeColor = theme === 'dark' ? '#fbbf24' : '#b45309';
-                        badgeLabel = 'Tension Resolution';
-                      } else if (mech.includes('limitation') || mech.includes('inversion')) {
-                        badgeBg = theme === 'dark' ? '#172554' : '#eff6ff';
-                        badgeColor = theme === 'dark' ? '#60a5fa' : '#1d4ed8';
-                        badgeLabel = 'Limitation Inversion';
-                      } else if (mech.includes('gap') || mech.includes('realization')) {
-                        badgeBg = theme === 'dark' ? '#500724' : '#fdf2f8';
-                        badgeColor = theme === 'dark' ? '#f472b6' : '#be185d';
-                        badgeLabel = 'Gap Realization';
-                      }
-
-                      return (
-                        <div
-                          key={nov.id || idx}
-                          style={{
-                            padding: '12px 14px',
-                            borderRadius: 'var(--radius-sm)',
-                            background: 'var(--bg-secondary)',
-                            border: '1px solid var(--border-subtle)',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 8,
-                            transition: 'border-color 0.15s',
-                          }}
-                        >
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                            <span
-                              style={{
-                                fontSize: 10,
-                                fontWeight: 700,
-                                padding: '2px 8px',
-                                borderRadius: 10,
-                                background: badgeBg,
-                                color: badgeColor,
-                                textTransform: 'uppercase',
-                                letterSpacing: '0.3px',
-                              }}
-                            >
-                              {badgeLabel}
-                            </span>
-                            {nov.feasibility && (
-                              <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
-                                {nov.feasibility} Feasibility
-                              </span>
-                            )}
-                          </div>
-
-                          <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)', lineHeight: 1.3 }}>
-                            {nov.title}
-                          </div>
-
-                          <div
-                            style={{
-                              fontSize: 11.5,
-                              fontStyle: 'italic',
-                              color: 'var(--text-secondary)',
-                              lineHeight: 1.4,
-                              borderLeft: '2px solid var(--accent-primary)',
-                              paddingLeft: 8,
-                            }}
-                          >
-                            "{nov.testable_hypothesis}"
-                          </div>
-
-                          {nov.mathematical_formulation && (
-                            <div
-                              style={{
-                                padding: '6px 8px',
-                                background: 'var(--bg-card)',
-                                border: '1px solid var(--border-subtle)',
-                                borderRadius: 4,
-                                overflowX: 'auto',
-                              }}
-                            >
-                              <div style={{ fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-muted)', fontWeight: 700, marginBottom: 2 }}>
-                                Formulation
-                              </div>
-                              <MathRenderer equation={nov.mathematical_formulation} block style={{ margin: 0, padding: 0 }} />
-                            </div>
-                          )}
-
-                          {nov.foundation_papers && nov.foundation_papers.length > 0 && (
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                              <span style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600 }}>Grounding:</span>
-                              {nov.foundation_papers.map((fp, i) => (
-                                <span
-                                  key={i}
-                                  className="badge badge-neutral"
-                                  style={{ fontSize: 9.5, maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                                >
-                                  {fp}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          {nov.target_datasets && nov.target_datasets.length > 0 && (
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                              <span style={{ fontSize: 10, color: 'var(--text-muted)', fontWeight: 600 }}>Target Datasets:</span>
-                              {nov.target_datasets.map((td, i) => (
-                                <span key={i} className="badge badge-amber" style={{ fontSize: 9.5 }}>
-                                  {td}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          <div style={{ display: 'flex', gap: 8, marginTop: 4, paddingTop: 8, borderTop: '1px dashed var(--border-subtle)' }}>
-                            {isCandidateInGraph ? (
-                              <button
-                                className="btn btn-secondary btn-sm"
-                                disabled
-                                style={{ flex: 1, fontSize: 11, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 5, color: '#10b981' }}
-                              >
-                                <CheckCircle2 size={12} />
-                                <span>In Canvas</span>
-                              </button>
-                            ) : (
-                              <button
-                                className="btn btn-primary btn-sm"
-                                onClick={() => handleAddNoveltyToGraph(nov)}
-                                disabled={injectingNoveltyId === nov.id}
-                                style={{ flex: 1, fontSize: 11, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 5, background: '#059669', borderColor: '#059669', color: '#fff' }}
-                              >
-                                {injectingNoveltyId === nov.id ? (
-                                  <Loader2 size={12} className="animate-spin" />
-                                ) : (
-                                  <Plus size={12} />
-                                )}
-                                <span>Add to Canvas</span>
-                              </button>
-                            )}
-
-                            <button
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => {
-                                navigate('/chat', {
-                                  state: {
-                                    initialPrompt: `Let's discuss and formalize this research novelty proposal:\n\n**${nov.title}**\n\n- **Mechanism**: ${nov.mechanism}\n- **Testable Hypothesis**: ${nov.testable_hypothesis}\n- **Mathematical Formulation**: ${nov.mathematical_formulation || 'N/A'}\n- **Target Benchmarks**: ${(nov.target_datasets || []).join(', ') || 'N/A'}\n- **Baselines to Beat**: ${(nov.baseline_methods || []).join(', ') || 'N/A'}\n\nPlease help me formulate a detailed experiment execution plan and benchmark evaluation suite.`
-                                  }
-                                });
-                              }}
-                              style={{ flex: 1, fontSize: 11, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 5 }}
-                            >
-                              <MessageSquare size={12} />
-                              <span>Discuss in Chat</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
         </div>
