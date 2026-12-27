@@ -15,9 +15,9 @@ Classes & Functions:
 import asyncio
 from typing import Any, Dict, List, Optional
 
+from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
 from src.core.logger import logger
 from src.graph.gap_engine import GapDetectionEngine
-from src.graph.schema import slugify_id
 from src.graph.store import ResearchGraphStore, get_research_graph_store
 from src.novelty.candidate_generator import CandidateGenerator
 from src.novelty.evaluator import ProposalEvaluator
@@ -112,15 +112,23 @@ class NoveltyPipeline:
                 }
 
         # Stage 2: Structured Paper Analysis
-        analyses = await self.analyzer.analyze_papers(context.papers, active_provider, model_str)
+        stage_errors: List[Dict[str, str]] = []
+        analyses = await self.analyzer.analyze_papers(
+            context.papers, active_provider, model_str,
+            provider_name=eng_name, stage_errors=stage_errors,
+        )
 
         # Stage 3: Research Gap Extraction
-        gaps = await self.gap_extractor.extract_gaps(context, analyses, active_provider, model_str)
+        gaps = await self.gap_extractor.extract_gaps(
+            context, analyses, active_provider, model_str,
+            provider_name=eng_name, stage_errors=stage_errors,
+        )
 
         # Stage 4: Novelty Candidate Generation & Deduplication
         max_cands = 4 if analysis_mode == "comprehensive" else 3
         candidates = await self.candidate_generator.generate_candidates(
-            context, analyses, gaps, active_provider, model_str, max_candidates=max_cands
+            context, analyses, gaps, active_provider, model_str,
+            max_candidates=max_cands, provider_name=eng_name, stage_errors=stage_errors,
         )
 
         # Stage 5: Prior-Art Verification
@@ -136,6 +144,13 @@ class NoveltyPipeline:
             for cand, pa in zip(candidates, pa_results):
                 if isinstance(pa, PriorArtAssessment):
                     prior_art_map[cand.id] = pa
+                elif isinstance(pa, Exception):
+                    logger.warning("[Novelty:prior_art] Verification failed for '%s': %s", cand.id, type(pa).__name__)
+                    stage_errors.append({
+                        "stage": "prior_art",
+                        "code": "prior_art_error",
+                        "message": f"Prior-art check failed ({type(pa).__name__}).",
+                    })
 
         # Stage 6: Proposal Synthesis
         proposals = await self.synthesizer.synthesize(
@@ -147,14 +162,37 @@ class NoveltyPipeline:
             provider=active_provider,
             model=model_str,
             engine_name=eng_name,
+            stage_errors=stage_errors,
         )
 
-        # Fallback to deterministic heuristic generation if stages yielded 0 proposals
-        if not proposals:
-            proposals = self._generate_heuristic_novelties(
-                topic=context.topic,
-                papers=[p.model_dump() for p in context.papers],
-                gaps=[g.model_dump() for g in gaps],
+        # When ALL LLM stages failed with provider errors and yielded no proposals, raise classified ChatError
+        llm_stage_names = {"paper_analysis", "gap_extraction", "candidate_generation", "proposal_synthesis"}
+        failed_llm_stages = {e.get("stage") for e in stage_errors if e.get("stage") in llm_stage_names}
+        provider_error_codes = {
+            ChatErrorCode.bad_key.value,
+            ChatErrorCode.rate_limited.value,
+            ChatErrorCode.timeout.value,
+            ChatErrorCode.provider_unavailable.value,
+        }
+        all_llm_provider_failed = (
+            not proposals
+            and len(failed_llm_stages) >= 3
+            and any(e.get("code") in provider_error_codes for e in stage_errors)
+        )
+        if all_llm_provider_failed:
+            first_err = next((e for e in stage_errors if e.get("code") in provider_error_codes), stage_errors[0])
+            code = ChatErrorCode(first_err["code"]) if first_err.get("code") in {c.value for c in ChatErrorCode} else ChatErrorCode.provider_unavailable
+            http_map = {
+                ChatErrorCode.bad_key: 401,
+                ChatErrorCode.rate_limited: 429,
+                ChatErrorCode.timeout: 504,
+                ChatErrorCode.provider_unavailable: 503,
+            }
+            raise ChatError(
+                code=code,
+                message=first_err.get("message") or "LLM provider failed during novelty synthesis.",
+                retryable=(code != ChatErrorCode.bad_key),
+                http_status=http_map.get(code, 502),
             )
 
         # Stage 7: Quality Assessment
@@ -168,7 +206,7 @@ class NoveltyPipeline:
                 await self.persistence.save_proposal(item, workspace_id=ws_key, topic=context.topic)
 
         return {
-            "status": "synthesized" if novelties_dicts else "insufficient_evidence",
+            "status": "synthesized" if novelties_dicts else "no_results",
             "workspace_id": ws_key,
             "topic": context.topic,
             "provider": eng_name,
@@ -178,84 +216,8 @@ class NoveltyPipeline:
             "papers_count": len(target_pids),
             "gaps_count": len(gaps),
             "novelties": novelties_dicts,
+            "stage_errors": stage_errors,
         }
-
-    @staticmethod
-    def _generate_heuristic_novelties(
-        topic: str,
-        papers: List[Dict[str, Any]],
-        gaps: Optional[List[Dict[str, Any]]] = None,
-    ) -> List[NoveltyItem]:
-        """Deterministic heuristic novelty generator based on combinatorial graph analysis."""
-        clean_topic = topic or "Scientific Literature Synthesis"
-        p_titles = [p["title"] for p in papers[:3]] if papers else [
-            f"Foundational {clean_topic.title()} Baseline",
-            f"Recent SOTA {clean_topic.title()} Model",
-        ]
-        p_ids = [p["id"] for p in papers[:3]] if papers else [
-            f"baseline-{slugify_id(clean_topic)[:12]}",
-            f"sota-{slugify_id(clean_topic)[:12]}",
-        ]
-
-        item1 = NoveltyItem(
-            id=f"novelty-recomb-{slugify_id(clean_topic)[:20]}",
-            title=f"Adaptive Dual-Branch Architecture for {clean_topic.title()}",
-            mechanism="recombination",
-            pitch=f"Unifies orthogonal representation channels from '{p_titles[0]}' with parameter-efficient formulation of '{p_titles[-1]}'.",
-            novelty_statement=(
-                f"While '{p_titles[0]}' models local sequence dependencies and '{p_titles[-1]}' operates globally, "
-                "neither fuses dynamic routing across scale regimes. This proposal introduces an adaptive cross-attention gate."
-            ),
-            problem_statement=f"Unresolved trade-off between local and global representations in {clean_topic.title()}.",
-            research_motivation=f"Existing methods either specialize in fine-grained details or macro trends in {clean_topic.title()}.",
-            identified_gap=f"Lack of unified cross-scale representation routing in {clean_topic.title()}.",
-            technical_methodology="Constructs a dual-stream encoder integrating localized projections with global latent embeddings, gated by a dynamic routing network.",
-            algorithmic_approach="1. Partition input into fine and coarse scales.\n2. Apply localized transform on fine scale.\n3. Apply global pooling and self-attention on coarse scale.\n4. Route dynamically via sigmoid gating.",
-            mathematical_formulation="H_fused = \\alpha \\cdot \\text{Branch}_A(X) + (1 - \\alpha) \\cdot \\text{Branch}_B(X)",
-            testable_hypothesis="Dynamic routing across representations will reduce out-of-distribution error by >= 12% compared to either baseline.",
-            target_datasets=["Standard Benchmark Suite", "Out-of-Distribution Shift Split"],
-            baselines_to_beat=p_titles,
-            expected_metrics=["MSE", "MAE", "Parameter Efficiency"],
-            potential_limitations="Requires tuning the scale partition threshold across heterogeneous benchmarks.",
-            grounded_paper_ids=p_ids,
-            grounded_paper_titles=p_titles,
-            prior_art_status=PriorArtStatus.INSUFFICIENT_EVIDENCE.value,
-            evidence_status="heuristic_fallback",
-            confidence_score=0.82,
-            engine="heuristic",
-            model_name="graph-topology-analyzer",
-        )
-
-        item2 = NoveltyItem(
-            id=f"novelty-robust-{slugify_id(clean_topic)[:20]}",
-            title=f"Spectral Regularization under Non-Stationary Dynamics for {clean_topic.title()}",
-            mechanism="limitation_inversion",
-            pitch=f"Inverts the common failure mode of '{p_titles[0]}' under distribution drift using frequency-domain attenuation.",
-            novelty_statement=(
-                "Identifies that high-frequency noise spikes corrupt deep attention weights during non-stationary transitions. "
-                "Applies reversible instance normalization directly in spectral space prior to projection."
-            ),
-            problem_statement=f"Severe performance degradation under non-stationary covariate shift in {clean_topic.title()}.",
-            research_motivation=f"Standard models in {clean_topic.title()} overfit to stationary statistical moments, failing under sudden shifts.",
-            identified_gap=f"Lack of frequency-domain invariance guarantees in current {clean_topic.title()} architectures.",
-            technical_methodology="Applies discrete Fourier transforms to feature maps, dampens spectral outliers via learnable attenuation filters, and reconstructs through inverse transform.",
-            algorithmic_approach="1. Compute 1D FFT over temporal features.\n2. Compute energy spectral density.\n3. Attenuate frequencies exceeding 2 sigma variance.\n4. Project back via inverse FFT with RevIN scaling.",
-            mathematical_formulation="X_{\\text{clean}} = \\text{iFFT}(\\text{Filter}(\\text{FFT}(\\text{RevIN}(X)))) \\rightarrow \\text{Backbone}(X_{\\text{clean}})",
-            testable_hypothesis="Spectral pre-filtering will eliminate variance divergence during sudden covariate distribution shifts.",
-            target_datasets=["Severe Distribution Shift Testbed"],
-            baselines_to_beat=[p_titles[0]] if p_titles else ["State-of-the-art Baselines"],
-            expected_metrics=["Robustness Ratio", "Worst-case Loss"],
-            potential_limitations="High-frequency attenuation may blur rapid transient events if threshold is overly aggressive.",
-            grounded_paper_ids=[p_ids[0]] if p_ids else [],
-            grounded_paper_titles=[p_titles[0]] if p_titles else [],
-            prior_art_status=PriorArtStatus.INSUFFICIENT_EVIDENCE.value,
-            evidence_status="heuristic_fallback",
-            confidence_score=0.85,
-            engine="heuristic",
-            model_name="graph-topology-analyzer",
-        )
-
-        return [item1, item2]
 
 
 class GraphNoveltyEngine:
@@ -319,18 +281,23 @@ class GraphNoveltyEngine:
                 elif isinstance(res, Exception):
                     logger.warning("[GraphNoveltyEngine] Provider '%s' failed: %s", p, res)
 
-            # Guaranteed proposal resilience fallback when all remote providers fail or return 0
+            # No heuristic template fallback when all providers fail; surface honest empty result + errors
             if not merged:
-                heuristics = [
-                    item.model_dump()
-                    for item in self.pipeline._generate_heuristic_novelties(
-                        topic=topic or "Scientific Literature Synthesis",
-                        papers=[],
-                        gaps=[],
-                    )
-                ]
-                merged.extend(heuristics)
-                ok_providers.append("heuristic")
+                return {
+                    "status": "no_results",
+                    "workspace_id": workspace_id or "global",
+                    "topic": topic or "Scientific Literature Synthesis",
+                    "cached": False,
+                    "llm_called": True,
+                    "provider": "multi",
+                    "providers_run": ok_providers,
+                    "papers_count": len(paper_ids or []),
+                    "gaps_count": 0,
+                    "novelties": [],
+                    "stage_errors": [
+                        {"stage": "pipeline", "code": "no_results", "message": "No providers produced proposals."}
+                    ],
+                }
 
             return {
                 "status": "multi_synthesized",

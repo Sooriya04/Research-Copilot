@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from src.chat.errors import ChatError, classify_provider_exception
 from src.core.config import settings
 from src.core.logger import logger
 from src.graph.novelty_engine import GraphNoveltyEngine
@@ -395,13 +396,33 @@ async def synthesize_novelties_endpoint(req: NoveltyStudioRequest):
         )
         return result
 
+    except ChatError as ce:
+        elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        logger.warning("⚠️ [NoveltyAPI] Synthesis provider error (%s) after %.2fms: %s", ce.code.value, elapsed_ms, ce.message)
+        raise HTTPException(
+            status_code=ce.http_status or 502,
+            detail={
+                "error": ce.message,
+                "code": ce.code.value,
+                "retryable": ce.retryable,
+                "telemetry": {
+                    "received_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "duration_ms": elapsed_ms,
+                    "status": "ERROR",
+                    "provider": req.provider,
+                },
+            },
+        )
     except Exception as e:
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        ce = classify_provider_exception(e, req.provider)
         logger.error("❌ [NoveltyAPI] Synthesis failed after %.2fms: %s", elapsed_ms, e, exc_info=True)
         raise HTTPException(
-            status_code=500,
+            status_code=ce.http_status or 500,
             detail={
-                "error": str(e),
+                "error": ce.message,
+                "code": ce.code.value,
+                "retryable": ce.retryable,
                 "telemetry": {
                     "received_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     "duration_ms": elapsed_ms,

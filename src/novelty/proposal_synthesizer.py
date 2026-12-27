@@ -12,8 +12,10 @@ Classes & Functions:
   experimental design, baselines, metrics, and limitations without fabricating citations.
 """
 import json
-from typing import Dict, List
+from typing import Dict, List, Optional
 
+from src.chat.errors import classify_provider_exception
+from src.core.logger import logger
 from src.graph.schema import slugify_id
 from src.novelty.json_utils import parse_llm_json
 from src.novelty.provider_orchestrator import ProviderOrchestrator
@@ -45,6 +47,8 @@ class ProposalSynthesizer:
         provider: BaseLLMProvider,
         model: str,
         engine_name: str,
+        *,
+        stage_errors: Optional[List[Dict[str, str]]] = None,
     ) -> List[NoveltyItem]:
         """Synthesize structured NoveltyItem proposals from verified candidates."""
         paper_title_by_id = {p.id: p.title for p in context.papers}
@@ -90,7 +94,19 @@ class ProposalSynthesizer:
                 )
             elif isinstance(parsed, list):
                 raw_proposals = parsed
-        except Exception:
+        except Exception as exc:
+            err = classify_provider_exception(exc, engine_name)
+            logger.warning(
+                "[Novelty:proposal_synthesis] Failed (%s): %s",
+                type(exc).__name__,
+                err.code.value,
+            )
+            if stage_errors is not None:
+                stage_errors.append({
+                    "stage": "proposal_synthesis",
+                    "code": err.code.value,
+                    "message": err.message,
+                })
             raw_proposals = []
 
         # Map synthesized payloads or construct from candidates if LLM failed

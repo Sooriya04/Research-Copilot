@@ -14,6 +14,7 @@ import hashlib
 from typing import Any, Dict, List, Optional
 import aiosqlite
 
+from src.core.logger import logger
 from src.graph.schema import NodeType
 from src.graph.store import ResearchGraphStore
 from src.novelty.schemas import GroundedPaper, GroundingContext
@@ -140,10 +141,10 @@ class ResearchGrounder:
                         chunk_rows = await c2.fetchall()
                         if chunk_rows:
                             full_text = "\n\n".join(r[0] for r in chunk_rows if r[0])
-                except Exception:
-                    pass
-            except Exception:
-                pass
+                except Exception as exc:
+                    logger.warning("[Novelty:grounding] Chunk lookup failed for '%s': %s", pid, type(exc).__name__)
+            except Exception as exc:
+                logger.warning("[Novelty:grounding] Paper metadata lookup failed for '%s': %s", pid, type(exc).__name__)
 
         if db is not None:
             await _enrich_from_conn(db)

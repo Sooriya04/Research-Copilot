@@ -12,8 +12,10 @@ Classes & Functions:
   evidence excerpts, and evidence availability status.
 """
 import json
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
+from src.chat.errors import classify_provider_exception
+from src.core.logger import logger
 from src.graph.schema import slugify_id
 from src.novelty.json_utils import parse_llm_json
 from src.novelty.provider_orchestrator import ProviderOrchestrator
@@ -40,6 +42,9 @@ class ResearchGapExtractor:
         analyses: List[StructuredPaperAnalysis],
         provider: BaseLLMProvider,
         model: str,
+        *,
+        provider_name: str = "unknown",
+        stage_errors: Optional[List[Dict[str, str]]] = None,
     ) -> List[ExtractedGap]:
         """Extract typed, evidence-grounded research gaps."""
         if not analyses:
@@ -96,7 +101,18 @@ class ResearchGapExtractor:
                         evidence_availability=avail,
                     )
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            err = classify_provider_exception(exc, provider_name)
+            logger.warning(
+                "[Novelty:gap_extraction] Failed (%s): %s",
+                type(exc).__name__,
+                err.code.value,
+            )
+            if stage_errors is not None:
+                stage_errors.append({
+                    "stage": "gap_extraction",
+                    "code": err.code.value,
+                    "message": err.message,
+                })
 
         return extracted

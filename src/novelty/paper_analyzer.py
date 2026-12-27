@@ -10,8 +10,10 @@ Classes & Functions:
 - PaperAnalyzer: Analyzes each GroundedPaper into a StructuredPaperAnalysis record
   without fabricating missing details.
 """
-from typing import List
+from typing import Dict, List, Optional
 
+from src.chat.errors import classify_provider_exception
+from src.core.logger import logger
 from src.novelty.json_utils import parse_llm_json
 from src.novelty.provider_orchestrator import ProviderOrchestrator
 from src.novelty.schemas import GroundedPaper, StructuredPaperAnalysis
@@ -29,6 +31,9 @@ class PaperAnalyzer:
         papers: List[GroundedPaper],
         provider: BaseLLMProvider,
         model: str,
+        *,
+        provider_name: str = "unknown",
+        stage_errors: Optional[List[Dict[str, str]]] = None,
     ) -> List[StructuredPaperAnalysis]:
         """Extract structured technical details for each paper in the grounding set."""
         if not papers:
@@ -77,8 +82,19 @@ class PaperAnalyzer:
                 batch_items = parsed.get("analyses", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
                 if isinstance(batch_items, list):
                     items.extend([it for it in batch_items if isinstance(it, dict)])
-            except Exception:
-                pass
+            except Exception as exc:
+                err = classify_provider_exception(exc, provider_name)
+                logger.warning(
+                    "[Novelty:paper_analysis] Failed (%s): %s",
+                    type(exc).__name__,
+                    err.code.value,
+                )
+                if stage_errors is not None:
+                    stage_errors.append({
+                        "stage": "paper_analysis",
+                        "code": err.code.value,
+                        "message": err.message,
+                    })
 
         by_id = {str(it.get("paper_id")): it for it in items if isinstance(it, dict) and it.get("paper_id")}
         results: List[StructuredPaperAnalysis] = []
