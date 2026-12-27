@@ -21,6 +21,7 @@ from src.api.routes_novelty import router as novelty_router
 from src.api.routes_prior_art import router as prior_art_router
 from src.api.routes_ideation import router as ideation_router
 from src.api.routes_novelty_runs import router as novelty_runs_router
+from src.api.routes_novelty_proposals import router as novelty_proposals_router
 from src.api.routes_paper_rag import router as paper_rag_router
 from src.api.routes_ingest import router as ingest_router
 from src.api.routes_evidence import router as evidence_router
@@ -167,6 +168,7 @@ def create_app() -> FastAPI:
     app.include_router(prior_art_router)
     app.include_router(ideation_router)
     app.include_router(novelty_runs_router)
+    app.include_router(novelty_proposals_router)
     app.include_router(ingest_router)
     app.include_router(paper_rag_router)
     app.include_router(evidence_router)
