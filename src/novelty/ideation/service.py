@@ -35,6 +35,7 @@ from src.novelty.ideation.context import (
 from src.novelty.ideation.generator import IDEATION_MAX_TOKENS, IDEATION_TEMPERATURE, run_ideation_call
 from src.novelty.ideation.schemas import IdeationResult, PaperInputStatus
 from src.novelty.ideation.verify import verify_ideas
+from src.novelty.sse import safe_emit
 from src.papers.identity import resolve_paper
 from src.rag.retriever import HybridRetriever
 
@@ -54,14 +55,7 @@ def get_default_ideation_cache() -> IdeationCache:
 
 
 async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dict[str, Any]) -> None:
-    if on_event is None:
-        return
-    try:
-        res = on_event(stage, payload)
-        if asyncio.iscoroutine(res):
-            await res
-    except Exception as exc:
-        logger.debug("[Ideation] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
+    await safe_emit(on_event, stage, payload, tag="Ideation")
 
 
 def _fingerprint_for_paper(paper_id: str, cells: Dict[str, AnalysisCell]) -> str:

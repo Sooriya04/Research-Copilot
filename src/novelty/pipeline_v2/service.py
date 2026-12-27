@@ -20,6 +20,7 @@ from src.novelty.ideation import IdeationResult, generate_ideas
 from src.novelty.pipeline_v2.stale import build_refs_snapshot, hash_analysis_cell
 from src.novelty.pipeline_v2.store import NoveltyRunStore
 from src.novelty.prior_art import IdeaInput, check_idea_with_timings, check_ideas
+from src.novelty.sse import safe_emit
 
 EventCallback = Callable[[str, Dict[str, Any]], Awaitable[None]]
 
@@ -61,14 +62,7 @@ def reset_run_locks() -> None:
 
 
 async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dict[str, Any]) -> None:
-    if on_event is None:
-        return
-    try:
-        res = on_event(stage, payload)
-        if asyncio.iscoroutine(res):
-            await res
-    except Exception as exc:
-        logger.debug("[NoveltyV2] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
+    await safe_emit(on_event, stage, payload, tag="NoveltyV2")
 
 
 async def _load_cell_hashes(db: AsyncSession, paper_ids: List[str]) -> Dict[Tuple[str, str], str]:

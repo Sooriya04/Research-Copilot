@@ -25,6 +25,7 @@ from src.novelty.prior_art.schemas import (
 )
 from src.novelty.prior_art.verdict import compute_verdict
 from src.novelty.sources import merge_papers, search_prior_art
+from src.novelty.sse import safe_emit
 
 EventCallback = Callable[[str, Dict[str, Any]], Awaitable[None]]
 
@@ -39,14 +40,7 @@ def get_default_check_cache() -> PriorArtCheckCache:
 
 
 async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dict[str, Any]) -> None:
-    if on_event is None:
-        return
-    try:
-        res = on_event(stage, payload)
-        if asyncio.iscoroutine(res):
-            await res
-    except Exception as exc:
-        logger.debug("[PriorArt] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
+    await safe_emit(on_event, stage, payload, tag="PriorArt")
 
 
 def _pick_recent_queries(queries: List[str]) -> List[str]:

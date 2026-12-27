@@ -27,6 +27,7 @@ from src.novelty.pipeline_v2 import (
 )
 from src.novelty.pipeline_v2.service import is_run_locked
 from src.novelty.sources import VALID_SOURCES
+from src.novelty.sse import sse_response
 from src.papers.identity import resolve_paper
 
 router = APIRouter(prefix="/api/v1/novelty", tags=["Novelty Runs v2"])
@@ -136,27 +137,7 @@ async def create_novelty_run_endpoint(
         finally:
             await queue.put(None)
 
-    async def event_generator():
-        task = asyncio.create_task(_runner())
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                ev_name, ev_data = item
-                yield {"event": ev_name, "data": json.dumps(ev_data)}
-        except asyncio.CancelledError:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-            raise
-        finally:
-            if not task.done():
-                task.cancel()
-
-    return EventSourceResponse(event_generator())
+    return sse_response(queue, _runner)
 
 
 @router.get("/runs")
@@ -253,27 +234,7 @@ async def recheck_idea_endpoint(
         finally:
             await queue.put(None)
 
-    async def event_generator():
-        task = asyncio.create_task(_runner())
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                ev_name, ev_data = item
-                yield {"event": ev_name, "data": json.dumps(ev_data)}
-        except asyncio.CancelledError:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-            raise
-        finally:
-            if not task.done():
-                task.cancel()
-
-    return EventSourceResponse(event_generator())
+    return sse_response(queue, _runner)
 
 
 @router.patch("/ideas/{run_id}/{idea_id}")

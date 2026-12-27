@@ -805,16 +805,8 @@ async def _call_provider_once(
 
 
 def _has_real_stream_chat_ex(provider: Any) -> bool:
-    """True only when provider defines an explicit stream_chat_ex (avoids auto-generated MagicMock attrs)."""
-    from unittest.mock import Mock
-
     fn = getattr(provider, "stream_chat_ex", None)
-    if fn is None or not callable(fn):
-        return False
-    if isinstance(provider, Mock):
-        # Only use stream_chat_ex on mocks when explicitly set in __dict__ or side_effect configured
-        return "stream_chat_ex" in getattr(provider, "__dict__", {}) and not isinstance(fn, Mock)
-    return True
+    return callable(fn)
 
 
 async def _stream_or_complete(

@@ -13,21 +13,9 @@ import re
 import time
 from typing import Dict
 
-from src.core.config import settings
+from src.core.config import Settings, settings
 
 _PROVIDER_LIMITERS: Dict[str, "_ProviderLimiter"] = {}
-
-_DEFAULT_CONCURRENCY_MAP: Dict[str, int] = {
-    "agy": 2,
-    "antigravity": 2,
-    "ollama": 1,
-    "local": 1,
-    "local-openai": 1,
-    "vllm": 1,
-    "lmstudio": 1,
-    "localai": 1,
-    "default": 4,
-}
 
 
 class _ProviderLimiter:
@@ -82,11 +70,12 @@ def get_provider_concurrency_limit(provider_id: str) -> int:
                 return parsed
         except ValueError:
             pass
-    cfg_map = getattr(settings, "analysis_concurrency", None) or _DEFAULT_CONCURRENCY_MAP
+    default_map = Settings.model_fields["analysis_concurrency"].default or {"default": 4}
+    cfg_map = getattr(settings, "analysis_concurrency", None) or default_map
     if p_low in cfg_map:
         return max(1, int(cfg_map[p_low]))
-    if p_low in _DEFAULT_CONCURRENCY_MAP:
-        return _DEFAULT_CONCURRENCY_MAP[p_low]
+    if p_low in default_map:
+        return int(default_map[p_low])
     return max(1, int(cfg_map.get("default", 4)))
 
 

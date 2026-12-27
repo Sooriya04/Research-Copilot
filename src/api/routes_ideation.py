@@ -17,6 +17,7 @@ from sse_starlette.sse import EventSourceResponse
 from src.chat.errors import ChatError, classify_provider_exception
 from src.core.database import get_db
 from src.novelty.ideation import MAX_IDEATION_PAPERS, VALID_STRATEGIES, generate_ideas
+from src.novelty.sse import sse_response
 from src.papers.identity import resolve_paper
 
 router = APIRouter(prefix="/api/v1/novelty/ideas", tags=["Novelty Ideation"])
@@ -99,24 +100,4 @@ async def generate_ideas_endpoint(
         finally:
             await queue.put(None)
 
-    async def event_generator():
-        task = asyncio.create_task(_runner())
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                ev_name, ev_data = item
-                yield {"event": ev_name, "data": json.dumps(ev_data)}
-        except asyncio.CancelledError:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-            raise
-        finally:
-            if not task.done():
-                task.cancel()
-
-    return EventSourceResponse(event_generator())
+    return sse_response(queue, _runner)

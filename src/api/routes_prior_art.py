@@ -16,6 +16,7 @@ from sse_starlette.sse import EventSourceResponse
 from src.chat.errors import ChatError, classify_provider_exception
 from src.novelty.prior_art import IdeaInput, check_idea_with_timings
 from src.novelty.sources import VALID_SOURCES, get_sources_status, search_prior_art
+from src.novelty.sse import sse_response
 
 router = APIRouter(prefix="/api/v1/novelty/prior-art", tags=["Prior-Art Search"])
 
@@ -133,24 +134,4 @@ async def check_prior_art_endpoint(req: PriorArtCheckRequest):
         finally:
             await queue.put(None)
 
-    async def event_generator():
-        task = asyncio.create_task(_runner())
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                ev_name, ev_data = item
-                yield {"event": ev_name, "data": json.dumps(ev_data)}
-        except asyncio.CancelledError:
-            task.cancel()
-            try:
-                await task
-            except (asyncio.CancelledError, Exception):
-                pass
-            raise
-        finally:
-            if not task.done():
-                task.cancel()
-
-    return EventSourceResponse(event_generator())
+    return sse_response(queue, _runner)

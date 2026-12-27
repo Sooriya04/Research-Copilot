@@ -40,6 +40,7 @@ async def lifespan(app: FastAPI):
     import asyncio
 
     logger.info("Starting Research Copilot API Server (v%s)...", settings.app_version)
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
     await init_db()
     stale_task = None
     try:

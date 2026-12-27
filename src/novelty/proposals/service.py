@@ -9,7 +9,6 @@ File use: Streaming single-call idea expansion into verified versioned research 
 import asyncio
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
-from unittest.mock import Mock
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +27,7 @@ from src.novelty.proposals.schemas import (
 )
 from src.novelty.proposals.store import ProposalV2Store
 from src.novelty.proposals.verify import _NEWNESS_RE, verify_proposal, verify_section, _norm
+from src.novelty.sse import safe_emit
 from src.providers.base import ChatMessage, Usage
 
 PROPOSAL_TEMPERATURE = 0.4
@@ -85,23 +85,12 @@ def reset_expand_locks() -> None:
 
 
 async def _safe_emit(on_event: Optional[EventCallback], stage: str, payload: Dict[str, Any]) -> None:
-    if on_event is None:
-        return
-    try:
-        res = on_event(stage, payload)
-        if asyncio.iscoroutine(res):
-            await res
-    except Exception as exc:
-        logger.debug("[ProposalsV2] event callback failed for stage=%s (%s)", stage, type(exc).__name__)
+    await safe_emit(on_event, stage, payload, tag="ProposalsV2")
 
 
 def _has_real_stream_chat_ex(provider: Any) -> bool:
     fn = getattr(provider, "stream_chat_ex", None)
-    if fn is None or not callable(fn):
-        return False
-    if isinstance(provider, Mock):
-        return "stream_chat_ex" in getattr(provider, "__dict__", {}) and not isinstance(fn, Mock)
-    return True
+    return callable(fn)
 
 
 def _verdict_closest_keys(verdict: Optional[Dict[str, Any]]) -> List[str]:
