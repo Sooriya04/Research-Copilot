@@ -240,3 +240,137 @@ async def test_stale_detection_verdict_old_soft_delete_note_and_orphan_guard(tmp
     assert await store.soft_delete_idea("r1", "idea-1") is True
     assert await store.get_idea("r1", "idea-1") is None
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_step0_recheck_judge_override_fatal_check_callbacks_and_pagination(tmp_path):
+    from pathlib import Path
+    import re
+    from src.novelty.pipeline_v2 import acquire_run_lock, release_run_lock
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 's0.db'}", echo=False)
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await _seed_paper(factory, "p1")
+    store = NoveltyRunStore(db_path=str(tmp_path / "runs_s0.db"))
+
+    # 1. Busy lock 409 check + release
+    assert acquire_run_lock("ws-busy", ["p1"]) is True
+    async with factory() as db:
+        with pytest.raises(ChatError) as busy_exc:
+            await run_novelty(["p1"], db=db, workspace_id="ws-busy", store=store)
+    assert busy_exc.value.http_status == 409
+    release_run_lock("ws-busy", ["p1"])
+
+    # 2. Judge provider/model override reaches check_ideas, not ideation
+    seen_judge = {}
+    seen_idea = {}
+
+    class _IdeationRec:
+        async def complete_ex(self, messages, **kwargs):
+            seen_idea["model"] = kwargs.get("model")
+            return json.dumps({
+                "ideas": [
+                    {
+                        "title": "Idea A", "summary": "Latency spikes past 32k.", "strategy": "gap_filling",
+                        "refs": [{"paper": "P1", "field": "limitations", "quote": "latency spikes past 32k"}],
+                    },
+                    {
+                        "title": "Idea B", "summary": "Memory cap past 32k tokens.", "strategy": "extension",
+                        "refs": [{"paper": "P1", "field": "limitations", "quote": "latency spikes past 32k"}],
+                    },
+                ]
+            }), None
+
+    async def _capture_check(ideas, *, provider=None, model=None, on_idea=None, **kwargs):
+        seen_judge["provider"] = provider
+        seen_judge["model"] = model
+        for ii in ideas:
+            await on_idea(ii.id, "verdict", {"verdict": _verdict("partial_overlap").model_dump()})
+        return []
+
+    with patch("src.novelty.pipeline_v2.service.check_ideas", side_effect=_capture_check):
+        async with factory() as db:
+            run_obj = await run_novelty(
+                ["p1"], db=db, workspace_id="ws-ovr", provider_instance=_IdeationRec(),
+                provider="groq", model="idea-model", judge_provider="ollama", judge_model="judge-model",
+                store=store, ensure_analysis=False, force=True,
+            )
+    assert seen_idea["model"] == "idea-model"
+    assert seen_judge == {"provider": "ollama", "model": "judge-model"}
+
+    # 3. Recheck updates one idea, passes force=True, re-ranks run
+    recheck_seen = {}
+
+    async def _fake_recheck(idea, *, force=False, **kwargs):
+        recheck_seen["force"] = force
+        return _verdict("no_close_match"), {"total_ms": 1.0}
+
+    target_id = run_obj["ideas"][1]["id"]
+    with patch("src.novelty.pipeline_v2.service.check_idea_with_timings", side_effect=_fake_recheck):
+        await recheck_idea(run_obj["id"], target_id, store=store)
+    assert recheck_seen["force"] is True
+    updated = await store.get_run(run_obj["id"])
+    assert updated["ideas"][0]["id"] == target_id
+    assert updated["ideas"][0]["verdict_status"] == "no_close_match"
+
+    # 4. PATCH note truncates to 2000; DELETE hard deletes run
+    await store.patch_idea_note(run_obj["id"], target_id, "x" * 2500)
+    assert len((await store.get_idea(run_obj["id"], target_id))["user_note"]) == 2000
+    assert len(await store.list_runs(workspace_id="ws-ovr", limit=1, offset=0)) == 1
+    assert len(await store.list_ideas(workspace_id="ws-ovr", verdict="no_close_match", limit=10)) == 1
+    assert await store.delete_run(run_obj["id"]) is True
+    assert await store.get_run(run_obj["id"]) is None
+
+    # 5. Fatal bad_key in prior-art marks remaining failed & run partial
+    async def _bad_key_check(*args, **kwargs):
+        raise ChatError(ChatErrorCode.bad_key, "Invalid API key", retryable=False, http_status=401)
+
+    with patch("src.novelty.pipeline_v2.service.check_ideas", side_effect=_bad_key_check):
+        async with factory() as db:
+            res_p = await run_novelty(
+                ["p1"], db=db, workspace_id="ws-pa-err", provider_instance=_IdeationRec(),
+                provider="groq", model="m", store=store, ensure_analysis=False, force=True,
+            )
+    assert res_p["status"] == "partial"
+    assert all(it["check_error_code"] == "bad_key" for it in res_p["ideas"])
+
+    # 6. check_ideas on_idea callback never raises and preserves order
+    cb_order = []
+
+    def _noisy_cb(iid, ev, payload):
+        cb_order.append((iid, ev))
+        raise RuntimeError("cb boom")
+
+    class _MockJudge:
+        async def complete_ex(self, messages, **kwargs):
+            if "Generate prior-art search queries" in messages[-1].content:
+                return json.dumps({"ideas": [{"id": "i1", "queries": ["q1"]}, {"id": "i2", "queries": ["q2"]}]}), None
+            return json.dumps({"judgements": []}), None
+
+    fake_sr = SearchResult(
+        results=[SourcePaper(source="openalex", source_id="W1", title="T", year=2025, abstract="abs")],
+        statuses=[SourceStatus(name="openalex", status="ok", count=1)],
+        queries_run=1, total_raw=1, total_unique=1, elapsed_ms=1.0,
+    )
+    from src.novelty.prior_art import PriorArtCheckCache
+    with patch("src.novelty.prior_art.service.search_prior_art", AsyncMock(return_value=fake_sr)):
+        await check_ideas(
+            [IdeaInput(id="i1", title="T1", summary="S1"), IdeaInput(id="i2", title="T2", summary="S2")],
+            provider_instance=_MockJudge(),
+            on_idea=_noisy_cb,
+            check_cache=PriorArtCheckCache(db_path=str(tmp_path / "cb_chk.db")),
+        )
+    verdict_order = [iid for iid, ev in cb_order if ev == "verdict"]
+    assert verdict_order == ["i1", "i2"]
+
+    # 7. No string template in pipeline_v2 claims "novel"/"novelty"
+    for pyf in Path("src/novelty/pipeline_v2").glob("*.py"):
+        lines = [
+            ln for ln in pyf.read_text().splitlines()
+            if not any(tok in ln for tok in ("src.novelty", "src/novelty", "novelty_", "Novelty", "run_novelty", "novelty run", "novelty v2"))
+        ]
+        assert re.search(r"\bnovel(?:ty)?\b", "\n".join(lines), re.IGNORECASE) is None
+
+    await engine.dispose()
