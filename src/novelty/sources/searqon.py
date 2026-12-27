@@ -4,11 +4,10 @@ File use: Searqon wrapper implementing SearchSource. Reuses SearqonClient.search
 and marks abstracts as snippets; detects code (github.com) and paper (arxiv.org/abs) kinds.
 """
 
-from typing import List, Optional
+from typing import Any, List, Optional
 from urllib.parse import urlparse
 
 from src.core.config import settings
-from src.engines.searqon_client import SearqonClient
 from src.novelty.sources.base import SearchSource
 from src.novelty.sources.schemas import PaperKind, SourceError, SourcePaper, normalize_arxiv_id
 
@@ -18,13 +17,19 @@ class SearqonSource(SearchSource):
 
     name = "searqon"
 
-    def __init__(self, client: Optional[SearqonClient] = None) -> None:
+    def __init__(self, client: Optional[Any] = None) -> None:
         base_url = (getattr(settings, "searqon_base_url", "") or "").strip()
         web_enabled = bool(getattr(settings, "web_search_enabled", True))
         self.configured = bool(base_url)
         self.enabled = web_enabled and self.configured
         self.note = None if self.enabled else "disabled or not configured"
-        self._client = client or SearqonClient(enabled=self.enabled)
+        self._client = client
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from src.engines.searqon_client import SearqonClient
+            self._client = SearqonClient(enabled=self.enabled)
+        return self._client
 
     @staticmethod
     def _classify_url(url: str) -> tuple[PaperKind, Optional[str]]:
@@ -54,7 +59,7 @@ class SearqonSource(SearchSource):
             raise SourceError("disabled", "Searqon is disabled or not configured", status_kind="disabled")
         capped = max(1, min(int(limit), 25))
         try:
-            raw_items = await self._client.search(query=query, limit=capped, scrape=False)
+            raw_items = await self._get_client().search(query=query, limit=capped, scrape=False)
         except Exception as exc:
             raise SourceError(
                 "searqon_error",
