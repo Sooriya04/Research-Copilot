@@ -7,7 +7,6 @@
  * the Novelty Studio user interface.
  *
  * Exports:
- * - PIPELINE_STAGES: Array of 8 sequential stages from Research Grounding to Persistence.
  * - MECHANISM_LABELS: Mapping of strategy identifiers to human-readable labels.
  * - PRIOR_ART_STATUS_META: Status labels and color badge tokens for prior-art assessments.
  * - EVIDENCE_STATUS_META: Badges indicating full-text vs abstract-only grounding.

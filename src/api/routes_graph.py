@@ -103,18 +103,6 @@ class BuildWorkspaceGraphResponse(BaseModel):
     stats: Dict[str, Any] = {}
 
 
-class GenerateNoveltyRequest(BaseModel):
-    workspace_id: Optional[str] = None
-    topic: Optional[str] = None
-    paper_ids: Optional[List[str]] = None
-    force_refresh: bool = False
-
-
-class AddNoveltyNodeRequest(BaseModel):
-    workspace_id: Optional[str] = None
-    novelty: Dict[str, Any]
-
-
 @router.post("/clear")
 async def clear_graph_endpoint():
     """Clear all stored nodes and edges from the research knowledge graph."""

@@ -110,3 +110,54 @@ async def test_grounder_scopes_fallback_to_workspace():
     ctx = await grounder.ground(workspace_id="alpha", paper_ids=None)
     assert len(ctx.papers) == 1
     assert ctx.papers[0].id == "paper-1"
+
+
+def test_novelty_item_allows_null_scores():
+    item = NoveltyItem(id="n1", title="Honest Proposal")
+    assert item.confidence_score is None
+    assert item.quality_assessment is None
+
+
+@pytest.mark.asyncio
+async def test_pipeline_empty_stages_return_no_results_no_placeholders(tmp_path):
+    from unittest.mock import AsyncMock
+    from src.graph.schema import PaperNode
+    from src.graph.store import ResearchGraphStore
+    from src.novelty.pipeline import NoveltyPipeline
+
+    db_path = str(tmp_path / "empty_nov.db")
+    store = ResearchGraphStore(db_path=db_path)
+    await store.add_node(PaperNode(id="p1", title="Paper One", abstract="Some abstract."))
+
+    fake_provider = AsyncMock()
+    fake_provider.complete = AsyncMock(return_value="{}")
+    pipe = NoveltyPipeline(store=store, provider=fake_provider, db_path=db_path)
+    pipe.orchestrator.resolve = AsyncMock(return_value=(fake_provider, "groq", "m"))
+
+    res = await pipe.run(workspace_id="ws-empty", topic="Test Topic", paper_ids=["p1"], verify_prior_art=False)
+    assert res["status"] == "no_results"
+    assert res["novelties"] == []
+    assert isinstance(res["stage_errors"], list)
+
+
+@pytest.mark.asyncio
+async def test_pipeline_all_provider_errors_raises_classified_chat_error(tmp_path):
+    from unittest.mock import AsyncMock
+    from src.chat.errors import ChatError, ChatErrorCode
+    from src.graph.schema import PaperNode
+    from src.graph.store import ResearchGraphStore
+    from src.novelty.pipeline import NoveltyPipeline
+    from src.providers.base import ProviderAuthenticationError
+
+    db_path = str(tmp_path / "err_nov.db")
+    store = ResearchGraphStore(db_path=db_path)
+    await store.add_node(PaperNode(id="p1", title="Paper One", abstract="Some abstract."))
+
+    bad_provider = AsyncMock()
+    bad_provider.complete = AsyncMock(side_effect=ProviderAuthenticationError("401 invalid api key"))
+    pipe = NoveltyPipeline(store=store, provider=bad_provider, db_path=db_path)
+    pipe.orchestrator.resolve = AsyncMock(return_value=(bad_provider, "groq", "m"))
+
+    with pytest.raises(ChatError) as exc_info:
+        await pipe.run(workspace_id="ws-err", topic="Test Topic", paper_ids=["p1"], verify_prior_art=False)
+    assert exc_info.value.code == ChatErrorCode.bad_key
