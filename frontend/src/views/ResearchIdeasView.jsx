@@ -86,10 +86,38 @@ const IdeaCard = memo(function IdeaCard({
   const [noteDraft, setNoteDraft] = useState(vm.userNote);
   const [noteState, setNoteState] = useState('idle'); // idle | saving | saved | error
   const [openWhyKeys, setOpenWhyKeys] = useState({});
+  const noteTimerRef = useRef(null);
+  const menuAnchorRef = useRef(null);
 
   useEffect(() => {
     setNoteDraft(vm.userNote);
   }, [vm.userNote]);
+
+  useEffect(() => () => {
+    if (noteTimerRef.current) clearTimeout(noteTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e) => {
+      if (menuAnchorRef.current && !menuAnchorRef.current.contains(e.target)) {
+        setMenuOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        setConfirmDelete(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   const showClosestInline = vm.closest.length > 0;
   const closestList = expanded ? vm.closest.slice(0, 5) : vm.closest.slice(0, 2);
@@ -99,7 +127,8 @@ const IdeaCard = memo(function IdeaCard({
     const ok = await onSaveNote(vm.id, noteDraft);
     setNoteState(ok ? 'saved' : 'error');
     if (ok) {
-      setTimeout(() => setNoteState('idle'), 2000);
+      if (noteTimerRef.current) clearTimeout(noteTimerRef.current);
+      noteTimerRef.current = setTimeout(() => setNoteState('idle'), 2000);
     }
   };
 
@@ -362,7 +391,7 @@ const IdeaCard = memo(function IdeaCard({
             Develop into proposal
           </button>
 
-          <div className="ri-popover-anchor">
+          <div className="ri-popover-anchor" ref={menuAnchorRef}>
             <button
               type="button"
               className="ri-btn ri-btn-ghost ri-btn-sm"
@@ -448,12 +477,50 @@ export default function ResearchIdeasView() {
   const [expandedIds, setExpandedIds] = useState(() => new Set());
   const [hoveredIds, setHoveredIds] = useState(() => new Set());
   const [recheckingIds, setRecheckingIds] = useState(() => new Set());
+  const [loadingRuns, setLoadingRuns] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [announcement, setAnnouncement] = useState('');
 
   const abortRef = useRef(null);
   const pollAbortRef = useRef(null);
+  const recheckAbortsRef = useRef(new Map());
+  const activeRunIdRef = useRef(null);
+  const refreshSeqRef = useRef(0);
   const displayedOrderRef = useRef([]);
+
+  useEffect(() => {
+    activeRunIdRef.current = runState.runId;
+  }, [runState.runId]);
+
+  const abortAllRechecks = useCallback(() => {
+    for (const ctrl of recheckAbortsRef.current.values()) {
+      ctrl.abort();
+    }
+    recheckAbortsRef.current.clear();
+  }, []);
+
+  // Close Options/Runs popovers on outside click or Escape
+  useEffect(() => {
+    if (!optionsOpen && !runsMenuOpen) return;
+    const onDown = (e) => {
+      if (!e.target.closest?.('.ri-popover-anchor')) {
+        setOptionsOpen(false);
+        setRunsMenuOpen(false);
+      }
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setOptionsOpen(false);
+        setRunsMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [optionsOpen, runsMenuOpen]);
 
   const providerSel = useMemo(() => getStoredChatProvider(), []);
   const { visible: cappedPapers, overflowCount } = useMemo(
@@ -472,17 +539,25 @@ export default function ResearchIdeasView() {
   // Load runs list and most recent run on mount / workspace change
   const refreshRuns = useCallback(
     async ({ autoSelectLatest = false } = {}) => {
+      const seq = ++refreshSeqRef.current;
+      if (autoSelectLatest) setLoadingRuns(true);
       const res = await listNoveltyRuns({ workspaceId });
+      if (seq !== refreshSeqRef.current) return;
       setAvailable(res.available);
-      if (!res.available) return;
+      if (!res.available) {
+        setLoadingRuns(false);
+        return;
+      }
       setRuns(res.runs);
       if (autoSelectLatest && res.runs.length > 0) {
         const latest = res.runs[0];
         const loaded = await getNoveltyRun(latest.id);
+        if (seq !== refreshSeqRef.current) return;
         if (loaded.run) {
           setRunState(hydrateStateFromRun(loaded.run));
         }
       }
+      setLoadingRuns(false);
     },
     [workspaceId]
   );
@@ -490,10 +565,12 @@ export default function ResearchIdeasView() {
   useEffect(() => {
     refreshRuns({ autoSelectLatest: true });
     return () => {
+      refreshSeqRef.current += 1;
       abortRef.current?.abort();
       pollAbortRef.current?.abort();
+      abortAllRechecks();
     };
-  }, [refreshRuns]);
+  }, [refreshRuns, abortAllRechecks]);
 
   // Poll when a loaded run is still running in the background
   useEffect(() => {
@@ -530,17 +607,31 @@ export default function ResearchIdeasView() {
   const handleLoadRun = async (runId) => {
     setRunsMenuOpen(false);
     pollAbortRef.current?.abort();
+    abortAllRechecks();
     const loaded = await getNoveltyRun(runId);
     if (loaded.run) {
       setWarningsDismissed(false);
       setExpandedIds(new Set());
       setRunState(hydrateStateFromRun(loaded.run));
+    } else {
+      setRunState((prev) => ({
+        ...prev,
+        error: {
+          code: 'not_found',
+          message: loaded.notFound ? 'That run is no longer available.' : 'Could not load that run.',
+          action: 'none',
+          actionLabel: '',
+          retryable: false,
+        },
+      }));
+      if (loaded.notFound) refreshRuns();
     }
   };
 
   const handleNewRunView = () => {
     setRunsMenuOpen(false);
     pollAbortRef.current?.abort();
+    abortAllRechecks();
     setExpandedIds(new Set());
     setRunState(createInitialRunState());
   };
@@ -549,6 +640,7 @@ export default function ResearchIdeasView() {
     if (!available || cappedPapers.length === 0 || isRunning) return;
     pollAbortRef.current?.abort();
     abortRef.current?.abort();
+    abortAllRechecks();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
@@ -589,14 +681,19 @@ export default function ResearchIdeasView() {
     });
 
     if (outcome.aborted) {
-      setRunState((prev) => {
-        if (prev.runId) {
-          getNoveltyRun(prev.runId).then((loaded) => {
-            if (loaded.run) setRunState(hydrateStateFromRun(loaded.run));
-          });
+      const rid = activeRunIdRef.current;
+      setRunState((prev) => ({
+        ...prev,
+        status: 'cancelled',
+        stage: 'done',
+        backgroundPolling: false,
+      }));
+      if (rid) {
+        const loaded = await getNoveltyRun(rid);
+        if (loaded.run && activeRunIdRef.current === rid) {
+          setRunState(hydrateStateFromRun(loaded.run));
         }
-        return { ...prev, status: 'cancelled', stage: 'done', backgroundPolling: false };
-      });
+      }
     } else if (outcome.error) {
       setRunState((prev) => ({
         ...prev,
@@ -617,12 +714,16 @@ export default function ResearchIdeasView() {
   const handleRecheck = useCallback(
     async (ideaId) => {
       if (!runState.runId || isRunning) return;
+      recheckAbortsRef.current.get(ideaId)?.abort();
+      const ctrl = new AbortController();
+      recheckAbortsRef.current.set(ideaId, ctrl);
       setRecheckingIds((prev) => new Set(prev).add(ideaId));
       const body = { recent_months: options.recent_months };
       if (providerSel.provider) body.provider = providerSel.provider;
       if (providerSel.model) body.model = providerSel.model;
 
       const res = await recheckIdeaStream(runState.runId, ideaId, body, {
+        signal: ctrl.signal,
         onEvent: (ev, payload) => {
           setRunState((prev) => applyRunSseEvent(prev, ev, payload));
           if (ev === 'verdict') {
@@ -630,7 +731,10 @@ export default function ResearchIdeasView() {
           }
         },
       });
-      if (res.error) {
+      if (recheckAbortsRef.current.get(ideaId) === ctrl) {
+        recheckAbortsRef.current.delete(ideaId);
+      }
+      if (!res.aborted && res.error) {
         setRunState((prev) => ({ ...prev, error: res.error }));
       }
       setRecheckingIds((prev) => {
@@ -665,6 +769,17 @@ export default function ResearchIdeasView() {
         setRunState((prev) => ({
           ...prev,
           ideas: prev.ideas.filter((it) => it.id !== ideaId),
+        }));
+      } else {
+        setRunState((prev) => ({
+          ...prev,
+          error: {
+            code: 'delete_failed',
+            message: 'Could not delete that idea. Please try again.',
+            action: 'none',
+            actionLabel: '',
+            retryable: false,
+          },
         }));
       }
     },
@@ -1067,27 +1182,50 @@ export default function ResearchIdeasView() {
           </div>
 
           <section className="ri-cards" aria-label="Generated research ideas">
-            {displayedIdeas.map((idea) => (
-              <IdeaCard
-                key={idea.id}
-                idea={idea}
-                subStatus={runState.checkSubStatus[idea.id] || ''}
-                runActive={isRunning}
-                rechecking={recheckingIds.has(idea.id)}
-                expanded={expandedIds.has(idea.id)}
-                onToggleExpand={handleToggleExpand}
-                onHoverChange={handleHoverChange}
-                onRecheck={handleRecheck}
-                onSaveNote={handleSaveNote}
-                onDelete={handleDeleteIdea}
-              />
-            ))}
+            {displayedIdeas.length === 0 ? (
+              <div className="ri-empty" style={{ padding: '28px 20px' }}>
+                <p className="ri-empty-body">No ideas match your current filter.</p>
+                <button
+                  type="button"
+                  className="ri-btn ri-btn-sm"
+                  onClick={() => {
+                    setFilter('all');
+                    setSearchQuery('');
+                  }}
+                >
+                  Clear filters
+                </button>
+              </div>
+            ) : (
+              displayedIdeas.map((idea) => (
+                <IdeaCard
+                  key={idea.id}
+                  idea={idea}
+                  subStatus={runState.checkSubStatus[idea.id] || ''}
+                  runActive={isRunning}
+                  rechecking={recheckingIds.has(idea.id)}
+                  expanded={expandedIds.has(idea.id)}
+                  onToggleExpand={handleToggleExpand}
+                  onHoverChange={handleHoverChange}
+                  onRecheck={handleRecheck}
+                  onSaveNote={handleSaveNote}
+                  onDelete={handleDeleteIdea}
+                />
+              ))
+            )}
           </section>
         </>
       )}
 
+      {/* Initial loading state */}
+      {loadingRuns && runState.ideas.length === 0 && !isRunning && (
+        <div className="ri-muted-note" style={{ textAlign: 'center', padding: '32px 0' }}>
+          Loading runs…
+        </div>
+      )}
+
       {/* Empty state */}
-      {runState.ideas.length === 0 && !isRunning && runState.status !== 'failed' && (
+      {!loadingRuns && runState.ideas.length === 0 && !isRunning && runState.status !== 'failed' && (
         <section className="ri-empty">
           <h2 className="ri-empty-title">{UI_COPY.emptyTitle}</h2>
           <p className="ri-empty-body">

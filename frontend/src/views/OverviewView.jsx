@@ -45,10 +45,11 @@ export default function OverviewView() {
 
   // Fetch real statistics from database
   useEffect(() => {
-    fetch('/api/v1/graph/summary')
+    const controller = new AbortController();
+    fetch('/api/v1/graph/summary', { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data) {
+        if (!controller.signal.aborted && data) {
           setStats({
             indexedPapers: data.total_papers || 0,
             activeWorkspaces: workspaces.length || 0,
@@ -57,14 +58,12 @@ export default function OverviewView() {
         }
       })
       .catch(() => {
-        // Fallback to local counts if API unavailable
-        setStats((prev) => ({
-          ...prev,
-          activeWorkspaces: workspaces.length,
-          indexedPapers: searchResults?.length || 0,
-        }));
+        if (!controller.signal.aborted) {
+          setStats((prev) => ({ ...prev, activeWorkspaces: workspaces.length || 0 }));
+        }
       });
-  }, [workspaces.length, searchResults?.length]);
+    return () => controller.abort();
+  }, [workspaces.length]);
 
   const handleSearch = (e) => {
     e?.preventDefault();

@@ -28,6 +28,39 @@ const ResearchAnalysisView = lazy(() => import('./views/ResearchAnalysisView'));
 const AnalysisView = lazy(() => import('./views/AnalysisView'));
 const ResearchIdeasView = lazy(() => import('./views/ResearchIdeasView'));
 
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(err) {
+    console.error('[AppErrorBoundary]', err);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: '48px 24px', textAlign: 'center', color: 'var(--text-primary)' }}>
+          <h2 style={{ marginBottom: 8 }}>Something went wrong</h2>
+          <p style={{ color: 'var(--text-muted)', marginBottom: 16 }}>
+            This page hit an unexpected error. Reload to continue.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => window.location.reload()}
+          >
+            Reload page
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -62,6 +95,7 @@ export default function App() {
       <main className="main-content">
         {!isReaderRoute && <TopHeader />}
         <div className={`content-body ${isReaderRoute ? 'reader-body' : ''}`}>
+          <AppErrorBoundary>
           <Suspense fallback={<div className="view-loader-fallback" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', minHeight: '320px', color: '#94a3b8', fontSize: '14px' }}>Loading...</div>}>
             <Routes>
               <Route path="/" element={<OverviewView />} />
@@ -89,6 +123,7 @@ export default function App() {
               <Route path="*" element={<OverviewView />} />
             </Routes>
           </Suspense>
+          </AppErrorBoundary>
         </div>
       </main>
 
