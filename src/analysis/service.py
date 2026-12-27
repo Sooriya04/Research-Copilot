@@ -9,9 +9,8 @@ File use: Per-paper structured extraction pipeline for Paper Analysis (SSE + SQL
 """
 
 import asyncio
-from collections import OrderedDict, deque
+from collections import OrderedDict
 import json
-import os
 import re
 import time
 from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
@@ -49,11 +48,17 @@ from src.chat.budget import count_tokens, fit_messages, get_context_window
 from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
 from src.chat.suggestions import strip_code_fences
 from src.core.config import settings
+from src.core.llm_limiter import (
+    _PROVIDER_LIMITERS,
+    _ProviderLimiter,
+    get_provider_concurrency_limit,
+    get_provider_limiter,
+    reset_provider_limiters,
+)
 from src.core.logger import logger
 from src.core.models import PaperAnalysisModel, PaperChunkModel, utcnow
 from src.providers.base import ChatMessage, Usage
 
-_PROVIDER_LIMITERS: Dict[str, "_ProviderLimiter"] = {}
 _ACTIVE_PAPER_LOCK_SET: set[str] = set()
 _ABSTRACT_INGEST_COOLDOWN: "OrderedDict[str, float]" = OrderedDict()
 _INGEST_COOLDOWN_SECONDS = 1800.0  # 30 min
@@ -62,94 +67,10 @@ _MAX_INGEST_COOLDOWN_ENTRIES = 512
 _CIT_TAG_RE = re.compile(r"\[p\.(\d+)(?:\s*·\s*([^\]]+))?\]")
 _BULLET_LINE_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 
-_DEFAULT_CONCURRENCY_MAP: Dict[str, int] = {
-    "agy": 2,
-    "antigravity": 2,
-    "ollama": 1,
-    "local": 1,
-    "local-openai": 1,
-    "vllm": 1,
-    "lmstudio": 1,
-    "localai": 1,
-    "default": 4,
-}
-
-
-class _ProviderLimiter:
-    """Strict FIFO async concurrency limiter that measures queue wait time in milliseconds."""
-
-    def __init__(self, limit: int) -> None:
-        self.limit = max(1, int(limit))
-        self._in_flight = 0
-        self._waiters: deque[asyncio.Future[None]] = deque()
-
-    @property
-    def in_flight(self) -> int:
-        return self._in_flight
-
-    async def acquire(self) -> float:
-        t_wait = time.perf_counter()
-        if self._in_flight < self.limit and not self._waiters:
-            self._in_flight += 1
-            return 0.0
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[None] = loop.create_future()
-        self._waiters.append(fut)
-        try:
-            await fut
-        except asyncio.CancelledError:
-            if fut in self._waiters:
-                self._waiters.remove(fut)
-            elif not fut.cancelled():
-                # Slot was handed off just as we were cancelled; pass it along.
-                self.release()
-            raise
-        return round((time.perf_counter() - t_wait) * 1000.0, 2)
-
-    def release(self) -> None:
-        while self._waiters:
-            nxt = self._waiters.popleft()
-            if not nxt.done():
-                nxt.set_result(None)
-                return
-        if self._in_flight > 0:
-            self._in_flight -= 1
-
-
-def get_provider_concurrency_limit(provider_id: str) -> int:
-    """Resolve concurrency cap for a provider (env ANALYSIS_CONCURRENCY_<PROVIDER> > settings > defaults)."""
-    p_low = (provider_id or "default").strip().lower()
-    env_key = "ANALYSIS_CONCURRENCY_" + re.sub(r"[^A-Za-z0-9]+", "_", p_low).upper()
-    env_val = (os.environ.get(env_key) or "").strip()
-    if env_val:
-        try:
-            parsed = int(env_val)
-            if parsed >= 1:
-                return parsed
-        except ValueError:
-            pass
-    cfg_map = getattr(settings, "analysis_concurrency", None) or _DEFAULT_CONCURRENCY_MAP
-    if p_low in cfg_map:
-        return max(1, int(cfg_map[p_low]))
-    if p_low in _DEFAULT_CONCURRENCY_MAP:
-        return _DEFAULT_CONCURRENCY_MAP[p_low]
-    return max(1, int(cfg_map.get("default", 4)))
-
-
-def get_provider_limiter(provider_id: str) -> _ProviderLimiter:
-    """Return the shared FIFO limiter for the given provider_id."""
-    key = (provider_id or "default").strip().lower()
-    limit = get_provider_concurrency_limit(key)
-    limiter = _PROVIDER_LIMITERS.get(key)
-    if limiter is None or limiter.limit != limit:
-        limiter = _ProviderLimiter(limit)
-        _PROVIDER_LIMITERS[key] = limiter
-    return limiter
-
 
 def reset_analysis_runtime_state() -> None:
     """Reset runtime locks, per-provider limiters, and ingest cooldowns (for tests)."""
-    _PROVIDER_LIMITERS.clear()
+    reset_provider_limiters()
     _ACTIVE_PAPER_LOCK_SET.clear()
     _ABSTRACT_INGEST_COOLDOWN.clear()
 

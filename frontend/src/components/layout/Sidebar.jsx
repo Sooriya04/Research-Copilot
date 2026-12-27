@@ -47,6 +47,7 @@ const CHILD_ICONS = {
   create: Upload,
   'pdf-inspector': FileText,
   novelty: Lightbulb,
+  'research-ideas': Sparkles,
   compare: Columns3,
   'knowledge-graph': Network,
   'experiment-studio': BarChart3,

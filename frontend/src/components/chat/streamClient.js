@@ -178,7 +178,7 @@ export function normalizeSseEvent(rawEvent, rawData) {
  * @param {AbortSignal} [signal]
  * @returns {AsyncGenerator<{ type: StreamEventType, payload: Object }, void, void>}
  */
-export async function* iterateSseStream(body, signal) {
+export async function* iterateSseStream(body, signal, parseEvent = normalizeSseEvent) {
   const reader = body.getReader();
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
@@ -195,7 +195,7 @@ export async function* iterateSseStream(body, signal) {
       }
     }
     if (dataLines.length === 0) return null;
-    return normalizeSseEvent(evName, dataLines.join('\n'));
+    return parseEvent(evName, dataLines.join('\n'));
   };
 
   while (true) {

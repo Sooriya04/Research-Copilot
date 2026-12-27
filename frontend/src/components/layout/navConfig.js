@@ -48,6 +48,7 @@ export const PRIMARY_NAV_ITEMS = [
       '/manuscript',
       '/pdf-inspector',
       '/analysis',
+      '/ideas',
     ],
     children: [
       {
@@ -61,6 +62,12 @@ export const PRIMARY_NAV_ITEMS = [
         to: '/analysis',
         label: 'Paper Analysis',
         matchPaths: ['/analysis'],
+      },
+      {
+        key: 'research-ideas',
+        to: '/ideas',
+        label: 'Research Ideas',
+        matchPaths: ['/ideas'],
       },
       {
         key: 'compare',

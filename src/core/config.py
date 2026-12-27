@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     s2_min_interval_s: float = 1.1
     prior_art_deadline_s: float = 25.0
     prior_art_cache_ttl_h: float = 24.0
+    novelty_run_deadline_s: float = 420.0
     arxiv_base_url: str = "https://export.arxiv.org/api/query"
     openalex_base_url: str = "https://api.openalex.org"
     europepmc_base_url: str = "https://www.ebi.ac.uk/europepmc/webservices/rest"
