@@ -76,7 +76,7 @@ class CreateCustomNoveltyRequest(BaseModel):
     expected_metrics: List[str] = Field(default_factory=list)
     grounded_paper_ids: List[str] = Field(default_factory=list)
     grounded_paper_titles: List[str] = Field(default_factory=list)
-    confidence_score: Optional[float] = Field(default=0.88, ge=0.0, le=1.0)
+    confidence_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
 
 
 @router.get("/providers-status")

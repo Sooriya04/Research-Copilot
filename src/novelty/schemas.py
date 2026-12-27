@@ -159,7 +159,7 @@ class NoveltyItem(BaseModel):
         description="Caption associated with the extracted baseline architecture figure",
     )
     evidence_status: str = "abstract_only"
-    confidence_score: float = 0.75
+    confidence_score: Optional[float] = None
 
 
 class NoveltySynthesisResponse(BaseModel):

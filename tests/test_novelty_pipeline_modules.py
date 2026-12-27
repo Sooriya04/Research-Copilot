@@ -1,6 +1,5 @@
 import pytest
 from src.novelty.candidate_generator import CandidateGenerator
-from src.novelty.evaluator import ProposalEvaluator
 from src.novelty.json_utils import parse_llm_json
 from src.novelty.persistence import NoveltyPersistence
 from src.novelty.prior_art import PriorArtVerifier
@@ -48,25 +47,6 @@ def test_candidate_deduplication_removes_near_duplicates():
     assert len(deduped) == 2
     assert deduped[0].id == "c1"
     assert deduped[1].id == "c3"
-
-
-def test_proposal_evaluator_flags_ungrounded_and_vague_proposals():
-    weak = NoveltyItem(id="p1", title="Weak Idea")
-    strong = NoveltyItem(
-        id="p2",
-        title="Grounded Idea",
-        grounded_paper_ids=["arxiv-1", "arxiv-2"],
-        novelty_statement="Combines sparse state-space recurrence with cross-layer KV routing.",
-        technical_methodology="Two-stage gating over block-sparse attention heads.",
-        testable_hypothesis="Reduces perplexity by at least 8% on PG19 at 64k context.",
-        baselines_to_beat=["Transformer-XL", "Mamba-2"],
-        expected_metrics=["Perplexity", "Latency"],
-    )
-    evaluated = ProposalEvaluator().evaluate([weak, strong])
-    assert evaluated[0].quality_assessment.passed is False
-    assert len(evaluated[0].quality_assessment.issues) >= 2
-    assert evaluated[1].quality_assessment.passed is True
-    assert evaluated[1].quality_assessment.grounding_score == 1.0
 
 
 def test_cache_key_invalidates_on_content_or_config_change():

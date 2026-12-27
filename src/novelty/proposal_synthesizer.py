@@ -169,7 +169,7 @@ class ProposalSynthesizer:
                     prior_art_status=(pa.status.value if pa else PriorArtStatus.NOT_ASSESSED.value),
                     prior_art_check=pa,
                     evidence_status=evidence_label,
-                    confidence_score=float(prop.get("confidence_score") or 0.75),
+                    confidence_score=float(prop["confidence_score"]) if prop.get("confidence_score") is not None else None,
                 )
             )
         return results

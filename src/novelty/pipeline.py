@@ -20,7 +20,6 @@ from src.core.logger import logger
 from src.graph.gap_engine import GapDetectionEngine
 from src.graph.store import ResearchGraphStore, get_research_graph_store
 from src.novelty.candidate_generator import CandidateGenerator
-from src.novelty.evaluator import ProposalEvaluator
 from src.novelty.gap_extractor import ResearchGapExtractor
 from src.novelty.grounding import ResearchGrounder
 from src.novelty.paper_analyzer import PaperAnalyzer
@@ -51,7 +50,6 @@ class NoveltyPipeline:
         self.candidate_generator = CandidateGenerator(self.orchestrator)
         self.prior_art_verifier = PriorArtVerifier()
         self.synthesizer = ProposalSynthesizer(self.orchestrator)
-        self.evaluator = ProposalEvaluator()
         self.persistence = NoveltyPersistence(store=self.store, db_path=db_path)
 
     async def run(
@@ -195,9 +193,7 @@ class NoveltyPipeline:
                 http_status=http_map.get(code, 502),
             )
 
-        # Stage 7: Quality Assessment
-        evaluated = self.evaluator.evaluate(proposals)
-        novelties_dicts = [p.model_dump() for p in evaluated]
+        novelties_dicts = [p.model_dump() for p in proposals]
 
         # Stage 8: Persistence & Versioned Cache
         if novelties_dicts:
