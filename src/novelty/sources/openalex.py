@@ -76,6 +76,7 @@ class OpenAlexSource(SearchSource):
     def __init__(
         self,
         mailto: Optional[str] = None,
+        api_key: Optional[str] = None,
         min_interval_s: float = 0.2,
         concurrency: int = 2,
         transport: Optional[httpx.AsyncBaseTransport] = None,
@@ -87,10 +88,12 @@ class OpenAlexSource(SearchSource):
             if mailto is not None
             else (getattr(settings, "openalex_mailto", None) or getattr(settings, "openalex_email", None))
         )
+        raw_key = api_key if api_key is not None else getattr(settings, "openalex_api_key", None)
         self._mailto = (raw_mail or "").strip() or None
+        self._api_key = (raw_key or "").strip() or None
         self.configured = True
         self.enabled = True
-        self.note = None if self._mailto else "no mailto configured"
+        self.note = None if (self._mailto or self._api_key) else "no mailto or API key configured"
         self.limiter = limiter or MinIntervalLimiter(min_interval_s=min_interval_s, concurrency=concurrency)
         self._transport = transport
         self._sleeper = sleeper
@@ -116,6 +119,10 @@ class OpenAlexSource(SearchSource):
             params["mailto"] = self._mailto
 
         headers = {"User-Agent": "ResearchCopilot/2.0"}
+        redact: List[str] = []
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+            redact.append(self._api_key)
         async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, transport=self._transport) as client:
             data = await fetch_json_with_retries(
                 client,
@@ -124,6 +131,7 @@ class OpenAlexSource(SearchSource):
                 headers=headers,
                 limiter=self.limiter,
                 sleeper=self._sleeper,
+                redact_values=redact,
                 source_label=self.name,
             )
 
