@@ -20,6 +20,7 @@ from src.api.routes_settings import router as settings_router
 from src.api.routes_novelty import router as novelty_router
 from src.api.routes_prior_art import router as prior_art_router
 from src.api.routes_ideation import router as ideation_router
+from src.api.routes_novelty_runs import router as novelty_runs_router
 from src.api.routes_paper_rag import router as paper_rag_router
 from src.api.routes_ingest import router as ingest_router
 from src.api.routes_evidence import router as evidence_router
@@ -52,6 +53,11 @@ async def lifespan(app: FastAPI):
         await ingest_runner.start(recover_delay_s=5.0)
     except Exception as exc:
         logger.warning("[App] Failed to start ingest runner: %s", exc)
+    try:
+        from src.novelty.pipeline_v2 import get_default_run_store
+        await get_default_run_store().recover_orphaned_runs()
+    except Exception as exc:
+        logger.warning("[App] Failed to recover orphaned novelty runs: %s", exc)
     backfill_task = None
     try:
         from src.rag.vecstore import startup_backfill_blobs
@@ -160,6 +166,7 @@ def create_app() -> FastAPI:
     app.include_router(novelty_router)
     app.include_router(prior_art_router)
     app.include_router(ideation_router)
+    app.include_router(novelty_runs_router)
     app.include_router(ingest_router)
     app.include_router(paper_rag_router)
     app.include_router(evidence_router)

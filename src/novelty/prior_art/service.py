@@ -283,6 +283,25 @@ async def check_idea(
     return verdict
 
 
+IdeaEventCallback = Callable[[str, str, Dict[str, Any]], Awaitable[None]]
+
+
+async def _safe_emit_idea(
+    on_idea: Optional[IdeaEventCallback],
+    idea_id: str,
+    event: str,
+    payload: Dict[str, Any],
+) -> None:
+    if on_idea is None:
+        return
+    try:
+        res = on_idea(idea_id, event, payload)
+        if asyncio.iscoroutine(res):
+            await res
+    except Exception:
+        pass
+
+
 async def check_ideas(
     ideas: List[IdeaInput],
     *,
@@ -294,6 +313,7 @@ async def check_ideas(
     exclude_ids: Optional[Iterable[str]] = None,
     max_candidates: int = 12,
     force: bool = False,
+    on_idea: Optional[IdeaEventCallback] = None,
     check_cache: Optional[PriorArtCheckCache] = None,
     source_cache: Optional[Any] = None,
     rate_retry_delay_s: float = 3.0,
@@ -301,6 +321,7 @@ async def check_ideas(
     """
     Batch prior-art check: ONE query-writer call for all ideas, sequential searches
     (rate-limiter friendly), and parallel judge calls bounded by the shared LLM limiter.
+    Optional `on_idea(idea_id, event, payload)` emits progress and completes verdicts in input order.
     """
     if not ideas:
         return []
@@ -319,6 +340,8 @@ async def check_ideas(
     for idx, idea in enumerate(ideas):
         iid = (idea.id or f"idea_{idx + 1}").strip()
         qs = q_map.get(iid) or []
+        await _safe_emit_idea(on_idea, iid, "queries", {"queries": qs})
+        await _safe_emit_idea(on_idea, iid, "searching", {"message": "Searching prior art"})
         sr = await _run_search_for_idea(
             idea,
             qs,
@@ -328,12 +351,20 @@ async def check_ideas(
             max_candidates=max_candidates,
             source_cache=source_cache,
         )
-        search_results.append((idea, qs, sr))
+        candidates, cov_sources, _ps, _rs, _sms = sr
+        await _safe_emit_idea(
+            on_idea,
+            iid,
+            "candidates",
+            {"count": len(candidates), "sources": [s.model_dump() for s in cov_sources]},
+        )
+        search_results.append((iid, idea, qs, sr))
 
-    async def _judge_one(idea: IdeaInput, qs: List[str], sr: Any) -> Verdict:
+    async def _judge_one(iid: str, idea: IdeaInput, qs: List[str], sr: Any) -> Verdict:
         candidates, cov_sources, papers_searched, recent_seen, _sms = sr
         cand_keys = [f"{c.source}:{c.source_id}" for c in candidates]
         ckey = make_prior_art_cache_key(idea, cand_keys, provider=pid, model=mname, recent_months=recent_months)
+        await _safe_emit_idea(on_idea, iid, "judging", {"count": len(candidates)})
 
         async def _compute() -> Tuple[Dict[str, Any], bool]:
             judgements, j_caveats, _jmeta, j_err = await judge_candidates(
@@ -367,5 +398,17 @@ async def check_ideas(
         payload, _was_cached = await eff_cache.get_or_fetch(ckey, force=force, fetcher=_compute)
         return Verdict(**payload)
 
-    verdicts = await asyncio.gather(*[_judge_one(i, qs, sr) for i, qs, sr in search_results])
-    return list(verdicts)
+    tasks = [
+        asyncio.create_task(_judge_one(iid, idea, qs, sr))
+        for iid, idea, qs, sr in search_results
+    ]
+    verdicts: List[Verdict] = []
+    for (iid, _idea, _qs, _sr), task in zip(search_results, tasks):
+        try:
+            v = await task
+            verdicts.append(v)
+            await _safe_emit_idea(on_idea, iid, "verdict", {"verdict": v.model_dump()})
+        except Exception as exc:
+            await _safe_emit_idea(on_idea, iid, "error", {"code": "error", "message": f"{type(exc).__name__}"})
+            raise
+    return verdicts
