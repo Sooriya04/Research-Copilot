@@ -29,6 +29,7 @@ class ChatErrorCode(str, Enum):
     provider_error = "provider_error"
     no_relevant_information = "no_relevant_information"
     invalid_request = "invalid_request"
+    invalid_output = "invalid_output"
     context_too_large = "context_too_large"
     paper_not_found = "paper_not_found"
 

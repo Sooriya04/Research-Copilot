@@ -1,16 +1,28 @@
 """
 src/novelty/ideation/verify.py
-File use: Strict in-code verification of generated ideas against actual P1..Pn analysis cells.
-- Validates paper index and field key, verifies verbatim quotes (drops unverified quotes).
-- Drops ideas with zero valid refs into `dropped` with explicit reason.
-- Computes weakest evidence_level across refs and stable sha256 idea IDs.
+File use: Strict deterministic in-code verification of generated ideas.
+HARD rules (applied in order, dropped with reason code):
+  (a) missing_fields / invalid_strategy
+  (b) no_refs / no_valid_refs (invalid individual refs stripped first)
+  (c) needs_two_papers for combination / contradiction strategies
+  (d) no_verifiable_basis (quote substring OR >=90% ordered token subsequence; unverified ref keeps ref with quote=None)
+  (e) duplicate (normalized title+summary token Jaccard >= 0.6)
+  (f) strategy_cap (max ceil(count/2) per strategy)
+SOFT warnings: abstract_only, word-limit overflow, novelty-claim phrases (strips standalone sentence).
+Deterministic ranking:
+  1. More verified refs
+  2. More distinct papers among verified refs
+  3. full_text over abstract_only
+  4. More author-stated fields (limitations, novelty, results)
+  5. Stable idea id
 """
 
+import math
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.analysis.constants import FIELD_KEYS
-from src.novelty.ideation.context import AnalysisCell
+from src.novelty.ideation.context import AnalysisCell, strip_citations
 from src.novelty.ideation.schemas import (
     DroppedIdea,
     EvidenceLevel,
@@ -23,17 +35,65 @@ from src.novelty.ideation.schemas import (
 
 _PAPER_LABEL_RE = re.compile(r"^P?(\d+)$", re.IGNORECASE)
 _VALID_FIELDS = frozenset(FIELD_KEYS)
+_AUTHOR_STATED_FIELDS = frozenset({"limitations", "novelty", "results"})
+_NOVELTY_CLAIM_RE = re.compile(r"\b(?:novel|novelty|first to|unexplored|never been)\b", re.IGNORECASE)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
 def _norm(text: Optional[str]) -> str:
     if not text:
         return ""
-    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    cleaned = strip_citations(text)
+    return re.sub(r"[^a-z0-9]+", " ", cleaned.lower()).strip()
 
 
-def _trim_words(text: Optional[str], max_words: int) -> str:
+def _tokens(text: Optional[str]) -> List[str]:
+    n = _norm(text)
+    return [t for t in n.split() if t]
+
+
+def _quote_matches(quote: str, cell_text: str) -> bool:
+    nq = _norm(quote)
+    nc = _norm(cell_text)
+    if not nq or not nc:
+        return False
+    if nq in nc:
+        return True
+    # Ordered token subsequence >= 90%
+    q_toks = nq.split()
+    c_toks = nc.split()
+    if not q_toks or not c_toks:
+        return False
+    matched = 0
+    pos = 0
+    for qt in q_toks:
+        while pos < len(c_toks) and c_toks[pos] != qt:
+            pos += 1
+        if pos < len(c_toks):
+            matched += 1
+            pos += 1
+    return (matched / len(q_toks)) >= 0.9
+
+
+def _trim_words_warn(text: Optional[str], max_words: int, field_label: str, warnings: List[str]) -> str:
     words = [w for w in (text or "").strip().split() if w]
-    return " ".join(words[:max_words])
+    if len(words) > max_words:
+        warnings.append(f"{field_label} trimmed to {max_words} words")
+        return " ".join(words[:max_words])
+    return " ".join(words)
+
+
+def _check_novelty_claim(text: str, warnings: List[str]) -> str:
+    if not text or not _NOVELTY_CLAIM_RE.search(text):
+        return text
+    if "contains novelty claim" not in warnings:
+        warnings.append("contains novelty claim")
+    sents = _SENTENCE_SPLIT_RE.split(text.strip())
+    if len(sents) > 1:
+        kept = [s for s in sents if not _NOVELTY_CLAIM_RE.search(s)]
+        if kept:
+            return " ".join(kept).strip()
+    return text
 
 
 def _parse_paper_index(raw: Any) -> Optional[int]:
@@ -47,21 +107,45 @@ def _parse_paper_index(raw: Any) -> Optional[int]:
     return None
 
 
+def _jaccard(a: Set[str], b: Set[str]) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
 def verify_ideas(
     raw_ideas: List[Dict[str, Any]],
     cells_by_ref: Dict[Tuple[int, str], AnalysisCell],
-) -> Tuple[List[IdeaCard], List[DroppedIdea]]:
-    """Verify raw LLM idea dicts against actual analysis cells."""
-    cards: List[IdeaCard] = []
+    *,
+    count: int = 8,
+    allowed_strategies: Optional[List[str]] = None,
+) -> Tuple[List[IdeaCard], List[DroppedIdea], List[str]]:
+    """Verify, rank, dedupe, and strategy-cap raw ideas against actual analysis cells."""
+    allowed = set(allowed_strategies) if allowed_strategies else set(VALID_STRATEGIES)
+    cap_per_strategy = math.ceil(count / 2)
+
+    candidates: List[Tuple[Tuple[int, int, int, int, str], IdeaCard, Set[str]]] = []
     dropped: List[DroppedIdea] = []
-    seen_ids: set[str] = set()
 
     for raw in raw_ideas:
-        title = str(raw.get("title") or "").strip()[:100]
-        if not title:
-            dropped.append(DroppedIdea(title="(untitled)", reason="missing_title"))
+        title_raw = str(raw.get("title") or "").strip()
+        summary_raw = str(raw.get("summary") or "").strip()
+        strategy_raw = str(raw.get("strategy") or "").strip().lower()
+
+        # (a) missing title/summary or invalid strategy
+        if not title_raw or not summary_raw:
+            dropped.append(DroppedIdea(title=title_raw[:100] or "(untitled)", reason="missing_fields"))
+            continue
+        if strategy_raw not in allowed:
+            dropped.append(DroppedIdea(title=title_raw[:100], reason="invalid_strategy"))
             continue
 
+        item_warnings: List[str] = []
+        if len(title_raw) > 100:
+            item_warnings.append("title trimmed to 100 chars")
+        title = title_raw[:100]
+
+        # (b) refs must exist and point to non-skipped cells
         raw_refs = raw.get("refs")
         if not isinstance(raw_refs, list) or not raw_refs:
             dropped.append(DroppedIdea(title=title, reason="no_refs"))
@@ -69,7 +153,6 @@ def verify_ideas(
 
         valid_refs: List[IdeaRef] = []
         ref_keys: List[str] = []
-        item_warnings: List[str] = []
         weakest: EvidenceLevel = "full_text"
 
         for r in raw_refs:
@@ -84,15 +167,14 @@ def verify_ideas(
                 continue
 
             q_raw = r.get("quote")
-            q_str = _trim_words(str(q_raw), 20) if q_raw else None
+            q_str = " ".join(str(q_raw).strip().split()[:20]) if q_raw else None
             q_verified = False
             if q_str:
-                if _norm(q_str) and _norm(q_str) in _norm(cell.verify_text):
+                if _quote_matches(q_str, cell.verify_text) or _quote_matches(q_str, f"{cell.summary} {cell.detail}"):
                     q_verified = True
                 else:
                     q_str = None
                     q_verified = False
-                    item_warnings.append(f"Dropped unverified quote for P{p_idx}:{field_key}")
 
             if cell.evidence_level != "full_text":
                 weakest = "abstract_only"
@@ -113,30 +195,84 @@ def verify_ideas(
             dropped.append(DroppedIdea(title=title, reason="no_valid_refs"))
             continue
 
-        idea_id = make_idea_id(title, ref_keys)
-        if idea_id in seen_ids:
-            dropped.append(DroppedIdea(title=title, reason="duplicate_idea"))
+        distinct_papers = {rf.paper_id for rf in valid_refs}
+        # (c) combination / contradiction need >= 2 distinct papers
+        if strategy_raw in ("combination", "contradiction") and len(distinct_papers) < 2:
+            dropped.append(DroppedIdea(title=title, reason="needs_two_papers"))
             continue
-        seen_ids.add(idea_id)
 
-        raw_strat = str(raw.get("strategy") or "gap_filling").strip().lower()
-        strategy: StrategyKind = raw_strat if raw_strat in VALID_STRATEGIES else "gap_filling"  # type: ignore[assignment]
+        # (d) at least 1 verified quote required
+        verified_refs = [rf for rf in valid_refs if rf.quote_verified]
+        if not verified_refs:
+            dropped.append(DroppedIdea(title=title, reason="no_verifiable_basis"))
+            continue
 
-        cards.append(
-            IdeaCard(
-                id=idea_id,
-                title=title,
-                summary=_trim_words(str(raw.get("summary") or ""), 60),
-                problem=_trim_words(str(raw.get("problem") or ""), 25),
-                mechanism=_trim_words(str(raw.get("mechanism") or ""), 25),
-                setting=_trim_words(str(raw.get("setting") or ""), 25),
-                strategy=strategy,
-                rationale=_trim_words(str(raw.get("rationale") or ""), 40),
-                risk=_trim_words(str(raw.get("risk") or ""), 20),
-                refs=valid_refs,
-                evidence_level=weakest,
-                warnings=item_warnings,
-            )
+        if weakest == "abstract_only":
+            item_warnings.append("abstract_only")
+
+        summary = _check_novelty_claim(_trim_words_warn(summary_raw, 60, "summary", item_warnings), item_warnings)
+        problem = _check_novelty_claim(_trim_words_warn(str(raw.get("problem") or ""), 25, "problem", item_warnings), item_warnings)
+        mechanism = _check_novelty_claim(_trim_words_warn(str(raw.get("mechanism") or ""), 25, "mechanism", item_warnings), item_warnings)
+        setting = _check_novelty_claim(_trim_words_warn(str(raw.get("setting") or ""), 25, "setting", item_warnings), item_warnings)
+        rationale = _check_novelty_claim(_trim_words_warn(str(raw.get("rationale") or ""), 40, "rationale", item_warnings), item_warnings)
+        risk = _trim_words_warn(str(raw.get("risk") or ""), 20, "risk", item_warnings)
+        _check_novelty_claim(title, item_warnings)
+
+        idea_id = make_idea_id(title, ref_keys)
+        card = IdeaCard(
+            id=idea_id,
+            title=title,
+            summary=summary,
+            problem=problem,
+            mechanism=mechanism,
+            setting=setting,
+            strategy=strategy_raw,  # type: ignore[arg-type]
+            rationale=rationale,
+            risk=risk,
+            refs=valid_refs,
+            evidence_level=weakest,
+            warnings=item_warnings,
         )
 
-    return cards, dropped
+        # Ranking key:
+        # 1. more verified refs
+        # 2. more distinct papers among verified refs
+        # 3. full_text over abstract_only
+        # 4. more author-stated fields (limitations/novelty/results)
+        # 5. stable idea id
+        author_stated_cnt = sum(1 for rf in verified_refs if rf.field in _AUTHOR_STATED_FIELDS)
+        rank_key = (
+            -len(verified_refs),
+            -len({rf.paper_id for rf in verified_refs}),
+            0 if weakest == "full_text" else 1,
+            -author_stated_cnt,
+            idea_id,
+        )
+        tok_set = set(_tokens(f"{title} {summary}"))
+        candidates.append((rank_key, card, tok_set))
+
+    candidates.sort(key=lambda item: item[0])
+
+    # (e) duplicates & (f) strategy cap
+    kept: List[IdeaCard] = []
+    kept_tokens: List[Set[str]] = []
+    strat_counts: Dict[str, int] = {}
+
+    for _rk, card, tok_set in candidates:
+        if any(_jaccard(tok_set, prev) >= 0.6 for prev in kept_tokens):
+            dropped.append(DroppedIdea(title=card.title, reason="duplicate"))
+            continue
+        if strat_counts.get(card.strategy, 0) >= cap_per_strategy:
+            dropped.append(DroppedIdea(title=card.title, reason="strategy_cap"))
+            continue
+        if len(kept) >= count:
+            break
+        kept.append(card)
+        kept_tokens.append(tok_set)
+        strat_counts[card.strategy] = strat_counts.get(card.strategy, 0) + 1
+
+    global_warnings: List[str] = []
+    if len(kept) < min(3, count) and dropped:
+        global_warnings.append("Many ideas were dropped because they couldn't be verified against the notes")
+
+    return kept, dropped, global_warnings

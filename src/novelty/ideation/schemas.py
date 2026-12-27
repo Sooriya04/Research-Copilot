@@ -17,6 +17,7 @@ StrategyKind = Literal["gap_filling", "combination", "contradiction", "extension
 VALID_STRATEGIES: tuple[str, ...] = ("gap_filling", "combination", "contradiction", "extension")
 EvidenceLevel = Literal["full_text", "abstract_only"]
 AnalysisState = Literal["ready", "generated", "abstract_only", "missing", "failed"]
+PROMPT_VERSION = "v1"
 
 
 def make_idea_id(title: str, ref_keys: List[str]) -> str:
