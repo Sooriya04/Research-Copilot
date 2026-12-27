@@ -19,8 +19,12 @@ class Settings(BaseSettings):
     
     # External API Keys & Endpoints
     openalex_email: Optional[str] = "researcher@example.com"
+    openalex_mailto: Optional[str] = None
     openalex_api_key: Optional[str] = None
     semantic_scholar_api_key: Optional[str] = None
+    s2_min_interval_s: float = 1.1
+    prior_art_deadline_s: float = 25.0
+    prior_art_cache_ttl_h: float = 24.0
     arxiv_base_url: str = "https://export.arxiv.org/api/query"
     openalex_base_url: str = "https://api.openalex.org"
     europepmc_base_url: str = "https://www.ebi.ac.uk/europepmc/webservices/rest"
