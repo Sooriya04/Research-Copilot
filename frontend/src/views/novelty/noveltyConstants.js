@@ -15,17 +15,6 @@
  * - resolveEvidenceStatus(status): Resolver returning evidence availability badge properties.
  */
 
-export const PIPELINE_STAGES = [
-  { id: 'grounding', label: 'Research Grounding' },
-  { id: 'paper_analysis', label: 'Paper Analysis' },
-  { id: 'gap_extraction', label: 'Gap Extraction' },
-  { id: 'candidate_gen', label: 'Candidate Generation' },
-  { id: 'prior_art', label: 'Prior-Art Verification' },
-  { id: 'synthesis', label: 'Proposal Synthesis' },
-  { id: 'quality', label: 'Quality Assessment' },
-  { id: 'persistence', label: 'Persistence' },
-];
-
 export const MECHANISM_LABELS = {
   recombination: 'Recombination',
   contradiction_resolution: 'Contradiction Resolution',

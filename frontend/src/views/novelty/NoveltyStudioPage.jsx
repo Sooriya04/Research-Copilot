@@ -165,10 +165,11 @@ export default function NoveltyStudioPage() {
         {/* C. Analysis Execution */}
         <AnalysisExecutionBar
           running={ws.running}
-          activeStageIdx={ws.activeStageIdx}
+          elapsedSeconds={ws.elapsedSeconds}
           runError={ws.runError}
           lastTelemetry={ws.lastTelemetry}
           onRun={ws.runAnalysis}
+          onCancel={ws.cancelAnalysis}
         />
 
         {/* Detected Research Gaps */}
