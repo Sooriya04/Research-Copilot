@@ -31,11 +31,9 @@ class NoveltyStudioRequest(BaseModel):
     topic: Optional[str] = "Literature Synthesis"
     workspace_id: Optional[str] = None
     paper_ids: List[str] = Field(default_factory=list)
-    provider: str = Field(default="gemini", description="gemini | groq | ollama | openrouter | nvidia | deepseek | all")
-    providers: Optional[List[str]] = Field(default=None, description="List of providers for multi-model synthesis")
+    provider: str = Field(default="gemini", description="gemini | groq | ollama | openrouter | nvidia | deepseek | agy")
     model: Optional[str] = None
     api_key: Optional[str] = None
-    provider_keys: Optional[Dict[str, Optional[str]]] = None
     base_url: Optional[str] = None
     force_refresh: bool = False
     analysis_mode: str = Field(default="focused", description="focused | comprehensive")
@@ -350,9 +348,8 @@ async def synthesize_novelties_endpoint(req: NoveltyStudioRequest):
     """
     start_time = time.perf_counter()
     logger.info(
-        "⚡ [NoveltyAPI] Received synthesis request: provider='%s', providers=%s, model='%s', papers_count=%d, topic='%s', force_refresh=%s",
+        "⚡ [NoveltyAPI] Received synthesis request: provider='%s', model='%s', papers_count=%d, topic='%s', force_refresh=%s",
         req.provider,
-        req.providers,
         req.model or "default",
         len(req.paper_ids),
         req.topic,
@@ -365,12 +362,10 @@ async def synthesize_novelties_endpoint(req: NoveltyStudioRequest):
             topic=req.topic,
             paper_ids=req.paper_ids,
             provider_name=req.provider,
-            providers=req.providers,
             model=req.model,
             api_key=req.api_key,
             base_url=req.base_url,
             force_refresh=req.force_refresh,
-            provider_keys=req.provider_keys,
             analysis_mode=req.analysis_mode,
             verify_prior_art=req.verify_prior_art,
         )

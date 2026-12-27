@@ -34,8 +34,20 @@ export function useNoveltyWorkspace(initialMechanism = 'all') {
   const [loadingPapers, setLoadingPapers] = useState(false);
 
   const [providersStatus, setProvidersStatus] = useState({});
-  const [selectedProvider, setSelectedProvider] = useState('gemini');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState(() => {
+    try {
+      return localStorage.getItem('rc_chat_provider') || 'gemini';
+    } catch {
+      return 'gemini';
+    }
+  });
+  const [selectedModel, setSelectedModel] = useState(() => {
+    try {
+      return localStorage.getItem('rc_chat_model') || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [analysisDepth, setAnalysisDepth] = useState('focused'); // 'focused' | 'comprehensive'
   const [verifyPriorArt, setVerifyPriorArt] = useState(true);

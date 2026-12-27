@@ -245,75 +245,14 @@ class GraphNoveltyEngine:
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         force_refresh: bool = False,
-        providers: Optional[List[str]] = None,
-        provider_keys: Optional[Dict[str, Optional[str]]] = None,
         analysis_mode: str = "focused",
         verify_prior_art: bool = True,
     ) -> Dict[str, Any]:
-        target_providers = [p.strip().lower() for p in (providers or []) if p and p.strip()]
-        if len(target_providers) > 1:
-            results = await asyncio.gather(
-                *[
-                    self.pipeline.run(
-                        workspace_id=workspace_id,
-                        topic=topic,
-                        paper_ids=paper_ids,
-                        provider_name=p,
-                        api_key=(provider_keys or {}).get(p),
-                        force_refresh=force_refresh,
-                        analysis_mode=analysis_mode,
-                        verify_prior_art=verify_prior_art,
-                    )
-                    for p in target_providers
-                ],
-                return_exceptions=True,
-            )
-            merged: List[Dict[str, Any]] = []
-            ok_providers: List[str] = []
-            for p, res in zip(target_providers, results):
-                if isinstance(res, dict) and res.get("novelties"):
-                    merged.extend(res["novelties"])
-                    ok_providers.append(p)
-                elif isinstance(res, Exception):
-                    logger.warning("[GraphNoveltyEngine] Provider '%s' failed: %s", p, res)
-
-            # No heuristic template fallback when all providers fail; surface honest empty result + errors
-            if not merged:
-                return {
-                    "status": "no_results",
-                    "workspace_id": workspace_id or "global",
-                    "topic": topic or "Scientific Literature Synthesis",
-                    "cached": False,
-                    "llm_called": True,
-                    "provider": "multi",
-                    "providers_run": ok_providers,
-                    "papers_count": len(paper_ids or []),
-                    "gaps_count": 0,
-                    "novelties": [],
-                    "stage_errors": [
-                        {"stage": "pipeline", "code": "no_results", "message": "No providers produced proposals."}
-                    ],
-                }
-
-            return {
-                "status": "multi_synthesized",
-                "workspace_id": workspace_id or "global",
-                "topic": topic or "Scientific Literature Synthesis",
-                "cached": False,
-                "llm_called": True,
-                "provider": "multi",
-                "providers_run": ok_providers,
-                "papers_count": len(paper_ids or []),
-                "gaps_count": len(merged),
-                "novelties": merged,
-            }
-
-        chosen = target_providers[0] if len(target_providers) == 1 else provider_name
         return await self.pipeline.run(
             workspace_id=workspace_id,
             topic=topic,
             paper_ids=paper_ids,
-            provider_name=chosen,
+            provider_name=provider_name,
             model=model,
             api_key=api_key,
             base_url=base_url,
