@@ -6,7 +6,6 @@ Thin API controller exposing HTTP endpoints for Research Intelligence, including
 - Multi-paper side-by-side comparison matrices (/papers/compare)
 - Research gap extraction and verification (/papers/extract-gaps)
 - Structured paper critique and rubric synthesis (/papers/critique, /papers/synthesis/{identifier})
-- Testable scientific hypothesis generation (/hypothesis/generate)
 - Verified quote checks and reviewer audit sign-offs (/papers/claims/*)
 
 All business logic, multi-hop reasoning, semantic graph traversals, and citation provenance
@@ -33,9 +32,6 @@ from src.intelligence import (
     CrossPaperGap,
     ExtractGapsRequest,
     ExtractGapsResponse,
-    HypothesisItem,
-    HypothesisRequest,
-    HypothesisResponse,
     QuoteVerifyRequest,
     QuoteVerifyResponse,
     ReasoningService,
@@ -48,7 +44,6 @@ __all__ = [
     "extract_paper_gaps",
     "critique_paper",
     "get_paper_synthesis",
-    "generate_hypotheses",
     "review_paper_claim",
     "list_claim_reviews",
     "verify_quote",
@@ -61,9 +56,6 @@ __all__ = [
     "ExtractGapsResponse",
     "CritiqueRequest",
     "CritiqueResponse",
-    "HypothesisRequest",
-    "HypothesisItem",
-    "HypothesisResponse",
     "ClaimReviewRequest",
     "ClaimReviewResponse",
     "QuoteVerifyRequest",
@@ -87,7 +79,6 @@ rubric_evaluator = semantic_graph_service.rubric_evaluator
 rank_engine = semantic_graph_service.rank_engine
 gap_extractor = semantic_graph_service.gap_extractor
 active_cache = semantic_graph_service.active_cache
-novelty_engine = reasoning_service.novelty_engine
 claim_verifier_instance = claim_service.claim_verifier
 
 # In-memory comparison matrix cache reference
@@ -142,14 +133,6 @@ async def get_paper_synthesis(
 # ============================================================================
 # Novelty Hypothesis Generation Endpoints
 # ============================================================================
-
-@router.post("/hypothesis/generate", response_model=HypothesisResponse)
-async def generate_hypotheses(
-    req: HypothesisRequest,
-) -> HypothesisResponse:
-    """Identify research gaps from literature and generate testable novel hypotheses using GraphNoveltyEngine."""
-    return await reasoning_service.generate_hypotheses(req=req)
-
 
 # ============================================================================
 # Claim Extraction, Verification & Researcher Audit Sign-off Endpoints

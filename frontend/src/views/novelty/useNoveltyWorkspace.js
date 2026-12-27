@@ -12,7 +12,7 @@
  *   Knowledge Graph candidate node injection, and custom proposal submissions.
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
 
 export function useNoveltyWorkspace(initialMechanism = 'all') {
@@ -34,16 +34,29 @@ export function useNoveltyWorkspace(initialMechanism = 'all') {
   const [loadingPapers, setLoadingPapers] = useState(false);
 
   const [providersStatus, setProvidersStatus] = useState({});
-  const [selectedProvider, setSelectedProvider] = useState('gemini');
-  const [selectedModel, setSelectedModel] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState(() => {
+    try {
+      return localStorage.getItem('rc_chat_provider') || 'gemini';
+    } catch {
+      return 'gemini';
+    }
+  });
+  const [selectedModel, setSelectedModel] = useState(() => {
+    try {
+      return localStorage.getItem('rc_chat_model') || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [analysisDepth, setAnalysisDepth] = useState('focused'); // 'focused' | 'comprehensive'
   const [verifyPriorArt, setVerifyPriorArt] = useState(true);
 
   const [running, setRunning] = useState(false);
-  const [activeStageIdx, setActiveStageIdx] = useState(-1);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [runError, setRunError] = useState(null);
   const [lastTelemetry, setLastTelemetry] = useState(null);
+  const abortRef = useRef(null);
 
   const [proposals, setProposals] = useState([]);
   const [gaps, setGaps] = useState([]);
@@ -185,21 +198,31 @@ export function useNoveltyWorkspace(initialMechanism = 'all') {
   const selectAllPapers = () => setSelectedPaperIds(availablePapers.map((p) => p.id));
   const clearPaperSelection = () => setSelectedPaperIds([]);
 
+  const cancelAnalysis = useCallback(() => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+  }, []);
+
   // Run Novelty Analysis (bridges cleanly to /api/v1/novelty/synthesize)
   const runAnalysis = async () => {
+    if (running) return;
     setRunning(true);
     setRunError(null);
-    setActiveStageIdx(0);
+    setElapsedSeconds(0);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const startedAt = Date.now();
 
-    // Advance visual stage indicator while synchronous backend synthesis runs
-    const stageTimer = setInterval(() => {
-      setActiveStageIdx((idx) => (idx < 6 ? idx + 1 : idx));
-    }, 900);
+    const elapsedTimer = setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
 
     try {
       const res = await fetch('/api/v1/novelty/synthesize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
         body: JSON.stringify({
           topic: topic.trim() || 'Scientific Literature Synthesis',
           workspace_id: workspaceId,
@@ -212,7 +235,6 @@ export function useNoveltyWorkspace(initialMechanism = 'all') {
         }),
       });
 
-      clearInterval(stageTimer);
       const data = await res.json();
 
       if (!res.ok) {
@@ -220,15 +242,23 @@ export function useNoveltyWorkspace(initialMechanism = 'all') {
         throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
       }
 
-      setActiveStageIdx(7);
       setLastTelemetry(data.telemetry || null);
       await fetchProposals();
-      notify('success', `Generated ${data.novelties?.length || 0} grounded research proposal(s).`);
+      const count = data.novelties?.length || 0;
+      if (data.status === 'no_results' || count === 0) {
+        notify('info', 'No novelty proposals produced for this run.');
+      } else {
+        notify('success', `Generated ${count} grounded research proposal(s).`);
+      }
     } catch (err) {
-      clearInterval(stageTimer);
-      setRunError(err.message || 'Analysis failed.');
-      setActiveStageIdx(-1);
+      if (err?.name === 'AbortError') {
+        notify('info', 'Novelty analysis cancelled.');
+      } else {
+        setRunError(err.message || 'Analysis failed.');
+      }
     } finally {
+      clearInterval(elapsedTimer);
+      abortRef.current = null;
       setRunning(false);
     }
   };
@@ -335,10 +365,11 @@ export function useNoveltyWorkspace(initialMechanism = 'all') {
     verifyPriorArt,
     setVerifyPriorArt,
     running,
-    activeStageIdx,
+    elapsedSeconds,
     runError,
     lastTelemetry,
     runAnalysis,
+    cancelAnalysis,
     proposals,
     filteredProposals,
     gaps,

@@ -25,7 +25,6 @@ from src.core.schemas import ChecklistRubric, Paper, ScoreBreakdown
 from src.engines.access_resolver import AccessResolver
 from src.engines.paper_rank import PaperRankEngine
 from src.engines.rubric_evaluator import RubricEvaluator
-from src.graph.novelty_engine import GraphNoveltyEngine
 from src.intelligence.citations import CitationProvenanceService
 from src.intelligence.claims import ClaimVerificationService
 
@@ -75,40 +74,17 @@ class ReasoningService:
 
     def __init__(
         self,
-        novelty_engine: Optional[GraphNoveltyEngine] = None,
         resolver: Optional[AccessResolver] = None,
         rubric_evaluator: Optional[RubricEvaluator] = None,
         rank_engine: Optional[PaperRankEngine] = None,
         claim_service: Optional[ClaimVerificationService] = None,
         citation_service: Optional[CitationProvenanceService] = None,
     ):
-        self.novelty_engine = novelty_engine or GraphNoveltyEngine()
         self.resolver = resolver or AccessResolver()
         self.rubric_evaluator = rubric_evaluator or RubricEvaluator()
         self.rank_engine = rank_engine or PaperRankEngine()
         self.claim_service = claim_service or ClaimVerificationService()
         self.citation_service = citation_service or CitationProvenanceService()
-
-    async def generate_hypotheses(self, req: HypothesisRequest) -> HypothesisResponse:
-        """Identify research gaps from literature and generate testable novel hypotheses using GraphNoveltyEngine."""
-        res = await self.novelty_engine.synthesize_novelties(topic=req.topic, force_refresh=False)
-        hypotheses: List[HypothesisItem] = []
-        for item in res.get("novelties", []):
-            hypotheses.append(
-                HypothesisItem(
-                    title=item.get("title", "Novel Research Direction"),
-                    rationale=item.get("pitch") or item.get("novelty_statement", ""),
-                    identified_gap=item.get("novelty_statement", ""),
-                    proposed_methodology=item.get("mathematical_formulation", ""),
-                    evaluation_metric=", ".join(item.get("expected_metrics", ["MSE", "MAE"])),
-                )
-            )
-
-        return HypothesisResponse(
-            topic=req.topic,
-            analyzed_papers=res.get("papers_count", 0),
-            hypotheses=hypotheses,
-        )
 
     async def critique_paper(
         self,

@@ -233,7 +233,7 @@ class NoveltyPersistence:
                     json.dumps(proposal.get("target_datasets", [])),
                     json.dumps(proposal.get("baselines_to_beat", [])),
                     json.dumps(proposal.get("expected_metrics", [])),
-                    float(proposal.get("confidence_score") or 0.75),
+                    float(proposal["confidence_score"]) if proposal.get("confidence_score") is not None else None,
                     json.dumps(extra),
                     1 if is_custom else 0,
                 ),

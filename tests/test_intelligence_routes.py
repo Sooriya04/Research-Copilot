@@ -3,17 +3,6 @@ from httpx import ASGITransport, AsyncClient
 from src.api.app import app
 
 @pytest.mark.asyncio
-async def test_hypothesis_generation():
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post("/api/v1/hypothesis/generate", json={"topic": "sparse autoencoders", "seed_papers_limit": 2})
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["topic"] == "sparse autoencoders"
-        assert len(data["hypotheses"]) >= 1
-        assert "identified_gap" in data["hypotheses"][0]
-
-@pytest.mark.asyncio
 async def test_paper_critique():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:

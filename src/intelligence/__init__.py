@@ -20,9 +20,6 @@ from src.intelligence.claims import (
 from src.intelligence.reasoning import (
     CritiqueRequest,
     CritiqueResponse,
-    HypothesisItem,
-    HypothesisRequest,
-    HypothesisResponse,
     ReasoningService,
 )
 from src.intelligence.semantic_graph import (
@@ -50,9 +47,6 @@ __all__ = [
     # Reasoning Models
     "CritiqueRequest",
     "CritiqueResponse",
-    "HypothesisItem",
-    "HypothesisRequest",
-    "HypothesisResponse",
     # Semantic Graph Models
     "CompareMatrixItem",
     "CompareRequest",

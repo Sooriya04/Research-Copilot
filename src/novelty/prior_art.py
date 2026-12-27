@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+from src.core.logger import logger
 from src.novelty.schemas import (
     GroundedPaper,
     NoveltyCandidate,
@@ -96,7 +97,8 @@ class PriorArtVerifier:
                             })
                 else:
                     search_ok = False
-            except Exception:
+            except Exception as exc:
+                logger.warning("[Novelty:prior_art] External search failed: %s", type(exc).__name__)
                 search_ok = False
 
         closest.sort(key=lambda x: x.get("similarity", 0.0), reverse=True)

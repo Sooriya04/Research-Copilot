@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from src.api.app import create_app
-from src.graph.novelty_engine import GraphNoveltyEngine
+from src.novelty import GraphNoveltyEngine
 from src.graph.schema import PaperNode
 from src.graph.store import ResearchGraphStore
 
@@ -97,7 +97,7 @@ def test_novelty_synthesize_endpoint_with_telemetry(client):
         ],
     }
 
-    with patch("src.graph.novelty_engine.GraphNoveltyEngine.synthesize_novelties", new_callable=AsyncMock) as mock_syn:
+    with patch("src.novelty.GraphNoveltyEngine.synthesize_novelties", new_callable=AsyncMock) as mock_syn:
         mock_syn.return_value = mock_response
 
         resp = client.post(
@@ -299,22 +299,5 @@ def test_add_novelty_to_graph_endpoint(client):
     data = resp.json()
     assert data["status"] == "injected"
     assert "cand-novelty-injected-cand-1" in data["node_id"]
-
-
-def test_multi_model_synthesis_resilience(client):
-    """Verify multi-model synthesis produces guaranteed proposals even if no papers are staged."""
-    body = {
-        "workspace_id": "ws-multi-test-resilience",
-        "topic": "Diffusion State Spaces",
-        "paper_ids": [],
-        "providers": ["gemini", "groq", "nvidia"],
-        "force_refresh": True,
-    }
-    resp = client.post("/api/v1/novelty/synthesize", json=body)
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["status"] == "multi_synthesized"
-    assert len(data["novelties"]) > 0
-    assert any("title" in n for n in data["novelties"])
 
 

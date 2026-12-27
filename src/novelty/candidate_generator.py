@@ -13,8 +13,10 @@ Classes & Functions:
 """
 import json
 import re
-from typing import List, Set
+from typing import Dict, List, Optional, Set
 
+from src.chat.errors import classify_provider_exception
+from src.core.logger import logger
 from src.graph.schema import slugify_id
 from src.novelty.json_utils import parse_llm_json
 from src.novelty.provider_orchestrator import ProviderOrchestrator
@@ -41,6 +43,9 @@ class CandidateGenerator:
         provider: BaseLLMProvider,
         model: str,
         max_candidates: int = 4,
+        *,
+        provider_name: str = "unknown",
+        stage_errors: Optional[List[Dict[str, str]]] = None,
     ) -> List[NoveltyCandidate]:
         """Generate 0..max_candidates grounded novelty candidates and deduplicate."""
         prompt = (
@@ -89,8 +94,19 @@ class CandidateGenerator:
                         rationale=str(c.get("rationale") or c.get("pitch") or ""),
                     )
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            err = classify_provider_exception(exc, provider_name)
+            logger.warning(
+                "[Novelty:candidate_generation] Failed (%s): %s",
+                type(exc).__name__,
+                err.code.value,
+            )
+            if stage_errors is not None:
+                stage_errors.append({
+                    "stage": "candidate_generation",
+                    "code": err.code.value,
+                    "message": err.message,
+                })
 
         return self.deduplicate(candidates)
 
