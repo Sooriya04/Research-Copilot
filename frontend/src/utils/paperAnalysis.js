@@ -1,7 +1,10 @@
 /**
  * Pure data layer, SSE reducer, sequential runner, markdown exporter, and mock mode
  * for Paper Analysis (8-field per-paper extraction matrix).
+ * Reuses iterateSseStream from chat/streamClient.js.
  */
+
+import { iterateSseStream } from '../components/chat/streamClient.js';
 
 export const MAX_ANALYSIS_PAPERS = 10;
 
@@ -211,6 +214,16 @@ export async function deletePaperAnalysis(paperId, { workspaceId = null, fetchFn
   }
 }
 
+function parseRawAnalysisSseEvent(eventName, rawData) {
+  const trimmed = String(rawData || '').trim();
+  if (!trimmed) return null;
+  try {
+    return { type: eventName || 'message', payload: JSON.parse(trimmed) };
+  } catch {
+    return null;
+  }
+}
+
 export async function consumeAnalysisSseStream(
   paperId,
   body,
@@ -243,51 +256,18 @@ export async function consumeAnalysisSseStream(
     return { aborted: false, error: mapAnalysisHttpError(res.status, errBody) };
   }
 
-  const reader = res.body?.getReader?.();
-  if (!reader) return { aborted: false, error: null };
+  if (!res.body?.getReader) return { aborted: false, error: null };
 
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let curEvent = 'message';
-  let curData = [];
   let fatalError = null;
 
-  const flush = () => {
-    if (curData.length === 0) return;
-    const raw = curData.join('\n').trim();
-    curData = [];
-    const ev = curEvent;
-    curEvent = 'message';
-    if (!raw) return;
-    try {
-      const parsed = JSON.parse(raw);
-      if (ev === 'error') {
-        fatalError = mapAnalysisHttpError(0, parsed);
-      }
-      onEvent?.(ev, parsed);
-    } catch {
-      // Ignore malformed SSE frame
-    }
-  };
-
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
-      for (const line of lines) {
-        if (line.startsWith('event:')) {
-          curEvent = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          curData.push(line.slice(5).trim());
-        } else if (line.trim() === '') {
-          flush();
-        }
+    for await (const ev of iterateSseStream(res.body, signal, parseRawAnalysisSseEvent)) {
+      if (!ev) continue;
+      if (ev.type === 'error') {
+        fatalError = mapAnalysisHttpError(0, ev.payload);
       }
+      onEvent?.(ev.type, ev.payload);
     }
-    flush();
   } catch (err) {
     if (err?.name === 'AbortError') return { aborted: true, error: null };
     return { aborted: false, error: mapAnalysisHttpError(0, { message: 'Stream interrupted' }) };
