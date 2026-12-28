@@ -1,0 +1,597 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "classic-01",
+      "split": "dev",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Freeze pretrained weights and train small rank-decomposed update matrices",
+        "summary": "Instead of updating every weight during downstream finetuning, inject pairs of skinny trainable matrices into each attention projection and merge them back at inference time for zero extra latency.",
+        "problem": "Full finetuning of huge transformers requires storing a separate multi-gigabyte copy of weights and optimizer states for every task.",
+        "mechanism": "Represent weight deltas as the product of two low-rank matrices while keeping the base checkpoint frozen.",
+        "setting": "Downstream task adaptation of pretrained decoder and encoder language models."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2021
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Well-known PEFT classic; verified=true after lookup.",
+      "verified": true
+    },
+    {
+      "id": "classic-02",
+      "split": "holdout",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Finetune 4-bit quantized language models on a single consumer GPU",
+        "summary": "Store frozen base weights in a normal-distribution 4-bit data type, double-quantize the scaling constants, and page optimizer spikes to CPU memory while backpropagating into small trainable adapters.",
+        "problem": "Even adapter-based finetuning runs out of VRAM on 65B-scale models when base weights stay in 16-bit precision.",
+        "mechanism": "Combine NF4 block quantization, double quantization of quantization constants, and paged optimizers with frozen-base adapters.",
+        "setting": "Single-GPU instruction finetuning of large open-weight language models."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "QLoRA: Efficient Finetuning of Quantized LLMs",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "4-bit NF4 quantized finetuning classic.",
+      "verified": true
+    },
+    {
+      "id": "classic-03",
+      "split": "dev",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Align language models from preference pairs with a closed-form binary loss",
+        "summary": "Reparameterize the reward function directly in terms of the policy and a frozen reference model so preference alignment reduces to a simple logistic loss without fitting a reward model or running PPO.",
+        "problem": "RLHF pipelines are brittle, compute-heavy, and require juggling a reward model, value network, and online rollouts.",
+        "mechanism": "Express the optimal RL policy reward analytically via log-probability ratios against a reference checkpoint and optimize cross-entropy on preferred vs rejected responses.",
+        "setting": "Offline human-preference alignment of instruction-tuned language models."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Preference alignment classic.",
+      "verified": true
+    },
+    {
+      "id": "classic-04",
+      "split": "holdout",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Tile exact self-attention inside GPU SRAM to avoid materializing the N-by-N matrix",
+        "summary": "Compute softmax attention in small on-chip blocks using running log-sum-exp statistics and recompute blocks during the backward pass instead of writing intermediate attention matrices to high-bandwidth memory.",
+        "problem": "Standard self-attention is bottlenecked by HBM reads and writes rather than raw FLOPs on long sequences.",
+        "mechanism": "IO-aware tiled forward kernel with online softmax rescaling and backward recomputation.",
+        "setting": "Exact transformer training and inference on GPUs with long sequence lengths."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2022
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "IO-aware exact attention classic.",
+      "verified": true
+    },
+    {
+      "id": "classic-05",
+      "split": "dev",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Input-dependent state-space recurrence with a hardware-aware parallel scan",
+        "summary": "Let the discretization step and projection matrices of a linear state-space model depend on the current token, enabling content-based filtering with linear sequence scaling and a fused GPU prefix-scan kernel.",
+        "problem": "Fixed linear time-invariant state-space models cannot selectively copy or forget content based on the input token, while attention scales quadratically.",
+        "mechanism": "Selective input-dependent state-space parameters executed via a fused parallel associative scan in SRAM.",
+        "setting": "Long-sequence language, audio, and genomics modeling."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "Mamba: Linear-Time Sequence Modeling with Selective State Spaces",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Selective SSM classic.",
+      "verified": true
+    },
+    {
+      "id": "classic-06",
+      "split": "holdout",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Decompose polysemantic transformer activations into sparse monosemantic dictionary features",
+        "summary": "Train an overcomplete autoencoder with an L1 sparsity penalty on residual-stream or MLP activations to recover interpretable latent directions that correspond to single human-understandable concepts.",
+        "problem": "Individual neurons in language models fire for many unrelated concepts due to superposition.",
+        "mechanism": "Overcomplete sparse dictionary learning over hidden activations.",
+        "setting": "Mechanistic interpretability of pretrained transformer language models."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "Sparse Autoencoders Find Highly Interpretable Features in Language Models",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "SAE interpretability classic.",
+      "verified": true
+    },
+    {
+      "id": "classic-07",
+      "split": "dev",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Two-stage blockwise then end-to-end quantization-aware training for 2-bit LLMs",
+        "summary": "First optimize all weights and quantization step sizes inside each transformer block independently to fit on one GPU, then run lightweight end-to-end tuning of only the quantization step sizes across the whole network.",
+        "problem": "Full quantization-aware training of large models consumes massive memory and compute, while post-training quantization degrades sharply at 2 bits.",
+        "mechanism": "Sequential blockwise all-parameter training followed by global step-size-only tuning.",
+        "setting": "Ultra-low-bit (2-bit to 4-bit) quantization of large decoder language models."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "EfficientQAT: Efficient Quantization-Aware Training for Large Language Models",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2024
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Low-bit QAT classic.",
+      "verified": true
+    },
+    {
+      "id": "classic-08",
+      "split": "holdout",
+      "category": "exists_classic",
+      "idea": {
+        "title": "Couple a trainable dense vector index with a seq2seq generator for open-domain QA",
+        "summary": "Fetch top-K passages from a non-parametric Wikipedia vector index using a dense encoder and marginalize over the retrieved documents inside a sequence-to-sequence generator trained end-to-end.",
+        "problem": "Parametric language models struggle to keep factual knowledge fresh, accurate, and verifiable.",
+        "mechanism": "Differentiable dense passage retrieval combined with latent-document marginalization during generation.",
+        "setting": "Knowledge-intensive open-domain question answering and fact verification."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2020
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Original RAG paper.",
+      "verified": true
+    },
+    {
+      "id": "recent-01",
+      "split": "dev",
+      "category": "exists_recent",
+      "idea": {
+        "title": "Compare learned dictionary steering against simple prompting and fine-tuning baselines",
+        "summary": "Build a standardized evaluation suite covering concept detection and behavioral steering across hundreds of concepts, testing whether dictionary-based intervention actually beats supervised finetuning or plain prompting.",
+        "problem": "Claims about activation steering lack a fair apples-to-apples benchmark against conventional control baselines.",
+        "mechanism": "Dual concept-detection and steering harness pitting sparse dictionaries against linear probes, prompting, and rank-1 finetuning.",
+        "setting": "Steering open-weight instruction-tuned LLMs in 2025."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "AxBench: Steering LLMs? Even Simple Baselines Outperform Sparse Autoencoders",
+            "arxiv_id": "2501.17148",
+            "doi": "10.48550/arxiv.2501.17148",
+            "year": 2025
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Verified directly from project library_papers DB.",
+      "verified": true
+    },
+    {
+      "id": "recent-02",
+      "split": "holdout",
+      "category": "exists_recent",
+      "idea": {
+        "title": "Suppress toxic generations by intervening on sparse latent features at decode time",
+        "summary": "Identify sparse dictionary features correlated with abusive or unsafe output tokens and clamp or subtract them during inference to reduce toxicity without retraining the full model.",
+        "problem": "Retraining or preference tuning to remove toxic behavior is costly and can hurt benign fluency.",
+        "mechanism": "Targeted inference-time suppression of toxicity-associated sparse autoencoder latents.",
+        "setting": "Safety detoxification of pretrained language models."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "Breaking Bad Tokens: Detoxification of LLMs Using Sparse Autoencoders",
+            "arxiv_id": "2505.14536",
+            "doi": "10.18653/v1/2025.emnlp-main.641",
+            "year": 2025
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Verified directly from project library_papers DB.",
+      "verified": true
+    },
+    {
+      "id": "recent-03",
+      "split": "dev",
+      "category": "exists_recent",
+      "idea": {
+        "title": "Condition sparse autoencoders on target attributes to isolate controllable features",
+        "summary": "Augment sparse autoencoder training with explicit conditioning signals so the learned dictionary separates attribute-specific directions from background representation variance.",
+        "problem": "Unconditioned sparse dictionaries mix task-relevant features with noisy background concepts.",
+        "mechanism": "Conditioned sparse dictionary bottleneck separating target-attribute features.",
+        "setting": "Controllable representation learning and steering in modern LLMs."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "SCAR: Sparse Conditioned Autoencoders",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2025
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Not present in library_papers DB; marked verified=false so excluded from metrics until verified.",
+      "verified": false
+    },
+    {
+      "id": "recent-04",
+      "split": "holdout",
+      "category": "exists_recent",
+      "idea": {
+        "title": "Probe hidden representations of code LLMs with sparse dictionaries to detect bugs",
+        "summary": "Extract sparse monosemantic features from intermediate layers of code-generating transformers and inspect which latent directions separate functionally correct programs from buggy ones.",
+        "problem": "Understanding why code models silently introduce logical errors remains opaque with black-box testing alone.",
+        "mechanism": "Apply sparse autoencoder feature decomposition to code-model activations correlated with unit-test pass/fail outcomes.",
+        "setting": "Mechanistic analysis of code correctness in open-weight LLMs."
+      },
+      "expected": {
+        "kind": "exists",
+        "papers": [
+          {
+            "title": "Mechanistic Interpretability of Code Correctness in LLMs via Sparse Autoencoders",
+            "arxiv_id": "2510.02917",
+            "doi": "10.48550/arxiv.2510.02917",
+            "year": 2025
+          }
+        ],
+        "min_label": "same_idea"
+      },
+      "notes": "Verified directly from project library_papers DB (2025+ entry).",
+      "verified": true
+    },
+    {
+      "id": "partial-01",
+      "split": "dev",
+      "category": "partial",
+      "idea": {
+        "title": "Steering activations of 2-bit quantized models using sparse dictionary latents",
+        "summary": "Train a model with blockwise 2-bit quantization-aware training and evaluate whether sparse dictionary steering vectors still control concepts cleanly after aggressive weight compression.",
+        "problem": "Aggressive low-bit compression may distort the linear feature directions that activation steering depends on.",
+        "mechanism": "Combine two-stage low-bit QAT with sparse autoencoder feature intervention.",
+        "setting": "Memory-constrained deployment of controllable 7B language models."
+      },
+      "expected": {
+        "kind": "partial",
+        "papers": [
+          {
+            "title": "EfficientQAT: Efficient Quantization-Aware Training for Large Language Models",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2024
+          },
+          {
+            "title": "Sparse Autoencoders Find Highly Interpretable Features in Language Models",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          }
+        ],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Combination of two known methods.",
+      "verified": true
+    },
+    {
+      "id": "partial-02",
+      "split": "holdout",
+      "category": "partial",
+      "idea": {
+        "title": "Preference alignment with closed-form logistic loss inside 4-bit adapter tuning",
+        "summary": "Run reward-free binary preference optimization directly on top of NF4-quantized base models with trainable low-rank adapters for single-GPU chat alignment.",
+        "problem": "Aligning 30B–70B models with preference data typically exceeds academic GPU budgets.",
+        "mechanism": "Pair DPO log-ratio objective with QLoRA 4-bit frozen-base adapters.",
+        "setting": "Single-GPU preference alignment of open-weight LLMs."
+      },
+      "expected": {
+        "kind": "partial",
+        "papers": [
+          {
+            "title": "Direct Preference Optimization: Your Language Model is Secretly a Reward Model",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          },
+          {
+            "title": "QLoRA: Efficient Finetuning of Quantized LLMs",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          }
+        ],
+        "min_label": "partial_overlap"
+      },
+      "notes": "DPO + QLoRA combination.",
+      "verified": true
+    },
+    {
+      "id": "partial-03",
+      "split": "dev",
+      "category": "partial",
+      "idea": {
+        "title": "Use dense retrieval over a knowledge base to ground a selective state-space backbone",
+        "summary": "Attach a non-parametric dense passage retriever to a linear-time selective state-space generator so long-context factual QA stays linear in memory while remaining grounded in fresh documents.",
+        "problem": "Transformer-based retrieval-augmented generators still pay quadratic attention cost across many retrieved passages.",
+        "mechanism": "Replace the transformer generator in dense RAG with an input-dependent state-space sequence model.",
+        "setting": "Long-document open-domain question answering."
+      },
+      "expected": {
+        "kind": "partial",
+        "papers": [
+          {
+            "title": "Mamba: Linear-Time Sequence Modeling with Selective State Spaces",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2023
+          },
+          {
+            "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2020
+          }
+        ],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Mamba + RAG combination.",
+      "verified": true
+    },
+    {
+      "id": "partial-04",
+      "split": "holdout",
+      "category": "partial",
+      "idea": {
+        "title": "Tiled IO-aware attention combined with low-rank adapter updates inside SRAM",
+        "summary": "Fuse the low-rank adapter projection directly into the on-chip tiled attention kernel so adapter finetuning avoids extra HBM passes on very long sequences.",
+        "problem": "Injecting separate adapter matmuls around attention breaks kernel fusion and increases memory traffic.",
+        "mechanism": "Fuse LoRA A/B projections into an IO-aware tiled softmax attention kernel.",
+        "setting": "Long-context finetuning of decoder transformers on GPUs."
+      },
+      "expected": {
+        "kind": "partial",
+        "papers": [
+          {
+            "title": "FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2022
+          },
+          {
+            "title": "LoRA: Low-Rank Adaptation of Large Language Models",
+            "arxiv_id": null,
+            "doi": null,
+            "year": 2021
+          }
+        ],
+        "min_label": "partial_overlap"
+      },
+      "notes": "FlashAttention + LoRA combination.",
+      "verified": true
+    },
+    {
+      "id": "neg-vague-01",
+      "split": "dev",
+      "category": "negative_vague",
+      "idea": {
+        "title": "Use AI to make scientific research better and faster",
+        "summary": "Build a general intelligent platform that helps scientists do better work across all fields using modern machine learning.",
+        "problem": "Scientific research takes a long time and involves lots of manual effort.",
+        "mechanism": "Apply advanced AI models to various stages of research.",
+        "setting": "All scientific disciplines."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Deliberately vague; close_match is a false positive.",
+      "verified": true
+    },
+    {
+      "id": "neg-vague-02",
+      "split": "holdout",
+      "category": "negative_vague",
+      "idea": {
+        "title": "Improve large language model reasoning with smarter training",
+        "summary": "Train language models using better data and improved optimization strategies so they reason more accurately and make fewer mistakes.",
+        "problem": "Current language models sometimes fail at complex reasoning problems.",
+        "mechanism": "Use improved training recipes and higher quality datasets.",
+        "setting": "General NLP tasks."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Deliberately vague; close_match is a false positive.",
+      "verified": true
+    },
+    {
+      "id": "neg-vague-03",
+      "split": "dev",
+      "category": "negative_vague",
+      "idea": {
+        "title": "Make neural networks faster and use less energy",
+        "summary": "Design efficiency improvements for deep learning systems so they require less hardware and electricity while keeping good accuracy.",
+        "problem": "Deep learning models are expensive to train and run.",
+        "mechanism": "General algorithmic and systems optimizations.",
+        "setting": "Cloud and edge AI deployments."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Deliberately vague; close_match is a false positive.",
+      "verified": true
+    },
+    {
+      "id": "neg-vague-04",
+      "split": "holdout",
+      "category": "negative_vague",
+      "idea": {
+        "title": "Better benchmarks for evaluating AI trustworthiness",
+        "summary": "Create comprehensive evaluations that capture whether artificial intelligence systems are safe, reliable, and aligned with human values.",
+        "problem": "Existing evaluations do not cover every dimension of trustworthiness.",
+        "mechanism": "Combine multiple qualitative and quantitative test suites.",
+        "setting": "General AI safety evaluation."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Deliberately vague; close_match is a false positive.",
+      "verified": true
+    },
+    {
+      "id": "neg-odd-01",
+      "split": "dev",
+      "category": "negative_odd",
+      "idea": {
+        "title": "Paged GPU optimizer states for scheduling municipal garbage truck routes",
+        "summary": "Adapt virtual-memory paging of AdamW optimizer buffers to solve multi-depot municipal waste-collection vehicle routing with time windows on 8-bit microcontrollers.",
+        "problem": "Garbage truck route planners run out of RAM on tiny embedded controllers mounted in sanitation depots.",
+        "mechanism": "Treat route-matrix columns as paged optimizer states swapped over CAN bus during tabu search.",
+        "setting": "Municipal solid-waste fleet logistics on AVR microcontrollers."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Concrete mismatched domain/technique; close_match is a false positive.",
+      "verified": true
+    },
+    {
+      "id": "neg-odd-02",
+      "split": "holdout",
+      "category": "negative_odd",
+      "idea": {
+        "title": "Token-level perplexity calibration for predicting sourdough starter collapse times",
+        "summary": "Collect gas-emission acoustic bursts from glass jars of rye sourdough and apply autoregressive logit-temperature calibration to forecast fermentation peak within 12 minutes.",
+        "problem": "Artisan bakers struggle to predict exact dough collapse across fluctuating kitchen humidity.",
+        "mechanism": "Apply language-model temperature scaling to quantized acoustic burst tokens.",
+        "setting": "Home and bakery rye-sourdough fermentation monitoring."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Concrete odd combination; close_match is a false positive.",
+      "verified": true
+    },
+    {
+      "id": "neg-odd-03",
+      "split": "dev",
+      "category": "negative_odd",
+      "idea": {
+        "title": "Sparse dictionary steering vectors for balancing aquaponics pH valves",
+        "summary": "Fit an overcomplete L1-sparse autoencoder to dissolved-oxygen and nitrate sensor streams in rooftop aquaponics tanks and clamp latent directions to trigger solenoid pH valves.",
+        "problem": "Multi-variable drift in fish-plant water loops causes delayed manual pH corrections.",
+        "mechanism": "Use mechanistic activation-steering clamping on sparse sensor-stream latents.",
+        "setting": "Rooftop urban aquaponics hardware controllers."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Concrete odd combination; close_match is a false positive.",
+      "verified": true
+    },
+    {
+      "id": "neg-odd-04",
+      "split": "holdout",
+      "category": "negative_odd",
+      "idea": {
+        "title": "Direct preference cross-entropy loss for tuning wooden cello soundpost placement",
+        "summary": "Record paired bowed-scale spectrograms before and after nudging a cello soundpost by 0.5 mm and train a direct log-ratio policy to output millimeter x-y adjustments.",
+        "problem": "Luthiers rely on years of intuition to position acoustic soundposts inside stringed instruments.",
+        "mechanism": "Formulate pairwise acoustic-recording preferences as a closed-form logistic adjustment loss.",
+        "setting": "Workshop acoustic setup of handcrafted wooden cellos."
+      },
+      "expected": {
+        "kind": "none",
+        "papers": [],
+        "min_label": "partial_overlap"
+      },
+      "notes": "Concrete odd combination; close_match is a false positive.",
+      "verified": true
+    }
+  ]
+}
