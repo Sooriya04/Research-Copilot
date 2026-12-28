@@ -354,6 +354,7 @@ export default function LitGraphView() {
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
 
   const {
+    theme,
     activeWorkspace,
     searchResults,
     litGraphData,
@@ -361,6 +362,7 @@ export default function LitGraphView() {
     litGraphTarget,
     setLitGraphTarget,
   } = useApp();
+  const isDark = theme === 'dark';
 
   const [graphData, setGraphData] = useState(() => {
     if (!litGraphData) return null;
@@ -624,7 +626,7 @@ export default function LitGraphView() {
     setHighlightLinks(new Set());
   }, []);
 
-  // Custom canvas node painter (Light Theme)
+  // Custom canvas node painter (Theme-aware)
   const paintNode = useCallback(
     (node, ctx, globalScale) => {
       const r = node.radius || 8;
@@ -644,7 +646,7 @@ export default function LitGraphView() {
         ctx.shadowColor = 'rgba(99, 102, 241, 0.6)'; // Indigo glow
         ctx.shadowBlur = 14;
       } else {
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.12)';
+        ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(0, 0, 0, 0.12)';
         ctx.shadowBlur = 4;
       }
 
@@ -654,15 +656,15 @@ export default function LitGraphView() {
       ctx.fillStyle = node.color || '#94a3b8';
       ctx.fill();
 
-      // Border outline (Darker for light theme)
+      // Border outline (Theme-aware)
       ctx.lineWidth = node.isSeed ? 3 : isSelected ? 2.5 : isHovered ? 2 : 1;
       ctx.strokeStyle = node.isSeed
-        ? '#d97706' // Darker amber
+        ? (isDark ? '#fbbf24' : '#d97706')
         : isSelected
-        ? '#1e293b' // Slate 800
+        ? (isDark ? '#f4f4f5' : '#1e293b')
         : isHovered
-        ? '#4f46e5' // Indigo 600
-        : 'rgba(0, 0, 0, 0.2)';
+        ? (isDark ? '#818cf8' : '#4f46e5')
+        : (isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.2)');
       ctx.stroke();
 
       ctx.shadowBlur = 0;
@@ -681,9 +683,9 @@ export default function LitGraphView() {
 
         const labelY = node.y + r + 4 / globalScale;
 
-        // Subtle pill background for label readability (Light theme)
+        // Subtle pill background for label readability (Theme-aware)
         const textWidth = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.fillStyle = isDark ? 'rgba(24, 24, 27, 0.9)' : 'rgba(255, 255, 255, 0.92)';
         ctx.beginPath();
         const padding = 2.5 / globalScale;
         ctx.roundRect(
@@ -695,21 +697,25 @@ export default function LitGraphView() {
         );
         ctx.fill();
 
-        ctx.strokeStyle = 'rgba(203, 213, 225, 0.7)';
+        ctx.strokeStyle = isDark ? 'rgba(63, 63, 70, 0.85)' : 'rgba(203, 213, 225, 0.7)';
         ctx.lineWidth = 0.5 / globalScale;
         ctx.stroke();
 
-        // Text fill (Dark text)
-        ctx.fillStyle = node.isSeed ? '#b45309' : (isSelected || isHovered ? '#0f172a' : '#334155');
+        // Text fill (Theme-aware)
+        ctx.fillStyle = node.isSeed
+          ? (isDark ? '#fbbf24' : '#b45309')
+          : (isSelected || isHovered
+            ? (isDark ? '#fafafa' : '#0f172a')
+            : (isDark ? '#d4d4d8' : '#334155'));
         ctx.fillText(label, node.x, labelY);
       }
 
       ctx.restore();
     },
-    [highlightNodes, selectedNode, hoverNode]
+    [highlightNodes, selectedNode, hoverNode, isDark]
   );
 
-  // Custom link painter (Light Theme)
+  // Custom link painter (Theme-aware)
   const paintLink = useCallback(
     (link, ctx) => {
       const src = link.source;
@@ -720,10 +726,14 @@ export default function LitGraphView() {
       const isFocused = highlightLinks.has(link);
 
       ctx.save();
-      ctx.globalAlpha = isHighlighted ? (isFocused ? 0.95 : Math.max(0.35, (link.weight || 0.3) * 0.9)) : 0.05;
+      ctx.globalAlpha = isHighlighted ? (isFocused ? 0.95 : Math.max(0.32, (link.weight || 0.3) * 0.85)) : 0.06;
       
       // High contrast edges
-      ctx.strokeStyle = isFocused ? '#4f46e5' : (link.weight > 0.3 ? '#6366f1' : '#94a3b8');
+      ctx.strokeStyle = isFocused
+        ? (isDark ? '#818cf8' : '#4f46e5')
+        : (link.weight > 0.3
+          ? (isDark ? '#6366f1' : '#6366f1')
+          : (isDark ? '#52525b' : '#94a3b8'));
       ctx.lineWidth = isFocused ? 2.5 : Math.max(1.2, (link.weight || 0.25) * 2.8);
       ctx.beginPath();
       ctx.moveTo(src.x, src.y);
@@ -731,7 +741,7 @@ export default function LitGraphView() {
       ctx.stroke();
       ctx.restore();
     },
-    [highlightLinks]
+    [highlightLinks, isDark]
   );
 
   // Configure custom D3 physics forces on data update
@@ -803,7 +813,15 @@ export default function LitGraphView() {
       </div>
 
       {error && (
-        <div style={{ padding: '10px 14px', background: '#fef2f2', borderBottom: '1px solid #fecaca', color: '#dc2626', fontSize: 13 }}>
+        <div
+          style={{
+            padding: '10px 14px',
+            background: isDark ? 'rgba(220, 38, 38, 0.14)' : '#fef2f2',
+            borderBottom: `1px solid ${isDark ? 'rgba(248, 113, 113, 0.3)' : '#fecaca'}`,
+            color: isDark ? '#fca5a5' : '#dc2626',
+            fontSize: 13,
+          }}
+        >
           {error}
         </div>
       )}
@@ -812,7 +830,7 @@ export default function LitGraphView() {
       <div style={{ flex: 1, display: 'flex', overflow: 'hidden', position: 'relative' }}>
 
         {/* Graph Canvas */}
-        <div ref={containerRef} style={{ flex: 1, position: 'relative', overflow: 'hidden', background: '#f8fafc' }}>
+        <div ref={containerRef} style={{ flex: 1, position: 'relative', overflow: 'hidden', background: isDark ? '#0f0f12' : '#f8fafc' }}>
           {filteredGraph && (
             <ForceGraph2D
               ref={fgRef}
@@ -822,7 +840,7 @@ export default function LitGraphView() {
               nodeId="id"
               linkSource="source"
               linkTarget="target"
-              backgroundColor="#f8fafc"
+              backgroundColor={isDark ? '#0f0f12' : '#f8fafc'}
               nodeCanvasObject={paintNode}
               nodeCanvasObjectMode={() => 'replace'}
               linkCanvasObjectMode={() => 'replace'}
