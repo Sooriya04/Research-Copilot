@@ -18,7 +18,6 @@ const PaperReaderView = lazy(() => import('./views/PaperReaderView'));
 const ChatView = lazy(() => import('./views/ChatView'));
 const CreateView = lazy(() => import('./views/CreateView'));
 const BenchmarksView = lazy(() => import('./views/BenchmarksView'));
-const ManuscriptView = lazy(() => import('./views/ManuscriptView'));
 const WorkspacesView = lazy(() => import('./views/WorkspacesView'));
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const SettingsView = lazy(() => import('./views/SettingsView'));
@@ -115,7 +114,6 @@ export default function App() {
               <Route path="/litgraph" element={<LitGraphView />} />
               <Route path="/pdf-inspector" element={<PaperReaderView />} />
               <Route path="/experiment-studio" element={<BenchmarksView />} />
-              <Route path="/manuscript" element={<ManuscriptView />} />
               <Route path="/research-gaps" element={<Navigate to="/ideas" replace />} />
               <Route path="/settings" element={<SettingsView />} />
               <Route path="*" element={<OverviewView />} />

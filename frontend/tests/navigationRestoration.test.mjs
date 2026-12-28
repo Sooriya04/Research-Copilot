@@ -29,7 +29,7 @@ test('Primary navigation preserves 5 destinations and required secondary childre
   );
   assert.deepEqual(
     byKey.analysis.children.map((c) => c.to),
-    ['/analysis', '/ideas', '/compare', '/knowledge-graph', '/experiment-studio', '/manuscript', '/pdf-inspector']
+    ['/analysis', '/ideas', '/compare', '/knowledge-graph', '/experiment-studio', '/pdf-inspector']
   );
 });
 
@@ -45,10 +45,10 @@ test('Auto-expansion and active highlighting work for nested and legacy routes',
   // Research Analysis -> Paper Reader (including /pdf-inspector/:id)
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector/arxiv-123'), ['analysis']);
   assert.equal(isNavItemActive(byKey.analysis, '/pdf-inspector/arxiv-123'), true);
-  assert.equal(isChildNavActive(byKey.analysis.children[6], '/pdf-inspector/arxiv-123'), true);
+  assert.equal(isChildNavActive(byKey.analysis.children[5], '/pdf-inspector/arxiv-123'), true);
 
-  // Research Analysis -> legacy aliases (/matrix, /novelty-studio, /research-gaps, /experiment-studio, /manuscript)
-  for (const legacyPath of ['/matrix', '/paper-comparison', '/novelty-studio', '/research-gaps', '/knowledge-graph', '/experiment-studio', '/manuscript']) {
+  // Research Analysis -> legacy aliases (/matrix, /novelty-studio, /research-gaps, /experiment-studio)
+  for (const legacyPath of ['/matrix', '/paper-comparison', '/novelty-studio', '/research-gaps', '/knowledge-graph', '/experiment-studio']) {
     assert.deepEqual(getExpandedParentKeys(legacyPath), ['analysis']);
     assert.equal(isNavItemActive(byKey.analysis, legacyPath), true);
   }
@@ -71,7 +71,6 @@ test('CommandPaletteModal exposes all major features without duplicates', () => 
   for (const expected of [
     'import papers',
     'paper comparison',
-    'manuscript',
     'litgraph',
     'knowledge graph',
     'benchmarks',

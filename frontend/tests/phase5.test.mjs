@@ -16,13 +16,7 @@ test('App.jsx registers /ideas, /analysis, and novelty redirects while preservin
     'path="/paper-comparison" element={<PaperComparisonView />}',
     'path="/knowledge-graph" element={<KnowledgeGraphView />}',
     'path="/experiment-studio" element={<BenchmarksView />}',
-    'path="/manuscript" element={<ManuscriptView />}',
   ]) {
     assert.ok(appSrc.includes(legacy), `Missing legacy route: ${legacy}`);
   }
-});
-
-test('ManuscriptView clearly communicates Coming Soon placeholder status', () => {
-  const msSrc = fs.readFileSync(path.resolve('src/views/ManuscriptView.jsx'), 'utf8');
-  assert.ok(msSrc.includes('Coming Soon'));
 });

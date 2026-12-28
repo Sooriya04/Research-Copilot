@@ -137,5 +137,4 @@ test('Sidebar navigation exposes 5 primary destinations and preserves legacy rou
   assert.equal(isNavItemActive(byKey.analysis, '/compare'), true);
   assert.equal(isNavItemActive(byKey.analysis, '/knowledge-graph'), true);
   assert.equal(isNavItemActive(byKey.analysis, '/experiment-studio'), true);
-  assert.equal(isNavItemActive(byKey.analysis, '/manuscript'), true);
 });

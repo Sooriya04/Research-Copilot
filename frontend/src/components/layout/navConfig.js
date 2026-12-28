@@ -45,7 +45,6 @@ export const PRIMARY_NAV_ITEMS = [
       '/paper-comparison',
       '/knowledge-graph',
       '/experiment-studio',
-      '/manuscript',
       '/pdf-inspector',
       '/analysis',
       '/ideas',
@@ -80,12 +79,6 @@ export const PRIMARY_NAV_ITEMS = [
         to: '/experiment-studio',
         label: 'Benchmarks & Experiment Studio',
         matchPaths: ['/experiment-studio'],
-      },
-      {
-        key: 'manuscript',
-        to: '/manuscript',
-        label: 'Manuscript',
-        matchPaths: ['/manuscript'],
       },
       {
         key: 'pdf-inspector',
@@ -156,7 +149,6 @@ export const COMMAND_PALETTE_ITEMS = [
     label: 'Benchmarks & Experiment Studio',
     keywords: 'sota leaderboard reproduction code audit',
   },
-  { key: 'manuscript', to: '/manuscript', label: 'Manuscript', keywords: 'latex draft paper' },
   { key: 'settings', to: '/settings', label: 'Settings', keywords: 'providers api keys models' },
 ];
 

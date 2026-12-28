@@ -91,7 +91,6 @@ test('Phase 6: All 21 required routes & aliases are registered in App.jsx and ma
     '/knowledge-graph',
     '/litgraph',
     '/experiment-studio',
-    '/manuscript',
     '/chat',
     '/settings',
   ];
@@ -111,7 +110,7 @@ test('Phase 6: All 21 required routes & aliases are registered in App.jsx and ma
   );
   assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/ideas', '/chat', '/library']);
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector'), ['analysis']);
-  assert.ok(COMMAND_PALETTE_ITEMS.length >= 13);
+  assert.ok(COMMAND_PALETTE_ITEMS.length >= 12);
 });
 
 test('Ponytail audit fixes: getPaperIdentity prefers library_paper_id and frontend guards hold', () => {
