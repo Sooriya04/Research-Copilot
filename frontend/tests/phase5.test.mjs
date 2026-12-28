@@ -11,9 +11,9 @@ test('App.jsx registers /ideas, /analysis, and novelty redirects while preservin
 
   for (const legacy of [
     'path="/novelty-studio" element={<Navigate to="/ideas" replace />}',
-    'path="/compare" element={<PaperComparisonView />}',
-    'path="/matrix" element={<Navigate to="/compare" replace />}',
-    'path="/paper-comparison" element={<Navigate to="/compare" replace />}',
+    'path="/compare" element={<Navigate to="/analysis" replace />}',
+    'path="/matrix" element={<Navigate to="/analysis" replace />}',
+    'path="/paper-comparison" element={<Navigate to="/analysis" replace />}',
     'path="/knowledge-graph" element={<KnowledgeGraphView />}',
     'path="/experiment-studio" element={<BenchmarksView />}',
   ]) {

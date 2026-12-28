@@ -55,6 +55,7 @@ class Settings(BaseSettings):
     rag_top_k: int = 5
     rag_chunk_size: int = 800
     rag_chunk_overlap: int = 150
+    retrieval_mode: str = "full_text"  # "full_text" | "abstract_only"
     rag_index_cache_mb: int = 256
     rag_warm_max_papers: int = 40
     rag_backfill_batch: int = 200

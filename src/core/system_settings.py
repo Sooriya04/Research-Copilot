@@ -122,6 +122,15 @@ SYSTEM_SETTING_SPECS: Dict[str, Dict[str, Any]] = {
         "description": "Character overlap between adjacent chunks to preserve cross-boundary context.",
         "placeholder": "150",
     },
+    "retrieval_mode": {
+        "category": "rag",
+        "type": "string",
+        "sensitive": False,
+        "default": "full_text",
+        "label": "Retrieval Content Mode",
+        "description": "Full text downloads and chunks PDFs (falling back to abstract if no PDF exists). Abstract only skips PDF downloads and uses abstracts everywhere.",
+        "options": ["full_text", "abstract_only"],
+    },
 
     # Infrastructure & Cache
     "redis_enabled": {

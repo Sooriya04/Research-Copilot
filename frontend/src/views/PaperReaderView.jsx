@@ -29,7 +29,6 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import PaperReaderSidebar from '../components/reader/PaperReaderSidebar';
 import { EvidenceHighlightBanner } from '../components/reader/EvidenceDrawer';
 import {
   convertPdfToHtmlPages,
@@ -164,7 +163,6 @@ export default function PaperReaderView() {
   const [resolvingPdf, setResolvingPdf] = useState(false);
   const [currentDoc, setCurrentDoc] = useState(null);
   const [errorMessage, setErrorMessage] = useState(null);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   // Document Controls
   const [currentPage, setCurrentPage] = useState(1);
@@ -876,16 +874,6 @@ export default function PaperReaderView() {
                 Research Paper Reader
               </span>
             </div>
-            <div className="reader-header-right">
-              <button
-                type="button"
-                className={`reader-topbar-btn ${sidebarOpen ? 'active' : ''}`}
-                onClick={() => setSidebarOpen((v) => !v)}
-              >
-                <Sparkles size={13} />
-                <span>AI Assistant</span>
-              </button>
-            </div>
           </header>
 
           {/* Reading Desk */}
@@ -1035,13 +1023,6 @@ export default function PaperReaderView() {
             </div>
           </div>
         </div>
-
-        {sidebarOpen && (
-          <PaperReaderSidebar
-            paper={null}
-            onClose={() => setSidebarOpen(false)}
-          />
-        )}
       </div>
     );
   }
@@ -1452,22 +1433,6 @@ export default function PaperReaderView() {
                   </div>
                 )}
               </div>
-
-              {/* AI Copilot Toggle */}
-              <button
-                type="button"
-                className={`reader-topbar-btn ${sidebarOpen ? 'active' : ''}`}
-                onClick={() => setSidebarOpen((v) => !v)}
-                title={sidebarOpen ? 'Hide Assistant' : 'Open Assistant'}
-                style={{
-                  background: sidebarOpen ? 'rgba(99, 102, 241, 0.12)' : 'transparent',
-                  color: sidebarOpen ? 'var(--accent-violet, #6366f1)' : 'var(--text-secondary)',
-                  fontWeight: 600,
-                }}
-              >
-                <Sparkles size={13} />
-                <span>Assistant</span>
-              </button>
             </div>
           </header>
         )}
@@ -1525,11 +1490,7 @@ export default function PaperReaderView() {
           {activeHighlight && (
             <EvidenceHighlightBanner
               highlight={activeHighlight}
-              onBackToAnswer={() => {
-                setSidebarOpen(true);
-                const el = document.querySelector('.reader-assistant-panel');
-                el?.scrollIntoView({ behavior: 'smooth' });
-              }}
+              onBackToAnswer={() => setActiveHighlight(null)}
               onDismiss={() => setActiveHighlight(null)}
             />
           )}
@@ -1740,21 +1701,6 @@ export default function PaperReaderView() {
           )}
         </div>
       </div>
-
-      {/* ── 4. Right Assistant Panel ── */}
-      {sidebarOpen && !isZenMode && (
-        <PaperReaderSidebar
-          paper={currentDoc}
-          onClose={() => setSidebarOpen(false)}
-          onJumpToPage={(p) => handleJumpToPage(p)}
-          onClearContext={() => {
-            setCurrentDoc(null);
-            setConvertedPages([]);
-            setActiveHighlight(null);
-          }}
-          onHighlightEvidence={handleHighlightEvidence}
-        />
-      )}
 
       {/* ── 5. Paper Metadata & Abstract Modal ── */}
       {showMetadataModal && (

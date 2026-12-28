@@ -525,6 +525,34 @@ class IngestRunner:
                         queued=False,
                     )
 
+                # When global retrieval_mode is abstract_only, skip PDF download/chunking/embedding
+                if str(getattr(settings, "retrieval_mode", "full_text") or "full_text") == "abstract_only" and not force:
+                    if row is None:
+                        row = PaperIngestionModel(
+                            paper_id=canonical_id,
+                            status="abstract_only",
+                            stage=None,
+                            progress=100,
+                            chunk_count=0,
+                            page_count=0,
+                            error_code="abstract_only_mode",
+                            error_message="Skipped PDF download because retrieval mode is set to abstract_only.",
+                            graph_state="skipped",
+                            finished_at=utcnow(),
+                            requested_by_workspace_id=workspace_id,
+                        )
+                        db.add(row)
+                    else:
+                        row.status = "abstract_only"
+                        row.stage = None
+                        row.progress = 100
+                        row.error_code = "abstract_only_mode"
+                        row.error_message = "Skipped PDF download because retrieval mode is set to abstract_only."
+                        row.graph_state = "skipped"
+                        row.finished_at = utcnow()
+                    await db.commit()
+                    return format_ingest_item(raw_id, canonical_id, row, queued=False)
+
                 if self._queue.qsize() >= self.max_queue_size:
                     raise IngestQueueFullError(f"Ingestion queue is full ({self.max_queue_size}).")
 

@@ -107,7 +107,7 @@ const CATEGORY_KEYS = {
     'europepmc_base_url',
   ],
   rag: ['embedding_provider', 'embedding_model', 'embedding_dim'],
-  retrieval: ['rag_top_k', 'rag_chunk_size', 'rag_chunk_overlap', 'default_rank_limit'],
+  retrieval: ['retrieval_mode', 'rag_top_k', 'rag_chunk_size', 'rag_chunk_overlap', 'default_rank_limit'],
   agents: ['default_llm_provider', 'max_loop_iterations'],
   infrastructure: [
     'redis_enabled',
@@ -147,6 +147,7 @@ const FALLBACK_SETTING_SPECS = [
   { key: 'rag_top_k', category: 'rag', type: 'int', sensitive: false, default: 5, label: 'RAG Top-K Chunks', description: 'Maximum number of most-relevant semantic text passages retrieved per query.', placeholder: '5' },
   { key: 'rag_chunk_size', category: 'rag', type: 'int', sensitive: false, default: 800, label: 'Text Chunk Size (chars)', description: 'Character length of individual document chunks indexed into the vector store.', placeholder: '800' },
   { key: 'rag_chunk_overlap', category: 'rag', type: 'int', sensitive: false, default: 150, label: 'Chunk Overlap (chars)', description: 'Character overlap between adjacent chunks to preserve cross-boundary context.', placeholder: '150' },
+  { key: 'retrieval_mode', category: 'rag', type: 'string', sensitive: false, default: 'full_text', label: 'Retrieval Content Mode', description: 'Full text downloads and chunks PDFs (falling back to abstract if no PDF exists). Abstract only skips PDF downloads and uses abstracts everywhere.', options: ['full_text', 'abstract_only'] },
   { key: 'default_llm_provider', category: 'reasoning', type: 'string', sensitive: false, default: 'ollama', label: 'Global Default LLM Provider', description: 'Default engine invoked for paper synthesis, novelty analysis, and autonomous planning.', options: ['ollama', 'vllm', 'lmstudio', 'gemini', 'groq', 'openrouter', 'openai', 'nvidia', 'deepseek', 'agy'] },
   { key: 'max_loop_iterations', category: 'reasoning', type: 'int', sensitive: false, default: 10, label: 'Max Multi-Agent Loop Iterations', description: 'Safety threshold preventing unbounded recursive reasoning during deep research runs.', placeholder: '10' },
   { key: 'default_rank_limit', category: 'reasoning', type: 'int', sensitive: false, default: 25, label: 'Default Ranking Limit', description: 'Number of candidate literature papers scored during cross-encoder ranking passes.', placeholder: '25' },
