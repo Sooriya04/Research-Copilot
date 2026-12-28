@@ -44,11 +44,18 @@ def _get_host_sem(host: str) -> asyncio.Semaphore:
     return sem
 
 
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+
+
 def _is_forbidden_ip(ip_str: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return True
+    # Unwrap RFC 6052 NAT64/DNS64 well-known prefix (64:ff9b::/96) so public IPv4
+    # destinations work on NAT64 networks while still blocking private/metadata IPs.
+    if isinstance(addr, ipaddress.IPv6Address) and addr in _NAT64_PREFIX:
+        addr = ipaddress.IPv4Address(addr.packed[-4:])
     if addr.is_loopback or addr.is_private or addr.is_link_local or addr.is_multicast or addr.is_reserved or addr.is_unspecified:
         return True
     # Explicitly guard cloud metadata IPv4 (covered by link-local, kept explicit for clarity)

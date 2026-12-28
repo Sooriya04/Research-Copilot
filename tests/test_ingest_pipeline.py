@@ -82,6 +82,22 @@ async def test_safe_fetch_ssrf_and_guards():
     with pytest.raises(IngestError):
         await safe_fetch_pdf("https://evil.example/paper.pdf", resolver=private_dns)
 
+    # NAT64/DNS64 (64:ff9b::/96): public embedded IPv4 allowed, private/metadata blocked
+    async def nat64_public_dns(host: str):
+        return ["64:ff9b::9765:832a"]  # 151.101.131.42
+
+    async def nat64_private_dns(host: str):
+        return ["64:ff9b::a9fe:a9fe"]  # 169.254.169.254
+
+    def ok_pdf_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"%PDF-1.4\nhello")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(ok_pdf_handler)) as client:
+        data, _ = await safe_fetch_pdf("https://arxiv.org/pdf/2404.06395.pdf", client=client, resolver=nat64_public_dns)
+        assert data.startswith(b"%PDF")
+        with pytest.raises(IngestError):
+            await safe_fetch_pdf("https://evil.example/meta.pdf", client=client, resolver=nat64_private_dns)
+
     # Redirect to private IP blocked
     def redirect_to_meta(request: httpx.Request) -> httpx.Response:
         return httpx.Response(302, headers={"Location": "http://169.254.169.254/secret"})
