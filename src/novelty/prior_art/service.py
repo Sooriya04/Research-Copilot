@@ -76,6 +76,7 @@ async def _run_search_for_idea(
     exclude_ids: Optional[Iterable[str]],
     max_candidates: int,
     source_cache: Optional[Any],
+    trace: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Any], List[CoverageSource], int, int, float]:
     t0 = time.perf_counter()
     main_res = await search_prior_art(
@@ -115,7 +116,12 @@ async def _run_search_for_idea(
         recent_months=recent_months,
     )
     ms = round((time.perf_counter() - t0) * 1000.0, 1)
-    return candidates, list(by_src.values()), len(merged_raw), recent_seen, ms
+    cov_list = list(by_src.values())
+    if trace is not None:
+        trace["merged_papers"] = [p.model_dump() for p in merged_raw]
+        trace["candidates"] = [c.model_dump() for c in candidates]
+        trace["sources"] = [s.model_dump() for s in cov_list]
+    return candidates, cov_list, len(merged_raw), recent_seen, ms
 
 
 async def check_idea_with_timings(
@@ -133,6 +139,7 @@ async def check_idea_with_timings(
     check_cache: Optional[PriorArtCheckCache] = None,
     source_cache: Optional[Any] = None,
     rate_retry_delay_s: float = 3.0,
+    trace: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Verdict, Dict[str, Any]]:
     """Run full prior-art check for a single idea returning (Verdict, timings)."""
     t_start = time.perf_counter()
@@ -154,6 +161,8 @@ async def check_idea_with_timings(
         caveats.append("queries written without LLM")
 
     await _safe_emit(on_event, "queries", {"queries": queries})
+    if trace is not None:
+        trace["queries"] = list(queries)
     await _safe_emit(on_event, "status", {"stage": "searching", "message": "Searching prior art"})
 
     candidates, cov_sources, papers_searched, recent_seen, search_ms = await _run_search_for_idea(
@@ -164,6 +173,7 @@ async def check_idea_with_timings(
         exclude_ids=exclude_ids,
         max_candidates=max_candidates,
         source_cache=source_cache,
+        trace=trace,
     )
     await _safe_emit(
         on_event,
@@ -216,6 +226,9 @@ async def check_idea_with_timings(
             coverage=cov,
             judge_failed=(j_err is not None),
         )
+        if trace is not None:
+            trace["judgements"] = [j.model_dump() for j in judgements]
+            trace["judge_failed"] = j_err is not None
         return verdict.model_dump(), (j_err is None)
 
     cached_payload, was_cached = await eff_cache.get_or_fetch(
@@ -224,6 +237,8 @@ async def check_idea_with_timings(
         fetcher=_compute_and_build,
     )
     verdict = Verdict(**cached_payload)
+    if trace is not None:
+        trace["verdict"] = cached_payload
     total_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
 
     timings = {
