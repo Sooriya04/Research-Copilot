@@ -245,7 +245,7 @@ class GroqProvider(BaseLLMProvider):
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         payload = {
             "model": model or self.default_model,
-            "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
+            "messages": [m.model_dump() if hasattr(m, "model_dump") else dict(m) for m in messages],
             "temperature": 0.7 if temperature is None else temperature,
         }
         if kwargs.get("max_tokens") is not None:
@@ -259,7 +259,7 @@ class GroqProvider(BaseLLMProvider):
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         payload = {
             "model": model or self.default_model,
-            "messages": [m.dict() if hasattr(m, "dict") else dict(m) for m in messages],
+            "messages": [m.model_dump() if hasattr(m, "model_dump") else dict(m) for m in messages],
             "temperature": 0.7 if temperature is None else temperature,
         }
         if kwargs.get("max_tokens") is not None:

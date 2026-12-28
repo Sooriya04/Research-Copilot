@@ -345,29 +345,7 @@ async def check_ideas(
         rate_retry_delay_s=rate_retry_delay_s,
     )
 
-    search_results = []
-    for idx, idea in enumerate(ideas):
-        iid = (idea.id or f"idea_{idx + 1}").strip()
-        qs = q_map.get(iid) or []
-        await _safe_emit_idea(on_idea, iid, "queries", {"queries": qs})
-        await _safe_emit_idea(on_idea, iid, "searching", {"message": "Searching prior art"})
-        sr = await _run_search_for_idea(
-            idea,
-            qs,
-            sources=sources,
-            recent_months=recent_months,
-            exclude_ids=exclude_ids,
-            max_candidates=max_candidates,
-            source_cache=source_cache,
-        )
-        candidates, cov_sources, _ps, _rs, _sms = sr
-        await _safe_emit_idea(
-            on_idea,
-            iid,
-            "candidates",
-            {"count": len(candidates), "sources": [s.model_dump() for s in cov_sources]},
-        )
-        search_results.append((iid, idea, qs, sr))
+    tasks: List[Tuple[str, asyncio.Task[Verdict]]] = []
 
     async def _judge_one(iid: str, idea: IdeaInput, qs: List[str], sr: Any) -> Verdict:
         candidates, cov_sources, papers_searched, recent_seen, _sms = sr
@@ -407,12 +385,32 @@ async def check_ideas(
         payload, _was_cached = await eff_cache.get_or_fetch(ckey, force=force, fetcher=_compute)
         return Verdict(**payload)
 
-    tasks = [
-        asyncio.create_task(_judge_one(iid, idea, qs, sr))
-        for iid, idea, qs, sr in search_results
-    ]
+    for idx, idea in enumerate(ideas):
+        iid = (idea.id or f"idea_{idx + 1}").strip()
+        qs = q_map.get(iid) or []
+        await _safe_emit_idea(on_idea, iid, "queries", {"queries": qs})
+        await _safe_emit_idea(on_idea, iid, "searching", {"message": "Searching prior art"})
+        sr = await _run_search_for_idea(
+            idea,
+            qs,
+            sources=sources,
+            recent_months=recent_months,
+            exclude_ids=exclude_ids,
+            max_candidates=max_candidates,
+            source_cache=source_cache,
+        )
+        candidates, cov_sources, _ps, _rs, _sms = sr
+        await _safe_emit_idea(
+            on_idea,
+            iid,
+            "candidates",
+            {"count": len(candidates), "sources": [s.model_dump() for s in cov_sources]},
+        )
+        # Start judging immediately so HTTP search overlaps with LLM judging
+        tasks.append((iid, asyncio.create_task(_judge_one(iid, idea, qs, sr))))
+
     verdicts: List[Verdict] = []
-    for (iid, _idea, _qs, _sr), task in zip(search_results, tasks):
+    for iid, task in tasks:
         try:
             v = await task
             verdicts.append(v)

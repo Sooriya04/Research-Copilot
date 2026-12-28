@@ -10,7 +10,7 @@ Tools:
 import asyncio
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import pymupdf as fitz
 from src.core.canonical_models import PaperSummarizeRequest
 from src.core.database import get_db_session

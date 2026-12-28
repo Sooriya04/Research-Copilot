@@ -1,7 +1,7 @@
 import json
 import os
 import time
-from typing import Any, AsyncGenerator, List, Optional
+from typing import Any, AsyncGenerator, Dict, List, Optional
 import httpx
 from src.core.config import settings
 from src.core.logger import logger

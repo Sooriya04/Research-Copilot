@@ -10,7 +10,7 @@ import aiosqlite
 from src.core.logger import logger
 from src.engines.paper_enricher import PaperEnricher
 from src.graph.builder import GraphBuilder
-from src.graph.normalizer import normalize_entity
+from src.graph.normalizer import extract_heuristic_entities, normalize_entity
 from src.graph.schema import (
     MethodNode,
     DatasetNode,
@@ -683,7 +683,7 @@ class GraphSynthesizer:
             for p in papers:
                 pid = p.get("id")
                 t = p.get("title") or ""
-                extracted = extract_heuristic_entities(t, p.get("abstract", ""))
+                extracted = extract_heuristic_entities(f"{t} {p.get('abstract', '')}").get("methods", [])
                 for m in extracted:
                     if not any(x.get("name") == m for x in methods_list):
                         methods_list.append({"name": m, "paper_ids": [pid]})
