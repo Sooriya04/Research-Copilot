@@ -21,6 +21,7 @@ const BenchmarksView = lazy(() => import('./views/BenchmarksView'));
 const WorkspacesView = lazy(() => import('./views/WorkspacesView'));
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const SettingsView = lazy(() => import('./views/SettingsView'));
+const PaperComparisonView = lazy(() => import('./views/PaperComparisonView'));
 const AnalysisView = lazy(() => import('./views/AnalysisView'));
 const ResearchIdeasView = lazy(() => import('./views/ResearchIdeasView'));
 
@@ -103,9 +104,9 @@ export default function App() {
               <Route path="/search" element={<LiteratureSearchView />} />
               <Route path="/search-results" element={<LiteratureResultsView />} />
               <Route path="/knowledge-graph" element={<KnowledgeGraphView />} />
-              <Route path="/compare" element={<Navigate to="/analysis" replace />} />
-              <Route path="/matrix" element={<Navigate to="/analysis" replace />} />
-              <Route path="/paper-comparison" element={<Navigate to="/analysis" replace />} />
+              <Route path="/compare" element={<PaperComparisonView />} />
+              <Route path="/matrix" element={<Navigate to="/compare" replace />} />
+              <Route path="/paper-comparison" element={<Navigate to="/compare" replace />} />
               <Route path="/novelty" element={<Navigate to="/ideas" replace />} />
               <Route path="/analysis" element={<AnalysisView />} />
               <Route path="/ideas" element={<ResearchIdeasView />} />
