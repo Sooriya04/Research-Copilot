@@ -142,11 +142,11 @@ export default function ChatComposer({
   const currentCtxTip = currentCtx
     ? formatContextWindowDisplay(currentCtx.contextWindow, currentCtx.windowSource).tooltip
     : '';
-  const modelPillTooltip = [modelPillText, currentCtxTip, customParamsTip].filter(Boolean).join('\n');
-  const hasCustomParams = Boolean(customParamsTip);
   const modelPillText = selectedProviderId
     ? `${selectedProviderId} · ${selectedModel || 'default'}`
     : 'Select model';
+  const modelPillTooltip = [modelPillText, currentCtxTip, customParamsTip].filter(Boolean).join('\n');
+  const hasCustomParams = Boolean(customParamsTip);
 
   const handleMenuKeyDown = (e, containerRef) => {
     const items = Array.from(containerRef.current?.querySelectorAll('[role="menuitem"]') || []);

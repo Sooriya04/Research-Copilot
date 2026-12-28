@@ -2708,8 +2708,7 @@ export default function KnowledgeGraphView() {
               <div style={{ display: 'flex', borderBottom: '1px solid var(--border-subtle)', marginBottom: 12, paddingBottom: 8, gap: 8, alignItems: 'center' }}>
                 <button
                   type="button"
-                  onClick={() => setInspectorTab('inspector')}
-                  className={`btn btn-sm ${inspectorTab === 'inspector' ? 'btn-primary' : 'btn-secondary'}`}
+                  className="btn btn-sm btn-primary"
                   style={{ fontSize: 12, padding: '4px 10px', display: 'flex', alignItems: 'center', gap: 6 }}
                 >
                   <NetworkIcon size={12} />
