@@ -154,7 +154,8 @@ async def _run_source(
     last_err: Optional[SourceError] = None
     had_ok = False
 
-    for q in queries:
+    async def _run_one_query(q: str) -> None:
+        nonlocal all_cached, last_err, had_ok
         ckey = make_search_cache_key(source.name, q, limit_per_source, year_from)
         params = {"limit": limit_per_source, "year_from": year_from, "from_date": from_date}
         try:
@@ -184,6 +185,8 @@ async def _run_source(
         except Exception as exc:
             last_err = SourceError("unexpected", f"{source.name} error ({type(exc).__name__})", retryable=True)
             breaker.record_failure()
+
+    await asyncio.gather(*(_run_one_query(q) for q in queries))
 
     ms = round((time.perf_counter() - t0) * 1000.0, 1)
     if not had_ok and last_err is not None:

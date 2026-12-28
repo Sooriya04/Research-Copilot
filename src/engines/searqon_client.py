@@ -75,6 +75,7 @@ class SearqonClient:
         limit: int = 5,
         paper_id: Optional[str] = None,
         scrape: bool = False,
+        raise_on_error: bool = False,
     ) -> List[WebSearchResult]:
         """Query Searqon web search service and normalize results.
         
@@ -122,12 +123,18 @@ class SearqonClient:
                     return []
         except httpx.ConnectError:
             logger.warning("[SearqonClient] Searqon offline/unreachable at %s. Continuing with paper RAG.", self.base_url)
+            if raise_on_error:
+                raise
             return []
         except httpx.TimeoutException:
             logger.warning("[SearqonClient] Searqon request timed out after %.1fs for query '%s'", self.timeout, clean_query)
+            if raise_on_error:
+                raise
             return []
         except Exception as e:
             logger.warning("[SearqonClient] Searqon external search error: %s", e)
+            if raise_on_error:
+                raise
             return []
 
         search_latency = round((time.perf_counter() - t0) * 1000, 2)

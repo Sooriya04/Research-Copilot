@@ -79,21 +79,23 @@ async def _run_search_for_idea(
     trace: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Any], List[CoverageSource], int, int, float]:
     t0 = time.perf_counter()
-    main_res = await search_prior_art(
-        queries,
-        source_names=sources,
-        limit_per_source=10,
-        exclude_ids=exclude_ids,
-        cache=source_cache,
-    )
     recent_qs = _pick_recent_queries(queries)
-    recent_res = await search_prior_art(
-        recent_qs,
-        source_names=sources,
-        limit_per_source=10,
-        recent_months=recent_months,
-        exclude_ids=exclude_ids,
-        cache=source_cache,
+    main_res, recent_res = await asyncio.gather(
+        search_prior_art(
+            queries,
+            source_names=sources,
+            limit_per_source=10,
+            exclude_ids=exclude_ids,
+            cache=source_cache,
+        ),
+        search_prior_art(
+            recent_qs,
+            source_names=sources,
+            limit_per_source=10,
+            recent_months=recent_months,
+            exclude_ids=exclude_ids,
+            cache=source_cache,
+        ),
     )
 
     merged_raw = merge_papers(main_res.results + recent_res.results, exclude_ids=exclude_ids)
