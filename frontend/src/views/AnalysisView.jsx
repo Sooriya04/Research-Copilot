@@ -431,15 +431,23 @@ export default function AnalysisView() {
     [activeWsId, setPendingFields, clearPendingField]
   );
 
+  const pendingTargets = useMemo(
+    () =>
+      visiblePaperIds.filter((pid) => {
+        const row = resultsMap[pid];
+        if (!row) return true;
+        const ingestState = ingestStatusMap instanceof Map ? ingestStatusMap.get(pid)?.state : null;
+        if (shouldShowStaleNudge(row, ingestState)) return true;
+        return ANALYSIS_FIELD_KEYS.some((k) => !row.fields?.[k] || row.fields[k].status !== 'done');
+      }),
+    [visiblePaperIds, resultsMap, ingestStatusMap]
+  );
+  const allAlreadyDone = visiblePaperIds.length > 0 && pendingTargets.length === 0;
+
   const handleAnalyzeAll = async () => {
     if (!analysisAvailable || running) return;
-    const targets = visiblePaperIds.filter((pid) => {
-      const row = resultsMap[pid];
-      if (!row) return true;
-      const ingestState = ingestStatusMap instanceof Map ? ingestStatusMap.get(pid)?.state : null;
-      if (shouldShowStaleNudge(row, ingestState)) return true;
-      return ANALYSIS_FIELD_KEYS.some((k) => !row.fields?.[k] || row.fields[k].status !== 'done');
-    });
+    const isForceReanalyze = pendingTargets.length === 0;
+    const targets = isForceReanalyze ? visiblePaperIds : pendingTargets;
     if (targets.length === 0) return;
 
     setFatalError(null);
@@ -456,7 +464,7 @@ export default function AnalysisView() {
       await runConcurrentAnalysis(targets, {
         concurrency: 3,
         signal: ctrl.signal,
-        runOne: (pid, opts) => runOnePaper(pid, { force: false, ...opts }),
+        runOne: (pid, opts) => runOnePaper(pid, { force: isForceReanalyze, ...opts }),
         onPaperStart: (pid) => {
           startedCount += 1;
           const col = visibleColumns.find((c) => c.paperId === pid);
@@ -677,7 +685,15 @@ export default function AnalysisView() {
               disabled={!analysisAvailable}
               onClick={handleAnalyzeAll}
             >
-              <Play size={13} className="analysis-icon-leading" /> Analyze all
+              {allAlreadyDone ? (
+                <>
+                  <RotateCcw size={13} className="analysis-icon-leading" /> Re-analyze all
+                </>
+              ) : (
+                <>
+                  <Play size={13} className="analysis-icon-leading" /> Analyze all
+                </>
+              )}
             </button>
           )}
 
