@@ -34,7 +34,7 @@ export const PRIMARY_NAV_ITEMS = [
   },
   {
     key: 'analysis',
-    to: '/novelty',
+    to: '/ideas',
     label: 'Research Analysis',
     matchPaths: [
       '/novelty',
@@ -52,12 +52,6 @@ export const PRIMARY_NAV_ITEMS = [
     ],
     children: [
       {
-        key: 'novelty',
-        to: '/novelty',
-        label: 'Novelty & Research Gaps',
-        matchPaths: ['/novelty', '/novelty-studio', '/research-gaps'],
-      },
-      {
         key: 'paper-analysis',
         to: '/analysis',
         label: 'Paper Analysis',
@@ -67,7 +61,7 @@ export const PRIMARY_NAV_ITEMS = [
         key: 'research-ideas',
         to: '/ideas',
         label: 'Research Ideas',
-        matchPaths: ['/ideas'],
+        matchPaths: ['/ideas', '/novelty', '/novelty-studio', '/research-gaps'],
       },
       {
         key: 'compare',
@@ -149,10 +143,10 @@ export const COMMAND_PALETTE_ITEMS = [
   { key: 'pdf-inspector', to: '/pdf-inspector', label: 'Paper Reader', keywords: 'pdf inspector read' },
   { key: 'chat', to: '/chat', label: 'Research Chat', keywords: 'ask ai assistant' },
   {
-    key: 'novelty',
-    to: '/novelty?mechanism=gap_realization',
-    label: 'Novelty Studio & Research Gaps',
-    keywords: 'gaps hypotheses proposals',
+    key: 'research-ideas',
+    to: '/ideas',
+    label: 'Research Ideas',
+    keywords: 'novelty gaps hypotheses proposals ideas',
   },
   { key: 'compare', to: '/compare', label: 'Paper Comparison', keywords: 'feature matrix compare' },
   { key: 'knowledge-graph', to: '/knowledge-graph', label: 'Knowledge Graph', keywords: 'graph entities' },

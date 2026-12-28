@@ -110,15 +110,15 @@ export default function App() {
               <Route path="/compare" element={<PaperComparisonView />} />
               <Route path="/matrix" element={<PaperComparisonView />} />
               <Route path="/paper-comparison" element={<PaperComparisonView />} />
-              <Route path="/novelty" element={<ResearchAnalysisView />} />
+              <Route path="/novelty" element={<Navigate to="/ideas" replace />} />
               <Route path="/analysis" element={<AnalysisView />} />
               <Route path="/ideas" element={<ResearchIdeasView />} />
-              <Route path="/novelty-studio" element={<NoveltyStudioView />} />
+              <Route path="/novelty-studio" element={<Navigate to="/ideas" replace />} />
               <Route path="/litgraph" element={<LitGraphView />} />
               <Route path="/pdf-inspector" element={<PaperReaderView />} />
               <Route path="/experiment-studio" element={<BenchmarksView />} />
               <Route path="/manuscript" element={<ManuscriptView />} />
-              <Route path="/research-gaps" element={<Navigate to="/novelty?mechanism=gap_realization" replace />} />
+              <Route path="/research-gaps" element={<Navigate to="/ideas" replace />} />
               <Route path="/settings" element={<SettingsView />} />
               <Route path="*" element={<OverviewView />} />
             </Routes>

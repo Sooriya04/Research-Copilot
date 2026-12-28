@@ -40,13 +40,14 @@ test('ResearchAnalysisView integrates all 5 analysis modules with shared selecte
   assert.ok(src.includes('/library'));
 });
 
-test('App.jsx registers ResearchAnalysisView at /novelty and /analysis while preserving legacy routes', () => {
+test('App.jsx registers /ideas, /analysis, and novelty redirects while preserving legacy routes', () => {
   const appSrc = fs.readFileSync(path.resolve('src/App.jsx'), 'utf8');
-  assert.ok(appSrc.includes('path="/novelty" element={<ResearchAnalysisView />}'));
+  assert.ok(appSrc.includes('path="/novelty" element={<Navigate to="/ideas" replace />}'));
   assert.ok(appSrc.includes('path="/analysis" element={<AnalysisView />}'));
+  assert.ok(appSrc.includes('path="/ideas" element={<ResearchIdeasView />}'));
 
   for (const legacy of [
-    'path="/novelty-studio" element={<NoveltyStudioView />}',
+    'path="/novelty-studio" element={<Navigate to="/ideas" replace />}',
     'path="/compare" element={<PaperComparisonView />}',
     'path="/matrix" element={<PaperComparisonView />}',
     'path="/paper-comparison" element={<PaperComparisonView />}',

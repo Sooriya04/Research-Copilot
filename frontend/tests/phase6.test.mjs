@@ -109,7 +109,7 @@ test('Phase 6: All 21 required routes & aliases are registered in App.jsx and ma
     PRIMARY_NAV_ITEMS.map((i) => i.label),
     ['Home', 'Discover', 'Research Analysis', 'Research Chat', 'Library']
   );
-  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/novelty', '/chat', '/library']);
+  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/ideas', '/chat', '/library']);
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector'), ['analysis']);
   assert.ok(COMMAND_PALETTE_ITEMS.length >= 13);
 });

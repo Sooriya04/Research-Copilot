@@ -29,7 +29,7 @@ test('Primary navigation preserves 5 destinations and required secondary childre
   );
   assert.deepEqual(
     byKey.analysis.children.map((c) => c.to),
-    ['/novelty', '/analysis', '/ideas', '/compare', '/knowledge-graph', '/experiment-studio', '/manuscript', '/pdf-inspector']
+    ['/analysis', '/ideas', '/compare', '/knowledge-graph', '/experiment-studio', '/manuscript', '/pdf-inspector']
   );
 });
 
@@ -45,19 +45,19 @@ test('Auto-expansion and active highlighting work for nested and legacy routes',
   // Research Analysis -> Paper Reader (including /pdf-inspector/:id)
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector/arxiv-123'), ['analysis']);
   assert.equal(isNavItemActive(byKey.analysis, '/pdf-inspector/arxiv-123'), true);
-  assert.equal(isChildNavActive(byKey.analysis.children[7], '/pdf-inspector/arxiv-123'), true);
+  assert.equal(isChildNavActive(byKey.analysis.children[6], '/pdf-inspector/arxiv-123'), true);
 
   // Research Analysis -> legacy aliases (/matrix, /novelty-studio, /research-gaps, /experiment-studio, /manuscript)
   for (const legacyPath of ['/matrix', '/paper-comparison', '/novelty-studio', '/research-gaps', '/knowledge-graph', '/experiment-studio', '/manuscript']) {
     assert.deepEqual(getExpandedParentKeys(legacyPath), ['analysis']);
     assert.equal(isNavItemActive(byKey.analysis, legacyPath), true);
   }
-  assert.equal(isChildNavActive(byKey.analysis.children[3], '/matrix'), true);
-  assert.equal(isChildNavActive(byKey.analysis.children[0], '/research-gaps'), true);
+  assert.equal(isChildNavActive(byKey.analysis.children[2], '/matrix'), true);
+  assert.equal(isChildNavActive(byKey.analysis.children[1], '/research-gaps'), true);
 });
 
 test('Keyboard shortcuts 1-5 align with the 5 primary destinations', () => {
-  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/novelty', '/chat', '/library']);
+  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/ideas', '/chat', '/library']);
   const appSrc = fs.readFileSync(path.resolve('src/App.jsx'), 'utf8');
   assert.ok(appSrc.includes('PRIMARY_SHORTCUT_ROUTES'));
   assert.ok(appSrc.includes("['1', '2', '3', '4', '5']"));
@@ -76,7 +76,7 @@ test('CommandPaletteModal exposes all major features without duplicates', () => 
     'knowledge graph',
     'benchmarks',
     'experiment studio',
-    'research gaps',
+    'research ideas',
   ]) {
     assert.ok(labelsAndKeywords.includes(expected), `Command palette must include "${expected}"`);
   }
