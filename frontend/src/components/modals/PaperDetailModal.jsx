@@ -79,6 +79,10 @@ export default function PaperDetailModal() {
     };
   }, [identifier]);
 
+  useEffect(() => {
+    setSaveFeedback(null);
+  }, [identifier]);
+
   if (!selectedPaper) return null;
 
   const title = selectedPaper.title || 'Untitled Research Paper';
@@ -95,10 +99,6 @@ export default function PaperDetailModal() {
     : typeof rawAuth === 'string'
     ? rawAuth
     : 'Authors listed in publication';
-
-  useEffect(() => {
-    setSaveFeedback(null);
-  }, [identifier]);
 
   const openInReader = () => {
     setActiveReaderPaper(selectedPaper);
