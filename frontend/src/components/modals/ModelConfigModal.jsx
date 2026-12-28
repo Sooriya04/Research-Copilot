@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
-  Server,
   Cpu,
   Key,
   Eye,
@@ -9,19 +8,15 @@ import {
   Check,
   CheckCircle2,
   X,
-  XCircle,
   Trash2,
   ExternalLink,
   RefreshCw,
-  AlertCircle,
   AlertTriangle,
   Plus,
   ChevronDown,
   ChevronRight,
   Sparkles,
   Lock,
-  Globe,
-  Zap,
 } from 'lucide-react';
 
 export const KNOWN_PROVIDER_DEFS = [

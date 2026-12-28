@@ -6,8 +6,6 @@ import {
   Sparkles,
   ArrowRight,
   Upload,
-  Link as LinkIcon,
-  FileText,
   Loader2,
   Check,
   Globe,
@@ -15,8 +13,6 @@ import {
   Library,
   BookOpen,
   Search,
-  ExternalLink,
-  MessageSquare,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 

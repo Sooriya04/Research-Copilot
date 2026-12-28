@@ -16,13 +16,11 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
-  Info,
   BookOpen,
   Users,
   Calendar,
   BarChart2,
   Network,
-  SlidersHorizontal,
   ChevronRight,
   ChevronLeft,
 } from 'lucide-react';

@@ -3,19 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import {
   Upload,
   Globe,
-  DownloadCloud,
   Library,
   BookOpen,
   Search,
-  Sparkles,
   ArrowRight,
   Check,
   Loader2,
-  FileText,
   ExternalLink,
-  MessageSquare,
-  Layers,
-  Zap,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 

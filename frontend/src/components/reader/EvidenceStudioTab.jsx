@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { RefreshCw, Download } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import EvidenceAuditMeter from './evidence/EvidenceAuditMeter';
 import ClaimsLedger from './evidence/ClaimsLedger';
 import FiguresGallery from './evidence/FiguresGallery';

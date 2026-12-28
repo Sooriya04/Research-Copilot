@@ -6,7 +6,6 @@ import {
   X,
   Plus,
   Search,
-  BookOpen,
   ChevronDown,
   ChevronUp,
   Sparkles,

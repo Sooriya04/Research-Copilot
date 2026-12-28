@@ -4,7 +4,6 @@ import {
   FolderKanban,
   Plus,
   Search,
-  Check,
   Trash2,
   Edit2,
   Archive,

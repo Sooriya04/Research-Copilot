@@ -4,7 +4,6 @@ import { Network } from 'vis-network';
 import { syncVisDataSet } from '../utils/visDataSync';
 import {
   Network as NetworkIcon,
-  Table2,
   Columns3,
   RotateCw,
   Maximize2,
@@ -20,27 +19,14 @@ import {
   FileText,
   Layers,
   ArrowRight,
-  SlidersHorizontal,
-  Lightbulb,
   Zap,
-  CheckCircle2,
-  MessageSquare,
   Lock,
   Unlock,
   ZoomIn,
   ZoomOut,
   ChevronUp,
-  ChevronDown,
   PanelRightClose,
   PanelRightOpen,
-  Download,
-  Copy,
-  ExternalLink,
-  AlertTriangle,
-  RefreshCw,
-  Compass,
-  Database,
-  BookOpen,
 } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
