@@ -957,18 +957,24 @@ async def analyze_paper_stream(
     t_start = time.perf_counter()
     yield ("status", {"stage": "reading", "message": "Reading paper"})
 
+    abstract_only_setting = str(getattr(settings, "retrieval_mode", "full_text") or "full_text") == "abstract_only"
     evidence_level, source_fp = await get_paper_chunk_fingerprint(db, canonical_id)
-    has_chunks = evidence_level == "full_text"
+    has_chunks = (not abstract_only_setting) and (evidence_level == "full_text")
 
     if not has_chunks:
         evidence_level = "abstract_only" if (abstract_text or "").strip() else "title_only"
         source_fp = "abstract"
-        await _enqueue_background_ingest_if_allowed(canonical_id, workspace_id)
+        if not abstract_only_setting:
+            await _enqueue_background_ingest_if_allowed(canonical_id, workspace_id)
         yield (
             "status",
             {
                 "stage": "abstract_only",
-                "message": "Full text isn't indexed yet — analyzing from the abstract",
+                "message": (
+                    "Abstract-only retrieval mode is enabled — analyzing from the abstract"
+                    if abstract_only_setting
+                    else "Full text isn't indexed yet — analyzing from the abstract"
+                ),
             },
         )
 

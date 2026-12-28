@@ -210,6 +210,8 @@ async def _maybe_trigger_background_ingest(
     on_status: Optional[Callable[[str, str], Awaitable[None]]],
 ) -> Optional[Dict[str, Any]]:
     """Non-blocking chat self-heal: check in-flight job or fire-and-forget enqueue with 30-min cooldown."""
+    if str(getattr(settings, "retrieval_mode", "full_text") or "full_text") == "abstract_only":
+        return None
     try:
         from src.ingest.runner import get_compact_ingest_info, get_ingest_runner
 
@@ -362,7 +364,7 @@ class PaperRAGService:
                     )
                 effective_pid = single_pid
                 is_abstract_only = False
-            elif resolved.state == "abstract_only":
+            elif resolved.state == "abstract_only" or str(getattr(settings, "retrieval_mode", "full_text") or "full_text") == "abstract_only":
                 effective_pid = resolved.canonical_id
                 paper_title = resolved.title or effective_pid
                 is_abstract_only = True
@@ -658,7 +660,7 @@ class PaperRAGService:
                         if not ok and not title:
                             return pid, None, "Paper not found in library or workspace", "missing", None
                         return pid, title or pid, None, "full_text", None
-                    if resolved.state == "abstract_only":
+                    if resolved.state == "abstract_only" or str(getattr(settings, "retrieval_mode", "full_text") or "full_text") == "abstract_only":
                         abs_len = len((resolved.abstract or "").strip())
                         ev_level = "abstract_only" if abs_len >= 40 else "title_only"
                         return resolved.canonical_id, resolved.title or resolved.canonical_id, None, ev_level, resolved
