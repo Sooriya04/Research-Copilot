@@ -4,7 +4,6 @@ import {
   FolderKanban,
   Plus,
   Search,
-  Check,
   Trash2,
   Edit2,
   Archive,
@@ -21,7 +20,7 @@ export default function WorkspacesView() {
   const navigate = useNavigate();
   const {
     workspaces,
-    setWorkspaces,
+    updateWorkspaceInState,
     activeWorkspace,
     switchWorkspace,
     deleteWorkspace,
@@ -158,7 +157,7 @@ export default function WorkspacesView() {
       });
       if (res.ok) {
         const updated = await res.json();
-        setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+        updateWorkspaceInState(updated);
         if (activeWorkspace?.id === updated.id) {
           switchWorkspace(updated.id);
         }
@@ -180,7 +179,7 @@ export default function WorkspacesView() {
       });
       if (res.ok) {
         const updated = await res.json();
-        setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+        updateWorkspaceInState(updated);
       }
     } catch (err) {
       console.error('Failed to archive workspace:', err);

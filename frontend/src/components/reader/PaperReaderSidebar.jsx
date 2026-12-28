@@ -17,12 +17,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronDown,
-  ChevronUp,
-  Paperclip,
   Globe,
   Sliders,
   Search,
-  Settings,
   AlertTriangle,
   ShieldCheck,
 } from 'lucide-react';

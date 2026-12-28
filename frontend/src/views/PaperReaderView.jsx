@@ -9,7 +9,6 @@ import {
   Download,
   FileText,
   ArrowLeft,
-  MessageSquare,
   Search,
   MoreHorizontal,
   ChevronLeft,
@@ -479,7 +478,15 @@ export default function PaperReaderView() {
       }
     } catch {}
 
-    const activeDoc = activeReaderPaper || (localStorage.getItem('rc_active_library_paper') ? JSON.parse(localStorage.getItem('rc_active_library_paper')) : null);
+    let activeDoc = activeReaderPaper;
+    if (!activeDoc) {
+      try {
+        const rawActive = localStorage.getItem('rc_active_library_paper');
+        activeDoc = rawActive ? JSON.parse(rawActive) : null;
+      } catch {
+        activeDoc = null;
+      }
+    }
     const paperId = activeDoc?.id || activeDoc?.arxiv_id;
     if (paperId) {
       fetch(`/api/v1/papers/${encodeURIComponent(paperId)}/ingest`, {

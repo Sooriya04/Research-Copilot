@@ -4,13 +4,10 @@ import {
   Cpu,
   Database,
   ExternalLink,
-  CheckCircle,
-  AlertTriangle,
   Copy,
   Check,
-  Terminal,
   ShieldAlert,
-  PlayCircle
+  PlayCircle,
 } from 'lucide-react';
 
 export default function ReproductionMapCard({ reproductionMap, loading, onRefresh }) {
