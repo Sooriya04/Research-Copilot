@@ -96,7 +96,7 @@ export default function App() {
           <Suspense fallback={<div className="view-loader-fallback" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', minHeight: '320px', color: '#94a3b8', fontSize: '14px' }}>Loading...</div>}>
             <Routes>
               <Route path="/" element={<OverviewView />} />
-              <Route path="/overview" element={<OverviewView />} />
+              <Route path="/overview" element={<Navigate to="/" replace />} />
               <Route path="/workspaces" element={<WorkspacesView />} />
               <Route path="/library" element={<LibraryView />} />
               <Route path="/create" element={<CreateView />} />
@@ -105,8 +105,8 @@ export default function App() {
               <Route path="/search-results" element={<LiteratureResultsView />} />
               <Route path="/knowledge-graph" element={<KnowledgeGraphView />} />
               <Route path="/compare" element={<PaperComparisonView />} />
-              <Route path="/matrix" element={<PaperComparisonView />} />
-              <Route path="/paper-comparison" element={<PaperComparisonView />} />
+              <Route path="/matrix" element={<Navigate to="/compare" replace />} />
+              <Route path="/paper-comparison" element={<Navigate to="/compare" replace />} />
               <Route path="/novelty" element={<Navigate to="/ideas" replace />} />
               <Route path="/analysis" element={<AnalysisView />} />
               <Route path="/ideas" element={<ResearchIdeasView />} />
