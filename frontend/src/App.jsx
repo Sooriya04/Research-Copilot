@@ -23,7 +23,6 @@ const WorkspacesView = lazy(() => import('./views/WorkspacesView'));
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const SettingsView = lazy(() => import('./views/SettingsView'));
 const PaperComparisonView = lazy(() => import('./views/PaperComparisonView'));
-const ResearchAnalysisView = lazy(() => import('./views/ResearchAnalysisView'));
 const AnalysisView = lazy(() => import('./views/AnalysisView'));
 const ResearchIdeasView = lazy(() => import('./views/ResearchIdeasView'));
 
