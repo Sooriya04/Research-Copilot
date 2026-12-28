@@ -9,7 +9,7 @@ test('ResearchAnalysisView integrates all 5 analysis modules with shared selecte
   // All 5 modules reused via lazy import (no duplication)
   for (const mod of [
     './PaperComparisonView',
-    './NoveltyStudioView',
+    './ResearchIdeasView',
     './KnowledgeGraphView',
     './BenchmarksView',
     './ManuscriptView',

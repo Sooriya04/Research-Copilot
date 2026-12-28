@@ -18,7 +18,7 @@ import { useApp } from '../context/AppContext';
 import { MAX_SELECTED_PAPERS, getPaperIdentity } from '../utils/researchState';
 
 const PaperComparisonView = lazy(() => import('./PaperComparisonView'));
-const NoveltyStudioView = lazy(() => import('./NoveltyStudioView'));
+const ResearchIdeasView = lazy(() => import('./ResearchIdeasView'));
 const KnowledgeGraphView = lazy(() => import('./KnowledgeGraphView'));
 const BenchmarksView = lazy(() => import('./BenchmarksView'));
 const ManuscriptView = lazy(() => import('./ManuscriptView'));
@@ -91,7 +91,7 @@ export default function ResearchAnalysisView() {
         return <ManuscriptView />;
       case 'novelty':
       default:
-        return <NoveltyStudioView />;
+        return <ResearchIdeasView />;
     }
   };
 
