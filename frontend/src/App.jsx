@@ -31,10 +31,10 @@ const ResearchIdeasView = lazy(() => import('./views/ResearchIdeasView'));
 class AppErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, errorMessage: '' };
   }
-  static getDerivedStateFromError() {
-    return { hasError: true };
+  static getDerivedStateFromError(err) {
+    return { hasError: true, errorMessage: err?.message || '' };
   }
   componentDidCatch(err) {
     console.error('[AppErrorBoundary]', err);
@@ -45,7 +45,7 @@ class AppErrorBoundary extends React.Component {
         <div style={{ padding: '48px 24px', textAlign: 'center', color: 'var(--text-primary)' }}>
           <h2 style={{ marginBottom: 8 }}>Something went wrong</h2>
           <p style={{ color: 'var(--text-muted)', marginBottom: 16 }}>
-            This page hit an unexpected error. Reload to continue.
+            {this.state.errorMessage || 'This page hit an unexpected error. Reload to continue.'}
           </p>
           <button
             type="button"
@@ -95,7 +95,7 @@ export default function App() {
       <main className="main-content">
         {!isReaderRoute && <TopHeader />}
         <div className={`content-body ${isReaderRoute ? 'reader-body' : ''}`}>
-          <AppErrorBoundary>
+          <AppErrorBoundary key={location.pathname}>
           <Suspense fallback={<div className="view-loader-fallback" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', minHeight: '320px', color: '#94a3b8', fontSize: '14px' }}>Loading...</div>}>
             <Routes>
               <Route path="/" element={<OverviewView />} />
