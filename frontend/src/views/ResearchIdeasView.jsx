@@ -24,7 +24,14 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { getPaperIdentity } from '../utils/researchState';
+import ProposalDrawer from '../components/ideas/ProposalDrawer';
 import '../styles/research-ideas.css';
+import {
+  PROPOSAL_UI_COPY,
+  canDevelopIdea,
+  deleteProposal,
+  getDevelopButtonLabel,
+} from '../utils/noveltyProposals';
 import {
   STRATEGY_LABELS,
   STRATEGY_KEYS,
@@ -78,6 +85,9 @@ const IdeaCard = memo(function IdeaCard({
   onRecheck,
   onSaveNote,
   onDelete,
+  proposalMeta,
+  proposalsAvailable,
+  onOpenProposal,
 }) {
   const vm = useMemo(() => buildIdeaCardViewModel(idea), [idea]);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -223,6 +233,15 @@ const IdeaCard = memo(function IdeaCard({
           )}
           {vm.verdictOld && vm.verdictAgeDays != null && (
             <span className="ri-flag-tag">Check is {vm.verdictAgeDays} days old</span>
+          )}
+          {proposalMeta?.version != null && (
+            <button
+              type="button"
+              className="ri-proposal-chip"
+              onClick={(e) => onOpenProposal(vm.id, e.currentTarget)}
+            >
+              Proposal v{proposalMeta.version}
+            </button>
           )}
         </div>
       )}
@@ -385,10 +404,19 @@ const IdeaCard = memo(function IdeaCard({
           <button
             type="button"
             className="ri-btn ri-btn-sm"
-            disabled
-            title={UI_COPY.developComingSoon}
+            disabled={!proposalsAvailable || !canDevelopIdea(idea, runActive)}
+            title={
+              !proposalsAvailable
+                ? PROPOSAL_UI_COPY.unavailable
+                : runActive
+                ? 'Wait for the current run to finish'
+                : !canDevelopIdea(idea, runActive)
+                ? 'Wait for this idea check to finish'
+                : undefined
+            }
+            onClick={(e) => onOpenProposal(vm.id, e.currentTarget)}
           >
-            Develop into proposal
+            {getDevelopButtonLabel(Boolean(proposalMeta))}
           </button>
 
           <div className="ri-popover-anchor" ref={menuAnchorRef}>
@@ -480,6 +508,9 @@ export default function ResearchIdeasView() {
   const [loadingRuns, setLoadingRuns] = useState(true);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [announcement, setAnnouncement] = useState('');
+  const [activeProposalIdeaId, setActiveProposalIdeaId] = useState(null);
+  const [proposalMetaByIdea, setProposalMetaByIdea] = useState({});
+  const [proposalsAvailable, setProposalsAvailable] = useState(true);
 
   const abortRef = useRef(null);
   const pollAbortRef = useRef(null);
@@ -487,6 +518,7 @@ export default function ResearchIdeasView() {
   const activeRunIdRef = useRef(null);
   const refreshSeqRef = useRef(0);
   const displayedOrderRef = useRef([]);
+  const proposalTriggerRef = useRef(null);
 
   useEffect(() => {
     activeRunIdRef.current = runState.runId;
@@ -612,6 +644,8 @@ export default function ResearchIdeasView() {
     if (loaded.run) {
       setWarningsDismissed(false);
       setExpandedIds(new Set());
+      setActiveProposalIdeaId(null);
+      setProposalMetaByIdea({});
       setRunState(hydrateStateFromRun(loaded.run));
     } else {
       setRunState((prev) => ({
@@ -764,8 +798,17 @@ export default function ResearchIdeasView() {
   const handleDeleteIdea = useCallback(
     async (ideaId) => {
       if (!runState.runId) return;
+      await deleteProposal(runState.runId, ideaId);
       const res = await softDeleteIdea(runState.runId, ideaId);
       if (res.ok) {
+        setProposalMetaByIdea((prev) => {
+          const next = { ...prev };
+          delete next[ideaId];
+          return next;
+        });
+        if (activeProposalIdeaId === ideaId) {
+          setActiveProposalIdeaId(null);
+        }
         setRunState((prev) => ({
           ...prev,
           ideas: prev.ideas.filter((it) => it.id !== ideaId),
@@ -783,7 +826,34 @@ export default function ResearchIdeasView() {
         }));
       }
     },
-    [runState.runId]
+    [runState.runId, activeProposalIdeaId]
+  );
+
+  const handleOpenProposal = useCallback((ideaId, triggerEl) => {
+    proposalTriggerRef.current = triggerEl || null;
+    setActiveProposalIdeaId(ideaId);
+  }, []);
+
+  const handleCloseProposal = useCallback(() => {
+    setActiveProposalIdeaId(null);
+    proposalTriggerRef.current?.focus?.();
+  }, []);
+
+  const handleProposalMeta = useCallback((ideaId, meta) => {
+    setProposalMetaByIdea((prev) => ({ ...prev, [ideaId]: meta }));
+  }, []);
+
+  const handleProposalDeleted = useCallback((ideaId) => {
+    setProposalMetaByIdea((prev) => {
+      const next = { ...prev };
+      delete next[ideaId];
+      return next;
+    });
+  }, []);
+
+  const activeProposalIdea = useMemo(
+    () => runState.ideas.find((it) => it.id === activeProposalIdeaId) || null,
+    [runState.ideas, activeProposalIdeaId]
   );
 
   const handleToggleExpand = useCallback((id) => {
@@ -829,7 +899,7 @@ export default function ResearchIdeasView() {
     : 'Using default model';
 
   return (
-    <div className="ri-page">
+    <div className={`ri-page ${activeProposalIdea ? 'ri-page--drawer-open' : ''}`}>
       <div className="ri-sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
       </div>
@@ -1210,6 +1280,9 @@ export default function ResearchIdeasView() {
                   onRecheck={handleRecheck}
                   onSaveNote={handleSaveNote}
                   onDelete={handleDeleteIdea}
+                  proposalMeta={proposalMetaByIdea[idea.id] || null}
+                  proposalsAvailable={proposalsAvailable}
+                  onOpenProposal={handleOpenProposal}
                 />
               ))
             )}
@@ -1252,6 +1325,16 @@ export default function ResearchIdeasView() {
             </div>
           )}
         </section>
+      )}
+      {activeProposalIdea && runState.runId && (
+        <ProposalDrawer
+          runId={runState.runId}
+          idea={activeProposalIdea}
+          onClose={handleCloseProposal}
+          onProposalMeta={handleProposalMeta}
+          onProposalDeleted={handleProposalDeleted}
+          onUnavailable={() => setProposalsAvailable(false)}
+        />
       )}
     </div>
   );
