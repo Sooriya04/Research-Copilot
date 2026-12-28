@@ -5,7 +5,17 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.database import get_db
-from src.core.models import ArtifactModel, ProjectModel, SessionModel, WorkspaceModel, WorkspaceMemoryModel
+from src.core.models import (
+    ArtifactModel,
+    ChatMessageModel,
+    ChatThreadModel,
+    LibraryPaperModel,
+    ProjectModel,
+    SessionModel,
+    WorkspaceMemoryModel,
+    WorkspaceModel,
+    WorkspacePaperModel,
+)
 
 router = APIRouter(prefix="/api/v1/workbench", tags=["Science Workbench"])
 
@@ -269,14 +279,60 @@ async def update_workspace(workspace_id: str, req: WorkspaceUpdate, db: AsyncSes
 
 @router.delete("/workspaces/{workspace_id}")
 async def delete_workspace(workspace_id: str, db: AsyncSession = Depends(get_db)):
-    """Delete a research workspace and cascade delete its memories."""
+    """Delete a research workspace and cascade delete its memories, threads, novelty runs/ideas/proposals, and orphaned library papers."""
+    from sqlalchemy import text as sa_text
+
     ws = await db.get(WorkspaceModel, workspace_id)
     if not ws:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Workspace '{workspace_id}' not found.")
+
+    # 1. Collect paper ids linked to this workspace before deleting the join rows
+    linked_res = await db.execute(
+        select(WorkspacePaperModel.paper_id).where(WorkspacePaperModel.workspace_id == workspace_id)
+    )
+    linked_paper_ids = [r[0] for r in linked_res.fetchall()]
+
     await db.execute(delete(WorkspaceMemoryModel).where(WorkspaceMemoryModel.workspace_id == workspace_id))
+    await db.execute(delete(WorkspacePaperModel).where(WorkspacePaperModel.workspace_id == workspace_id))
+
+    # 2. Delete library papers that belonged to this workspace and now have zero remaining links
+    orphan_papers_deleted = 0
+    for pid in linked_paper_ids:
+        still_linked = await db.execute(
+            select(WorkspacePaperModel.paper_id).where(WorkspacePaperModel.paper_id == pid).limit(1)
+        )
+        if still_linked.first() is None:
+            res = await db.execute(delete(LibraryPaperModel).where(LibraryPaperModel.id == pid))
+            orphan_papers_deleted += int(res.rowcount or 0)
+
+    # 3. Delete chat threads and their messages for this workspace
+    thread_res = await db.execute(
+        select(ChatThreadModel.id).where(ChatThreadModel.workspace_id == workspace_id)
+    )
+    thread_ids = [r[0] for r in thread_res.fetchall()]
+    if thread_ids:
+        await db.execute(delete(ChatMessageModel).where(ChatMessageModel.thread_id.in_(thread_ids)))
+        await db.execute(delete(ChatThreadModel).where(ChatThreadModel.id.in_(thread_ids)))
+
+    # 4. Delete novelty v2 runs/ideas/proposals for this workspace (tables may not exist yet)
+    for stmt in (
+        "DELETE FROM novelty_proposals_v2 WHERE run_id IN (SELECT id FROM novelty_runs WHERE workspace_id = :wid)",
+        "DELETE FROM novelty_ideas WHERE workspace_id = :wid OR run_id IN (SELECT id FROM novelty_runs WHERE workspace_id = :wid)",
+        "DELETE FROM novelty_runs WHERE workspace_id = :wid",
+    ):
+        try:
+            await db.execute(sa_text(stmt), {"wid": workspace_id})
+        except Exception:
+            pass
+
     await db.delete(ws)
     await db.commit()
-    return {"status": "deleted", "workspace_id": workspace_id}
+    return {
+        "status": "deleted",
+        "workspace_id": workspace_id,
+        "orphan_papers_deleted": orphan_papers_deleted,
+        "threads_deleted": len(thread_ids),
+    }
 
 # ── Workspace Long-Term Research Memory & Hypotheses Ledger ─────────────────
 
