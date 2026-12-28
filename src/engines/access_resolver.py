@@ -132,7 +132,15 @@ class AccessResolver:
         if is_arxiv_id:
             url = f"{settings.arxiv_base_url}?id_list={clean_id}"
         else:
-            clean_query = urllib.parse.quote(f"all:{raw_q}")
+            _STOP = {"a", "an", "and", "as", "at", "by", "for", "from", "in", "is", "of", "on", "or", "the", "to", "up", "with"}
+            tokens = [t for t in re.findall(r"[A-Za-z0-9]+", raw_q) if t.lower() not in _STOP]
+            if not tokens:
+                tokens = [t for t in re.findall(r"[A-Za-z0-9]+", raw_q) if t]
+            if tokens:
+                sq = "+AND+".join(f"all:{t}" for t in tokens)
+                clean_query = urllib.parse.quote(sq, safe="+:")
+            else:
+                clean_query = urllib.parse.quote(f"all:{raw_q}")
             url = f"{settings.arxiv_base_url}?search_query={clean_query}&start=0&max_results={limit}"
 
         papers: List[Paper] = []
