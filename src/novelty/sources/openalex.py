@@ -68,6 +68,19 @@ def _extract_arxiv_from_openalex(item: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+_SHARED_OA_LIMITERS: Dict[tuple[float, int], MinIntervalLimiter] = {}
+_SHARED_OA_CLIENTS: Dict[int, httpx.AsyncClient] = {}
+
+
+def _get_shared_oa_limiter(interval_s: float, concurrency: int) -> MinIntervalLimiter:
+    key = (interval_s, concurrency)
+    lim = _SHARED_OA_LIMITERS.get(key)
+    if lim is None:
+        lim = MinIntervalLimiter(min_interval_s=interval_s, concurrency=concurrency)
+        _SHARED_OA_LIMITERS[key] = lim
+    return lim
+
+
 class OpenAlexSource(SearchSource):
     """SearchSource adapter for OpenAlex /works API."""
 
@@ -94,7 +107,7 @@ class OpenAlexSource(SearchSource):
         self.configured = True
         self.enabled = True
         self.note = None if (self._mailto or self._api_key) else "no mailto or API key configured"
-        self.limiter = limiter or MinIntervalLimiter(min_interval_s=min_interval_s, concurrency=concurrency)
+        self.limiter = limiter or _get_shared_oa_limiter(min_interval_s, concurrency)
         self._transport = transport
         self._sleeper = sleeper
 
@@ -123,7 +136,25 @@ class OpenAlexSource(SearchSource):
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
             redact.append(self._api_key)
-        async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, transport=self._transport) as client:
+        if self._transport is not None:
+            async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, transport=self._transport) as client:
+                data = await fetch_json_with_retries(
+                    client,
+                    OPENALEX_WORKS_URL,
+                    params=params,
+                    headers=headers,
+                    limiter=self.limiter,
+                    sleeper=self._sleeper,
+                    redact_values=redact,
+                    source_label=self.name,
+                )
+        else:
+            import asyncio
+            loop_id = id(asyncio.get_running_loop())
+            client = _SHARED_OA_CLIENTS.get(loop_id)
+            if client is None or client.is_closed:
+                client = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT)
+                _SHARED_OA_CLIENTS[loop_id] = client
             data = await fetch_json_with_retries(
                 client,
                 OPENALEX_WORKS_URL,

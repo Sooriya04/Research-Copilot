@@ -59,7 +59,11 @@ class SearqonSource(SearchSource):
             raise SourceError("disabled", "Searqon is disabled or not configured", status_kind="disabled")
         capped = max(1, min(int(limit), 25))
         try:
-            raw_items = await self._get_client().search(query=query, limit=capped, scrape=False)
+            client = self._get_client()
+            try:
+                raw_items = await client.search(query=query, limit=capped, scrape=False, raise_on_error=True)
+            except TypeError:
+                raw_items = await client.search(query=query, limit=capped, scrape=False)
         except Exception as exc:
             raise SourceError(
                 "searqon_error",

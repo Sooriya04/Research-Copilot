@@ -25,6 +25,16 @@ S2_SEARCH_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 S2_FIELDS = "title,abstract,year,authors,externalIds,url,venue,citationCount,openAccessPdf,publicationDate"
 MAX_AUTHORS = 10
 UNAUTH_MIN_INTERVAL_S = 3.0
+_SHARED_S2_LIMITERS: Dict[float, MinIntervalLimiter] = {}
+_SHARED_S2_CLIENTS: Dict[int, httpx.AsyncClient] = {}
+
+
+def _get_shared_s2_limiter(interval_s: float) -> MinIntervalLimiter:
+    lim = _SHARED_S2_LIMITERS.get(interval_s)
+    if lim is None:
+        lim = MinIntervalLimiter(min_interval_s=interval_s, concurrency=1)
+        _SHARED_S2_LIMITERS[interval_s] = lim
+    return lim
 
 
 class SemanticScholarSource(SearchSource):
@@ -52,7 +62,7 @@ class SemanticScholarSource(SearchSource):
             else float(getattr(settings, "s2_min_interval_s", 1.1))
         )
         eff_interval = base_interval if self.configured else max(base_interval, UNAUTH_MIN_INTERVAL_S)
-        self.limiter = limiter or MinIntervalLimiter(min_interval_s=eff_interval, concurrency=1)
+        self.limiter = limiter or _get_shared_s2_limiter(eff_interval)
         self._transport = transport
         self._sleeper = sleeper
 
@@ -85,7 +95,25 @@ class SemanticScholarSource(SearchSource):
             headers["x-api-key"] = self._api_key
             redact.append(self._api_key)
 
-        async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, transport=self._transport) as client:
+        if self._transport is not None:
+            async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, transport=self._transport) as client:
+                data = await fetch_json_with_retries(
+                    client,
+                    S2_SEARCH_URL,
+                    params=params,
+                    headers=headers,
+                    limiter=self.limiter,
+                    sleeper=self._sleeper,
+                    redact_values=redact,
+                    source_label=self.name,
+                )
+        else:
+            import asyncio
+            loop_id = id(asyncio.get_running_loop())
+            client = _SHARED_S2_CLIENTS.get(loop_id)
+            if client is None or client.is_closed:
+                client = httpx.AsyncClient(timeout=DEFAULT_TIMEOUT)
+                _SHARED_S2_CLIENTS[loop_id] = client
             data = await fetch_json_with_retries(
                 client,
                 S2_SEARCH_URL,
