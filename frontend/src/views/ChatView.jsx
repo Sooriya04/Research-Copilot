@@ -470,6 +470,7 @@ export default function ChatView() {
     return () => {
       if (abortControllerRef.current) abortControllerRef.current.abort();
       if (threadsAbortRef.current) threadsAbortRef.current.abort();
+      loadedWsKeyRef.current = null;
       if (messagesAbortRef.current) messagesAbortRef.current.abort();
     };
   }, []);
