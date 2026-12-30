@@ -108,12 +108,8 @@ test('migrateUploadedPapersOnce imports metadata only, sets flag only on success
   assert.equal(second.reason, 'already_migrated');
 });
 
-test('LibraryView, ImportPaperModal, and PaperReaderView integrate Phase 2 Library API cleanly', () => {
-  const libSrc = fs.readFileSync(path.resolve('src/views/LibraryView.jsx'), 'utf8');
-  assert.equal(libSrc.includes('saved_papers'), false, 'LibraryView must not read workspace.state_json.saved_papers');
-  assert.ok(libSrc.includes('fetchLibraryPapers'));
-  assert.ok(libSrc.includes('migrateUploadedPapersOnce'));
-  assert.ok(libSrc.includes('/api/v1/workbench/library'), 'Curated foundation library must remain intact');
+test('PaperReaderView integrates Phase 2 Library API cleanly', () => {
+  assert.equal(fs.existsSync(path.resolve('src/views/LibraryView.jsx')), false, 'LibraryView.jsx should be removed');
 
   const readerSrc = fs.readFileSync(path.resolve('src/views/PaperReaderView.jsx'), 'utf8');
   assert.ok(readerSrc.includes('/api/v1/library/papers/'));

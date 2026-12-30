@@ -372,16 +372,36 @@ class AccessResolver:
                     except Exception as e:
                         logger.debug("[AccessResolver] S2 DOI fallback failed: %s", e)
 
-                # 3. If still missing, try title search on arXiv
+                # 3. If still missing, try title search on arXiv (strict match only to avoid wrong-paper collisions)
                 if not paper.pdf_url and not paper.arxiv_id and paper.title:
                     try:
-                        clean_title = re.sub(r"[^a-zA-Z0-9\s]", " ", paper.title.split(":")[0]).strip()
+                        clean_title = re.sub(r"[^a-zA-Z0-9\s]", " ", paper.title).strip()
                         if len(clean_title) >= 4:
                             arxiv_matches = await self.search_arxiv(clean_title, limit=3)
+                            t_expected = re.sub(r"[^a-z0-9]+", " ", paper.title.lower()).strip()
+                            expected_surnames = {
+                                (getattr(a, "name", None) or (a if isinstance(a, str) else "")).strip().split()[-1].lower()
+                                for a in (paper.authors or [])
+                                if (getattr(a, "name", None) or (a if isinstance(a, str) else "")).strip()
+                                and len((getattr(a, "name", None) or (a if isinstance(a, str) else "")).strip().split()[-1]) >= 3
+                            }
                             for am in arxiv_matches:
-                                t1 = re.sub(r"\W+", "", am.title.lower())
-                                t2 = re.sub(r"\W+", "", paper.title.lower())
-                                if t1 in t2 or t2 in t1 or am.title.lower().startswith(clean_title.lower()):
+                                t_cand = re.sub(r"[^a-z0-9]+", " ", (am.title or "").lower()).strip()
+                                if not t_cand:
+                                    continue
+                                if t_cand == t_expected:
+                                    matched = True
+                                else:
+                                    from difflib import SequenceMatcher
+                                    ratio = SequenceMatcher(None, t_expected, t_cand).ratio()
+                                    cand_surnames = {
+                                        (getattr(a, "name", None) or (a if isinstance(a, str) else "")).strip().split()[-1].lower()
+                                        for a in (am.authors or [])
+                                        if (getattr(a, "name", None) or (a if isinstance(a, str) else "")).strip()
+                                        and len((getattr(a, "name", None) or (a if isinstance(a, str) else "")).strip().split()[-1]) >= 3
+                                    }
+                                    matched = ratio >= 0.92 and bool(expected_surnames & cand_surnames)
+                                if matched:
                                     paper.arxiv_id = am.arxiv_id
                                     paper.pdf_url = am.pdf_url or f"https://arxiv.org/pdf/{am.arxiv_id}.pdf"
                                     break

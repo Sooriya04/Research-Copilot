@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
+import re
 from typing import Awaitable, Callable, List, Optional, Tuple
 
 from sqlalchemy import select
@@ -54,6 +55,95 @@ def _validate_local_pdf(data: bytes, max_bytes: int) -> None:
         )
     if b"%PDF" not in data[:1024]:
         raise IngestError("not_a_pdf", "Local file is not a valid PDF (missing %PDF header).", retryable=False)
+
+
+_TITLE_STOPWORDS = frozenset({
+    "a", "an", "the", "of", "in", "on", "for", "to", "with", "and", "or", "by", "via", "from", "using",
+})
+_NON_ALNUM_WS_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _norm_ws(text: Optional[str]) -> str:
+    return _NON_ALNUM_WS_RE.sub(" ", (text or "").lower()).strip()
+
+
+def _extract_pdf_header_text(data: bytes, max_pages: int = 2) -> str:
+    try:
+        import fitz  # PyMuPDF
+        doc = fitz.open(stream=data, filetype="pdf")
+    except Exception:
+        return ""
+    try:
+        pages = []
+        for idx in range(min(max_pages, len(doc))):
+            pages.append(doc[idx].get_text("text") or "")
+        return "\n".join(pages)
+    except Exception:
+        return ""
+    finally:
+        try:
+            doc.close()
+        except Exception:
+            pass
+
+
+def verify_pdf_matches_paper(data: bytes, resolved: ResolvedPaper) -> None:
+    """
+    Verify that a downloaded PDF's opening pages plausibly match the expected paper.
+    Fails open on unparseable/scanned PDFs; raises IngestError('pdf_title_mismatch') on clear mismatch.
+    """
+    expected_norm = _norm_ws(resolved.title)
+    if len(expected_norm) < 8:
+        return
+
+    raw_text = _extract_pdf_header_text(data, max_pages=2)
+    norm_text = _norm_ws(raw_text)
+    if len(norm_text) < 40:
+        return
+
+    # 1. Token coverage check across opening pages
+    sig_tokens = [t for t in expected_norm.split() if len(t) >= 3 and t not in _TITLE_STOPWORDS]
+    if sig_tokens:
+        norm_tokens = set(norm_text.split())
+        hits = sum(1 for t in sig_tokens if t in norm_tokens)
+        if hits / len(sig_tokens) < 0.75:
+            raise IngestError(
+                "pdf_title_mismatch",
+                f"Downloaded PDF does not match expected paper title '{resolved.title}'.",
+                retryable=False,
+            )
+
+    # 2. Prefix/subtitle-extension check (e.g. "Rise of SLMs" vs "Rise of SLMs in Healthcare: A Survey")
+    raw_header = raw_text[:2000]
+    pattern = r"\s+".join(re.escape(tok) for tok in expected_norm.split())
+    m = re.search(pattern, raw_header, flags=re.IGNORECASE)
+    if m:
+        after = raw_header[m.end():]
+        same_line = after.split("\n", 1)[0].strip()
+        extra_words = [w for w in _norm_ws(same_line).split() if len(w) >= 2]
+        if len(extra_words) >= 2:
+            surnames = {
+                a.strip().split()[-1].lower()
+                for a in (resolved.authors or [])
+                if a and a.strip() and len(a.strip().split()[-1]) >= 3
+            }
+            header_norm_tokens = set(_norm_ws(raw_header).split())
+            needed_surnames = max(1, (len(surnames) + 1) // 2) if surnames else 0
+            if not surnames or len(surnames & header_norm_tokens) < needed_surnames:
+                raise IngestError(
+                    "pdf_title_mismatch",
+                    f"Downloaded PDF title extends beyond '{resolved.title}' (likely a different paper).",
+                    retryable=False,
+                )
+    elif sig_tokens:
+        # Expected title didn't appear contiguously; check if at least 80% of tokens appear in header
+        header_tokens = set(_norm_ws(raw_header).split())
+        if sum(1 for t in sig_tokens if t in header_tokens) / len(sig_tokens) < 0.8:
+            raise IngestError(
+                "pdf_title_mismatch",
+                f"Downloaded PDF opening pages do not match '{resolved.title}'.",
+                retryable=False,
+            )
 
 
 async def _find_library_file(resolved: ResolvedPaper, db: Optional[AsyncSession]) -> Optional[Tuple[str, str]]:
@@ -168,6 +258,7 @@ async def acquire_pdf(
         try:
             data, final_url = await fetch_fn(clean)
             _validate_local_pdf(data, max_bytes)
+            verify_pdf_matches_paper(data, resolved)
             sha = hashlib.sha256(data).hexdigest()
             cached_path = _cache_pdf_to_disk(data, sha, pdfs_dir=pdfs_dir)
             return AcquiredPdf(data=data, source=source_label, url=final_url or clean, sha256=sha, file_path=cached_path)
@@ -196,7 +287,9 @@ async def acquire_pdf(
             return hit
 
     # (e) If we had a meaningful remote error (e.g. paywalled / too_large / retryable download_failed), raise it
-    if last_error is not None and (last_error.retryable or last_error.code in ("paywalled", "too_large", "not_a_pdf")):
+    if last_error is not None and (
+        last_error.retryable or last_error.code in ("paywalled", "too_large", "not_a_pdf", "pdf_title_mismatch")
+    ):
         raise last_error
 
     raise IngestError("no_pdf_available", "No downloadable PDF available for this paper.", retryable=False)

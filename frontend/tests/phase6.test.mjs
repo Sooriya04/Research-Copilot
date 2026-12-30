@@ -108,7 +108,7 @@ test('Phase 6: All 21 required routes & aliases are registered in App.jsx and ma
     PRIMARY_NAV_ITEMS.map((i) => i.label),
     ['Home', 'Discover', 'Research Analysis', 'Research Chat', 'Library']
   );
-  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/ideas', '/chat', '/library']);
+  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/ideas', '/chat', '/workspaces']);
   assert.deepEqual(getExpandedParentKeys('/pdf-inspector'), ['analysis']);
   assert.ok(COMMAND_PALETTE_ITEMS.length >= 12);
 });
@@ -124,10 +124,6 @@ test('Ponytail audit fixes: getPaperIdentity prefers library_paper_id and fronte
   assert.ok(chatSrc.includes('messagesAbortRef'));
   assert.ok(chatSrc.includes('loadedWsKeyRef.current !== requestWsKey') || chatSrc.includes('loadedWsKeyRef.current === requestWsKey'));
   assert.ok(chatSrc.includes('uploadSinglePdf'));
-
-  const libSrc = fs.readFileSync(path.resolve('src/views/LibraryView.jsx'), 'utf8');
-  assert.ok(libSrc.includes('/^https?:\\/\\//i'));
-  assert.ok(libSrc.includes('handleLoadMoreLibrary'));
 
   const readerSrc = fs.readFileSync(path.resolve('src/views/PaperReaderView.jsx'), 'utf8');
   assert.ok(readerSrc.includes('isStaleBlob'));

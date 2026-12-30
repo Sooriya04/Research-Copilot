@@ -11,6 +11,7 @@ from typing import Dict, Iterable, List, Optional
 
 from src.core.config import settings
 from src.core.logger import logger
+from src.novelty.sources.arxiv import ArxivSource
 from src.novelty.sources.base import SearchSource, SourceCircuitBreaker
 from src.novelty.sources.cache import NoveltySearchCache, make_search_cache_key
 from src.novelty.sources.merge import merge_papers
@@ -57,10 +58,11 @@ def get_sources(names: Optional[Iterable[str]] = None) -> List[SearchSource]:
     available: Dict[str, SearchSource] = {
         "semantic_scholar": SemanticScholarSource(),
         "openalex": OpenAlexSource(),
+        "arxiv": ArxivSource(),
         "searqon": SearqonSource(),
     }
     if names is None:
-        out = [available["semantic_scholar"], available["openalex"]]
+        out = [available["semantic_scholar"], available["openalex"], available["arxiv"]]
         if available["searqon"].enabled:
             out.append(available["searqon"])
         return out
@@ -153,9 +155,10 @@ async def _run_source(
     all_cached = True
     last_err: Optional[SourceError] = None
     had_ok = False
+    recorded_failure = False
 
     async def _run_one_query(q: str) -> None:
-        nonlocal all_cached, last_err, had_ok
+        nonlocal all_cached, last_err, had_ok, recorded_failure
         ckey = make_search_cache_key(source.name, q, limit_per_source, year_from)
         params = {"limit": limit_per_source, "year_from": year_from, "from_date": from_date}
         try:
@@ -178,13 +181,16 @@ async def _run_source(
             had_ok = True
         except SourceError as se:
             last_err = se
-            if se.status_kind != "disabled":
+            if se.status_kind not in ("disabled", "rate_limited") and not recorded_failure:
+                recorded_failure = True
                 breaker.record_failure()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             last_err = SourceError("unexpected", f"{source.name} error ({type(exc).__name__})", retryable=True)
-            breaker.record_failure()
+            if not recorded_failure:
+                recorded_failure = True
+                breaker.record_failure()
 
     await asyncio.gather(*(_run_one_query(q) for q in queries))
 

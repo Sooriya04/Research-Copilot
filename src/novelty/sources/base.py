@@ -94,6 +94,7 @@ class SourceCircuitBreaker:
         self._failures = 0
         self._open_until: float = 0.0
         self._half_open = False
+        self._half_open_in_flight = False
 
     def state(self) -> str:
         now = self._clock()
@@ -108,19 +109,24 @@ class SourceCircuitBreaker:
         if st == "open":
             return False
         if st == "half_open":
+            if self._half_open_in_flight:
+                return False
             self._half_open = True
+            self._half_open_in_flight = True
         return True
 
     def record_success(self) -> None:
         self._failures = 0
         self._open_until = 0.0
         self._half_open = False
+        self._half_open_in_flight = False
 
     def record_failure(self) -> None:
         now = self._clock()
         if self._half_open:
             self._open_until = now + self.open_seconds
             self._half_open = False
+            self._half_open_in_flight = False
             return
         self._failures += 1
         if self._failures >= self.threshold:
@@ -138,7 +144,7 @@ def parse_retry_after(header_value: Optional[str], cap_s: float = MAX_RETRY_AFTE
         return min(1.0, cap_s)
 
 
-async def fetch_json_with_retries(
+async def _request_with_retries(
     client: httpx.AsyncClient,
     url: str,
     *,
@@ -150,8 +156,8 @@ async def fetch_json_with_retries(
     sleeper: Optional[Callable[[float], Any]] = None,
     redact_values: Optional[List[str]] = None,
     source_label: str = "source",
-) -> Dict[str, Any]:
-    """GET JSON with rate limiting, Retry-After handling (429), single 5xx retry, and safe errors."""
+) -> httpx.Response:
+    """GET with rate limiting, Retry-After handling (429), single 5xx retry, and safe errors."""
     sleep_fn = sleeper or asyncio.sleep
     retries_429 = 0
     retries_5xx = 0
@@ -186,16 +192,7 @@ async def fetch_json_with_retries(
             ) from exc
 
         if resp.status_code == 200:
-            try:
-                data = resp.json()
-                return data if isinstance(data, dict) else {"results": data}
-            except Exception as exc:
-                raise SourceError(
-                    "invalid_json",
-                    _safe(f"{source_label} returned invalid JSON"),
-                    retryable=False,
-                    status_kind="error",
-                ) from exc
+            return resp
 
         if resp.status_code == 429:
             if retries_429 < max_429_retries:
@@ -208,6 +205,14 @@ async def fetch_json_with_retries(
                 f"{source_label} rate limit exceeded (HTTP 429)",
                 retryable=True,
                 status_kind="rate_limited",
+            )
+
+        if resp.status_code in (401, 403) and any(redact_values or []):
+            raise SourceError(
+                "invalid_api_key",
+                f"{source_label} API key rejected (HTTP {resp.status_code})",
+                retryable=False,
+                status_kind="error",
             )
 
         if 500 <= resp.status_code < 600:
@@ -228,6 +233,73 @@ async def fetch_json_with_retries(
             retryable=False,
             status_kind="error",
         )
+
+
+async def fetch_json_with_retries(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    limiter: Optional[MinIntervalLimiter] = None,
+    max_429_retries: int = 2,
+    max_5xx_retries: int = 1,
+    sleeper: Optional[Callable[[float], Any]] = None,
+    redact_values: Optional[List[str]] = None,
+    source_label: str = "source",
+) -> Dict[str, Any]:
+    """GET JSON using shared retry/limiter handling."""
+    resp = await _request_with_retries(
+        client,
+        url,
+        params=params,
+        headers=headers,
+        limiter=limiter,
+        max_429_retries=max_429_retries,
+        max_5xx_retries=max_5xx_retries,
+        sleeper=sleeper,
+        redact_values=redact_values,
+        source_label=source_label,
+    )
+    try:
+        data = resp.json()
+        return data if isinstance(data, dict) else {"results": data}
+    except Exception as exc:
+        raise SourceError(
+            "invalid_json",
+            f"{source_label} returned invalid JSON",
+            retryable=False,
+            status_kind="error",
+        ) from exc
+
+
+async def fetch_text_with_retries(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    params: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    limiter: Optional[MinIntervalLimiter] = None,
+    max_429_retries: int = 2,
+    max_5xx_retries: int = 1,
+    sleeper: Optional[Callable[[float], Any]] = None,
+    redact_values: Optional[List[str]] = None,
+    source_label: str = "source",
+) -> str:
+    """GET text/XML using shared retry/limiter handling."""
+    resp = await _request_with_retries(
+        client,
+        url,
+        params=params,
+        headers=headers,
+        limiter=limiter,
+        max_429_retries=max_429_retries,
+        max_5xx_retries=max_5xx_retries,
+        sleeper=sleeper,
+        redact_values=redact_values,
+        source_label=source_label,
+    )
+    return resp.text or ""
 
 
 class SearchSource(abc.ABC):
