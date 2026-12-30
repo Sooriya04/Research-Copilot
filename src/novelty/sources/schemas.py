@@ -13,8 +13,8 @@ from pydantic import BaseModel, Field
 
 from src.papers.identity import normalize_paper_id
 
-SourceName = Literal["semantic_scholar", "openalex", "searqon"]
-VALID_SOURCES: tuple[str, ...] = ("semantic_scholar", "openalex", "searqon")
+SourceName = Literal["semantic_scholar", "openalex", "arxiv", "searqon"]
+VALID_SOURCES: tuple[str, ...] = ("semantic_scholar", "openalex", "arxiv", "searqon")
 PaperKind = Literal["paper", "web", "code"]
 StatusKind = Literal["ok", "skipped", "disabled", "rate_limited", "circuit_open", "error"]
 

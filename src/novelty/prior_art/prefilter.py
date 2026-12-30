@@ -5,6 +5,7 @@ selecting top candidates (default 12, max 20) while preserving at least 3 recent
 """
 
 from datetime import date, timedelta
+import math
 import re
 from typing import List, Optional, Set
 
@@ -101,9 +102,11 @@ def prefilter_candidates(
         rank_score = 1.0 / (1.0 + best_rank)
         recent = is_paper_recent(p, recent_months=recent_months, today=today)
         recent_bonus = 1.0 if recent else 0.0
+        cites = max(0, int(p.citation_count or 0))
+        cite_bonus = min(1.0, math.log1p(cites) / math.log1p(1000)) if cites > 0 else 0.0
 
         score = round(
-            0.5 * lex + 0.2 * multi_bonus + 0.2 * rank_score + 0.1 * recent_bonus,
+            0.45 * lex + 0.18 * multi_bonus + 0.17 * rank_score + 0.10 * recent_bonus + 0.10 * cite_bonus,
             4,
         )
         scored.append(

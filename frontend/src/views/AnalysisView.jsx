@@ -612,10 +612,10 @@ export default function AnalysisView() {
       <div className="analysis-empty">
         <h2 className="analysis-empty-title">Paper Analysis</h2>
         <p className="analysis-empty-subtitle">
-          Select papers in Discover or Library to analyze them.
+          Select papers in Discover or Workspaces to analyze them.
         </p>
-        <button type="button" className="btn btn-primary" onClick={() => navigate('/library')}>
-          Go to Library <ArrowRight size={14} className="analysis-icon-trailing" />
+        <button type="button" className="btn btn-primary" onClick={() => navigate('/workspaces')}>
+          Go to Workspaces <ArrowRight size={14} className="analysis-icon-trailing" />
         </button>
       </div>
     );

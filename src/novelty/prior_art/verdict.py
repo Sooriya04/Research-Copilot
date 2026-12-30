@@ -77,8 +77,13 @@ def compute_verdict(
         for c, j in selected[:5]
     ]
 
-    # Adequacy check for "no_close_match"
+    # Adequacy check for "no_close_match" and honest coverage reporting
     ok_sources = [s.name for s in coverage.sources if s.status == "ok"]
+    degraded_sources = [
+        f"{s.name} {s.status}"
+        for s in coverage.sources
+        if s.status in ("rate_limited", "circuit_open", "error")
+    ]
     judged_count = len(judged_pairs)
     with_abs_count = sum(1 for c, _ in judged_pairs if c.judged_on != "title_only")
     abs_ratio = (with_abs_count / judged_count) if judged_count > 0 else 0.0
@@ -86,6 +91,8 @@ def compute_verdict(
     lack_reasons: List[str] = []
     if judge_failed:
         lack_reasons.append("judge call failed")
+    if coverage.queries and len(coverage.queries) < 2:
+        lack_reasons.append("fewer than 2 search queries")
     if len(ok_sources) < 2:
         lack_reasons.append(f"only {len(ok_sources)} source responded" if len(ok_sources) == 1 else "no sources responded")
     if coverage.papers_searched < 20:
@@ -95,23 +102,24 @@ def compute_verdict(
     if judged_count > 0 and abs_ratio < 0.5:
         lack_reasons.append("most candidates had no abstract")
 
-    for r in lack_reasons:
+    for r in lack_reasons + degraded_sources:
         if r not in coverage.caveats:
             coverage.caveats.append(r)
 
+    cov_note = f" (limited search coverage: {'; '.join(lack_reasons)})" if lack_reasons else ""
     status: VerdictStatus
     if same_matches:
         status = "close_match"
         top_c, top_j = same_matches[0]
         ov_txt = ", ".join(top_j.overlaps) if top_j.overlaps else "core idea"
         diff_txt = f"; {top_j.differs}" if top_j.differs else ""
-        summary = f"Closest: {top_c.title} ({top_c.year or 'n/d'}) — overlaps on {ov_txt}{diff_txt}."
+        summary = f"Closest: {top_c.title} ({top_c.year or 'n/d'}) — overlaps on {ov_txt}{diff_txt}.{cov_note}"
     elif partial_matches:
         status = "partial_overlap"
         top_c, top_j = partial_matches[0]
         ov_txt = ", ".join(top_j.overlaps) if top_j.overlaps else "related elements"
         diff_txt = f"; {top_j.differs}" if top_j.differs else ""
-        summary = f"Closest: {top_c.title} ({top_c.year or 'n/d'}) — overlaps on {ov_txt}{diff_txt}."
+        summary = f"Closest: {top_c.title} ({top_c.year or 'n/d'}) — overlaps on {ov_txt}{diff_txt}.{cov_note}"
     elif not lack_reasons:
         status = "no_close_match"
         src_txt = ", ".join(ok_sources) if ok_sources else "configured sources"

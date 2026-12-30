@@ -90,16 +90,10 @@ export const PRIMARY_NAV_ITEMS = [
   },
   {
     key: 'library',
-    to: '/library',
+    to: '/workspaces',
     label: 'Library',
-    matchPaths: ['/library', '/workspaces', '/create'],
+    matchPaths: ['/workspaces', '/create', '/library'],
     children: [
-      {
-        key: 'library-home',
-        to: '/library',
-        label: 'Unified Library',
-        matchPaths: ['/library'],
-      },
       {
         key: 'workspaces',
         to: '/workspaces',

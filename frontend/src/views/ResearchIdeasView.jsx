@@ -1316,8 +1316,8 @@ export default function ResearchIdeasView() {
             </button>
           ) : (
             <div style={{ display: 'flex', gap: 8 }}>
-              <Link to="/library" className="ri-btn ri-btn-primary">
-                Go to Library
+              <Link to="/workspaces" className="ri-btn ri-btn-primary">
+                Go to Workspaces
               </Link>
               <Link to="/search" className="ri-btn">
                 Discover papers

@@ -223,11 +223,11 @@ export default function OverviewView() {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
-            onClick={() => navigate('/library')}
+            onClick={() => navigate('/workspaces')}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, padding: '7px 14px' }}
           >
             <Library size={14} />
-            <span>Open Library</span>
+            <span>Open Workspaces</span>
           </button>
         </div>
       </section>

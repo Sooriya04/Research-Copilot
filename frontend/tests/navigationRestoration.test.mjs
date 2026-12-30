@@ -25,7 +25,7 @@ test('Primary navigation preserves 5 destinations and required secondary childre
   );
   assert.deepEqual(
     byKey.library.children.map((c) => c.to),
-    ['/library', '/workspaces', '/create']
+    ['/workspaces', '/create']
   );
   assert.deepEqual(
     byKey.analysis.children.map((c) => c.to),
@@ -57,7 +57,7 @@ test('Auto-expansion and active highlighting work for nested and legacy routes',
 });
 
 test('Keyboard shortcuts 1-5 align with the 5 primary destinations', () => {
-  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/ideas', '/chat', '/library']);
+  assert.deepEqual(PRIMARY_SHORTCUT_ROUTES, ['/', '/search', '/ideas', '/chat', '/workspaces']);
   const appSrc = fs.readFileSync(path.resolve('src/App.jsx'), 'utf8');
   assert.ok(appSrc.includes('PRIMARY_SHORTCUT_ROUTES'));
   assert.ok(appSrc.includes("['1', '2', '3', '4', '5']"));

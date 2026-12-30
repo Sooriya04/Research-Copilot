@@ -372,4 +372,4 @@ async def test_endpoints_validation_and_secret_safety():
         assert r.status_code == 200
         assert "x-api-key" not in r.text.lower()
         names = {s["name"] for s in r.json()["sources"]}
-        assert names == {"semantic_scholar", "openalex", "searqon"}
+        assert names == {"semantic_scholar", "openalex", "arxiv", "searqon"}

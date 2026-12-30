@@ -89,17 +89,7 @@ test('OverviewView (Home) includes Quick Actions, Recent Papers, Recent Conversa
   assert.ok(overviewSrc.includes('openPaperModal'));
 });
 
-test('LibraryView supports Uploaded Papers, Saved Papers, Collections, SelectionActionBar, and ImportModal', () => {
-  const libSrc = fs.readFileSync(path.resolve('src/views/LibraryView.jsx'), 'utf8');
-  assert.ok(libSrc.includes('Uploaded Papers'));
-  assert.ok(libSrc.includes('Saved Papers'));
-  assert.ok(libSrc.includes('Collections'));
-  assert.ok(libSrc.includes('/api/v1/workbench/library'));
-  assert.ok(libSrc.includes('SelectionActionBar'));
-  assert.ok(libSrc.includes('openImportModal'));
-  assert.ok(libSrc.includes('openPaperModal'));
-  assert.ok(libSrc.includes('togglePaperSelection'));
-
+test('App routes /library redirect to /workspaces and keep /workspaces and /create', () => {
   const appSrc = fs.readFileSync(path.resolve('src/App.jsx'), 'utf8');
   assert.ok(appSrc.includes('path="/library"'));
   assert.ok(appSrc.includes('path="/workspaces"'));

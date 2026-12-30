@@ -603,11 +603,17 @@ async def _test_semantic_scholar_service(api_key: Optional[str]) -> Dict[str, An
                     "latency_ms": latency,
                     "message": f"Semantic Scholar reachable & verified ({'API Key active' if has_k else 'Public pool'} in {latency} ms)",
                 }
-            elif resp.status_code == 403:
+            elif resp.status_code in (401, 403):
                 return {
                     "success": False,
                     "latency_ms": latency,
-                    "error": "Semantic Scholar returned HTTP 403 Forbidden (Invalid API key)",
+                    "error": f"Semantic Scholar returned HTTP {resp.status_code} (Invalid API key)",
+                }
+            elif resp.status_code == 429:
+                return {
+                    "success": False,
+                    "latency_ms": latency,
+                    "error": "Semantic Scholar rate-limited (HTTP 429)",
                 }
             return {
                 "success": False,
