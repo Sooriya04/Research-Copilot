@@ -12,7 +12,9 @@ import httpx
 import pytest
 
 from src.api.routes_settings import _test_semantic_scholar_service
-from src.novelty.prior_art.schemas import Candidate, Coverage, CoverageSource, Judgement
+from src.novelty.ideation.context import AnalysisCell, PaperAnalysisInput, build_ideation_context
+from src.novelty.prior_art.prefilter import prefilter_candidates
+from src.novelty.prior_art.schemas import Candidate, Coverage, CoverageSource, IdeaInput, Judgement
 from src.novelty.prior_art.verdict import compute_verdict
 from src.novelty.sources.arxiv import ARXIV_MIN_INTERVAL_S, ArxivSource
 from src.novelty.sources.base import MinIntervalLimiter, SearchSource, SourceCircuitBreaker
@@ -203,3 +205,40 @@ def test_verdict_honesty_by_query_coverage_and_degraded_sources():
     assert v_part.status == "partial_overlap"
     assert "limited search coverage" in v_part.summary
     assert "semantic_scholar rate_limited" in v_part.coverage.caveats
+
+
+def test_ideation_context_includes_year_and_prefilter_weights_citations():
+    p_in = PaperAnalysisInput(
+        paper_id="2212.08410",
+        paper_title="Teaching Small Language Models to Reason",
+        paper_index=1,
+        year=2022,
+        evidence_level="full_text",
+        cells={
+            "limitations": AnalysisCell(
+                paper_id="2212.08410",
+                paper_title="Teaching Small Language Models to Reason",
+                paper_index=1,
+                field="limitations",
+                summary="Weak arithmetic.",
+                detail="Small models struggle with math.",
+                evidence_level="full_text",
+                verify_text="Weak arithmetic. Small models struggle with math.",
+            )
+        },
+    )
+    ctx = build_ideation_context([p_in])
+    assert "(2022)" in ctx.prompt_text
+
+    idea = IdeaInput(title="External calculator during CoT", summary="Invoke calculator mid-decoding for math reasoning")
+    low_cite = SourcePaper(
+        source="openalex", source_id="W1", title="External calculator during CoT math reasoning",
+        abstract="Invoke calculator mid-decoding for math reasoning.", year=2024, citation_count=0, rank=1,
+    )
+    high_cite = SourcePaper(
+        source="openalex", source_id="W2", title="External calculator during CoT math reasoning",
+        abstract="Invoke calculator mid-decoding for math reasoning.", year=2024, citation_count=1500, rank=1,
+    )
+    ranked = prefilter_candidates(idea, [low_cite, high_cite], max_candidates=2, min_recent=0)
+    assert ranked[0].source_id == "W2"
+    assert ranked[0].prefilter_score > ranked[1].prefilter_score

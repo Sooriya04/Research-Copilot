@@ -243,6 +243,7 @@ async def generate_ideas(
         abstract_text = (resolved.abstract if resolved else "") or ""
 
         p_in, p_st, missing_or_stale = await _read_paper_rows(db, canonical_id, title, idx)
+        p_in.year = getattr(resolved, "year", None) if resolved else None
         if ensure_analysis and missing_or_stale:
             p_in, p_st, _ran = await _ensure_single_paper_analysis(
                 db,
@@ -259,6 +260,7 @@ async def generate_ideas(
                 busy_timeout_s=busy_timeout_s,
                 busy_poll_s=busy_poll_s,
             )
+            p_in.year = getattr(resolved, "year", None) if resolved else None
 
         if not p_in.cells:
             extra_warnings.append(f"Paper P{idx} ({title}) excluded: analysis {p_st.analysis_state}.")

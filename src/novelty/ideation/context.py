@@ -60,6 +60,7 @@ class PaperAnalysisInput:
     evidence_level: str = "abstract_only"
     analysis_state: str = "missing"
     stale: bool = False
+    year: Optional[int] = None
 
 
 @dataclass
@@ -75,7 +76,8 @@ class IdeationContext:
 def _render_level(papers: List[PaperAnalysisInput], level: int) -> str:
     blocks: List[str] = []
     for p in papers:
-        lines = [f"=== P{p.paper_index}: {p.paper_title} (evidence: {p.evidence_level}) ==="]
+        year_tag = f" ({p.year})" if p.year else ""
+        lines = [f"=== P{p.paper_index}: {p.paper_title}{year_tag} (evidence: {p.evidence_level}) ==="]
         for fk in FIELD_KEYS:
             cell = p.cells.get(fk)
             if cell is None:
