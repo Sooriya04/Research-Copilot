@@ -100,7 +100,7 @@ test('savePapersToWorkspaceLibrary works without active workspace and never fake
   });
   assert.equal(noWs.ok, true);
   assert.equal(noWs.addedCount, 1);
-  assert.equal(noWsCalls[0].url, '/api/v1/library/papers');
+  assert.equal(noWsCalls[0].url, '/api/v1/workbench/papers');
   assert.equal(noWsCalls[0].body.is_saved, true);
   assert.equal(noWsCalls[0].body.workspace_id, undefined);
 
@@ -115,7 +115,7 @@ test('savePapersToWorkspaceLibrary works without active workspace and never fake
 
   const postedBodies = [];
   const okFetch = async (url, opts) => {
-    assert.equal(url, '/api/v1/library/papers');
+    assert.equal(url, '/api/v1/workbench/papers');
     assert.equal(opts.method, 'POST');
     const body = JSON.parse(opts.body);
     postedBodies.push(body);

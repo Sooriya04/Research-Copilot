@@ -93,7 +93,7 @@ export async function uploadMultiplePdfs(
 }
 
 /**
- * Persist papers into the global SQLite Library via POST /api/v1/library/papers (is_saved=true),
+ * Persist papers into the SQLite store via POST /api/v1/workbench/papers (is_saved=true),
  * optionally linking them to activeWorkspace via WorkspacePaperModel.
  * Works WITH or WITHOUT an active workspace, and never fakes success on API failure.
  */

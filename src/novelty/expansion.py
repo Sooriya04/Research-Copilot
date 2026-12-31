@@ -793,8 +793,9 @@ async def _extract_oa_full_text_excerpts(
             continue
 
         try:
-            import fitz
-            doc = fitz.open(stream=data, filetype="pdf")
+            import pymupdf
+            pymupdf.TOOLS.mupdf_display_errors(False)
+            doc = pymupdf.open(stream=data, filetype="pdf")
             try:
                 chunks = []
                 for p_idx in range(len(doc)):

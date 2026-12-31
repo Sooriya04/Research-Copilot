@@ -607,7 +607,7 @@ export async function fetchLibraryPapers(
   if (workspaceId) params.set('workspace_id', workspaceId);
   if (q && String(q).trim()) params.set('q', String(q).trim());
 
-  const res = await fetchFn(`/api/v1/library/papers?${params.toString()}`, { signal });
+  const res = await fetchFn(`/api/v1/workbench/papers?${params.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(await readApiError(res, `Failed to load library papers (${res.status})`));
   }
@@ -641,7 +641,7 @@ export async function upsertLibraryPaper(paper, { workspaceId = null, isSaved = 
     payload.workspace_id = workspaceId;
   }
 
-  const res = await fetchFn('/api/v1/library/papers', {
+  const res = await fetchFn('/api/v1/workbench/papers', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -653,7 +653,7 @@ export async function upsertLibraryPaper(paper, { workspaceId = null, isSaved = 
 }
 
 export async function patchLibraryPaper(paperId, updates, { fetchFn = fetch } = {}) {
-  const res = await fetchFn(`/api/v1/library/papers/${encodeURIComponent(paperId)}`, {
+  const res = await fetchFn(`/api/v1/workbench/papers/${encodeURIComponent(paperId)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updates || {}),
@@ -665,7 +665,7 @@ export async function patchLibraryPaper(paperId, updates, { fetchFn = fetch } = 
 }
 
 export async function deleteLibraryPaper(paperId, { fetchFn = fetch } = {}) {
-  const res = await fetchFn(`/api/v1/library/papers/${encodeURIComponent(paperId)}`, {
+  const res = await fetchFn(`/api/v1/workbench/papers/${encodeURIComponent(paperId)}`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -676,7 +676,7 @@ export async function deleteLibraryPaper(paperId, { fetchFn = fetch } = {}) {
 
 export async function linkPaperToWorkspace(paperId, workspaceId, { fetchFn = fetch } = {}) {
   const res = await fetchFn(
-    `/api/v1/library/papers/${encodeURIComponent(paperId)}/workspaces/${encodeURIComponent(workspaceId)}`,
+    `/api/v1/workbench/papers/${encodeURIComponent(paperId)}/workspaces/${encodeURIComponent(workspaceId)}`,
     { method: 'PUT' }
   );
   if (!res.ok) {
@@ -687,7 +687,7 @@ export async function linkPaperToWorkspace(paperId, workspaceId, { fetchFn = fet
 
 export async function unlinkPaperFromWorkspace(paperId, workspaceId, { fetchFn = fetch } = {}) {
   const res = await fetchFn(
-    `/api/v1/library/papers/${encodeURIComponent(paperId)}/workspaces/${encodeURIComponent(workspaceId)}`,
+    `/api/v1/workbench/papers/${encodeURIComponent(paperId)}/workspaces/${encodeURIComponent(workspaceId)}`,
     { method: 'DELETE' }
   );
   if (!res.ok) {

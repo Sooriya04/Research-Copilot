@@ -27,7 +27,7 @@ test('Library API helpers construct correct endpoints, filters, and throw on HTT
   const calls = [];
   const mockFetch = async (url, opts = {}) => {
     calls.push({ url, method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null });
-    if (url.startsWith('/api/v1/library/papers?') && !opts.method) {
+    if (url.startsWith('/api/v1/workbench/papers?') && !opts.method) {
       return { ok: true, json: async () => ({ papers: [{ id: 'p1' }], total: 1, limit: 100, offset: 0 }) };
     }
     return { ok: true, json: async () => ({ id: 'p1', status: 'ok' }) };
@@ -85,7 +85,7 @@ test('migrateUploadedPapersOnce imports metadata only, sets flag only on success
   const res = await migrateUploadedPapersOnce({
     storage,
     fetchFn: async (url, opts) => {
-      assert.equal(url, '/api/v1/library/papers');
+      assert.equal(url, '/api/v1/workbench/papers');
       const body = JSON.parse(opts.body);
       posted.push(body);
       return { ok: true, json: async () => ({ id: body.id, origin: 'uploaded' }) };
@@ -112,6 +112,6 @@ test('PaperReaderView integrates Phase 2 Library API cleanly', () => {
   assert.equal(fs.existsSync(path.resolve('src/views/LibraryView.jsx')), false, 'LibraryView.jsx should be removed');
 
   const readerSrc = fs.readFileSync(path.resolve('src/views/PaperReaderView.jsx'), 'utf8');
-  assert.ok(readerSrc.includes('/api/v1/library/papers/'));
+  assert.ok(readerSrc.includes('/api/v1/paper/'));
   assert.ok(readerSrc.includes('/file'));
 });

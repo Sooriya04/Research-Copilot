@@ -16,11 +16,7 @@ from src.providers.openrouter import OpenRouterProvider
 from src.providers.nvidia import NvidiaProvider
 from src.providers.deepseek import DeepSeekProvider
 
-from src.core.provider_settings import (
-    resolve_provider_credentials,
-    save_provider_config,
-    delete_provider_config,
-)
+from src.core.provider_settings import resolve_provider_credentials
 
 router = APIRouter(prefix="/api/v1/novelty", tags=["Novelty Studio"])
 
@@ -38,20 +34,6 @@ class NoveltyStudioRequest(BaseModel):
     force_refresh: bool = False
     analysis_mode: str = Field(default="focused", description="focused | comprehensive")
     verify_prior_art: bool = True
-
-
-class ProviderTestRequest(BaseModel):
-    provider: str = "gemini"
-    api_key: Optional[str] = None
-    model: Optional[str] = None
-    base_url: Optional[str] = None
-
-
-class SaveProviderKeyRequest(BaseModel):
-    provider: str
-    api_key: Optional[str] = None
-    model: Optional[str] = None
-    base_url: Optional[str] = None
 
 
 class AddNoveltyToGraphRequest(BaseModel):
@@ -215,94 +197,6 @@ async def get_providers_status():
         },
         "system_time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
-
-
-@router.post("/save-provider-key")
-async def save_provider_key_endpoint(req: SaveProviderKeyRequest):
-    """Save provider API key, base URL, and/or model into SQLite user_settings table."""
-    p_name = req.provider.lower().strip()
-    logger.info("💾 [NoveltyAPI] Storing credentials in SQLite DB for provider '%s'...", p_name)
-    save_res = await save_provider_config(
-        provider_id=p_name,
-        api_key=req.api_key,
-        base_url=req.base_url,
-        model=req.model,
-    )
-    if not save_res.get("success"):
-        raise HTTPException(status_code=500, detail=f"Failed saving key for {p_name}: {save_res.get('error')}")
-
-    # Immediately probe connection to give instant feedback
-    latency_ms = None
-    online = False
-    try:
-        from src.providers.factory import instantiate_llm_provider
-        prov = instantiate_llm_provider(
-            p_name,
-            api_key=req.api_key or "",
-            model=req.model or "",
-            base_url=req.base_url or "",
-        )
-        t_res = await prov.test_connection(model=req.model)
-        online = t_res.get("success", False)
-        latency_ms = t_res.get("latency_ms")
-    except Exception as e:
-        logger.warning("[NoveltyAPI] Post-save probe error for '%s': %s", p_name, e)
-
-    return {
-        "success": True,
-        "provider": p_name,
-        "stored_in_db": True,
-        "has_key": save_res.get("has_key", False),
-        "api_key_masked": save_res.get("api_key_masked"),
-        "model": save_res.get("model"),
-        "base_url": save_res.get("base_url"),
-        "online": online,
-        "latency_ms": latency_ms,
-        "message": f"Successfully stored credentials for {p_name.upper()} in SQLite database.",
-    }
-
-
-@router.delete("/remove-provider-key/{provider}")
-async def remove_provider_key_endpoint(provider: str):
-    """Remove provider settings from SQLite database."""
-    p_name = provider.lower().strip()
-    logger.info("🗑️ [NoveltyAPI] Removing SQLite credentials for provider '%s'...", p_name)
-    ok = await delete_provider_config(p_name)
-    return {"success": ok, "provider": p_name, "message": f"Removed {p_name} settings from SQLite database."}
-
-
-@router.post("/test-connection")
-async def test_provider_connection(req: ProviderTestRequest):
-    """Test connectivity to a selected LLM provider and measure latency."""
-    p_name = req.provider.lower().strip()
-    logger.info("📡 [NoveltyAPI] Testing connection to provider '%s'...", p_name)
-
-    creds = await resolve_provider_credentials(
-        provider_id=p_name,
-        explicit_key=req.api_key,
-        explicit_model=req.model,
-        explicit_base_url=req.base_url,
-    )
-
-    from src.providers.factory import instantiate_llm_provider
-
-    target_model = req.model or creds["model"]
-    norm_name = "agy" if p_name == "antigravity" else (
-        p_name if p_name in ("groq", "ollama", "openrouter", "nvidia", "deepseek", "agy") else "gemini"
-    )
-    eff_model = target_model or ("qwen/qwen3.8-27b" if norm_name == "groq" else "")
-    provider = instantiate_llm_provider(
-        norm_name,
-        api_key=creds.get("api_key") or "",
-        model=eff_model,
-        base_url=creds.get("base_url") or "",
-    )
-    res = await provider.test_connection(model=target_model)
-    res["provider"] = norm_name
-    if norm_name != "ollama":
-        res["key_source"] = creds["key_source"]
-    res["stored_in_db"] = creds["stored_in_db"]
-    return res
 
 
 @router.get("/workspace-papers")

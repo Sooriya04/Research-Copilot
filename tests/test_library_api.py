@@ -52,7 +52,7 @@ async def test_post_upsert_deduplication_and_metadata_merge(client_and_db):
 
     # Create paper with partial metadata
     r1 = await client.post(
-        "/api/v1/library/papers",
+        "/api/v1/workbench/papers",
         json={
             "id": "arxiv:2312.00752",
             "title": "Mamba: Linear-Time Sequence Modeling",
@@ -73,7 +73,7 @@ async def test_post_upsert_deduplication_and_metadata_merge(client_and_db):
 
     # Duplicate import by arxiv_id (no id) -> merges missing doi/abstract/pdf_url, preserves year/title/authors
     r2 = await client.post(
-        "/api/v1/library/papers",
+        "/api/v1/workbench/papers",
         json={
             "title": "Different Incoming Title",
             "arxiv_id": "2312.00752",
@@ -94,7 +94,7 @@ async def test_post_upsert_deduplication_and_metadata_merge(client_and_db):
 
     # Duplicate import by doi -> still single row
     r3 = await client.post(
-        "/api/v1/library/papers",
+        "/api/v1/workbench/papers",
         json={
             "doi": "10.48550/arXiv.2312.00752",
             "url": "https://arxiv.org/abs/2312.00752",
@@ -119,7 +119,7 @@ async def test_get_library_papers_filtering_and_pagination(client_and_db):
         await session.commit()
 
     await client.post(
-        "/api/v1/library/papers",
+        "/api/v1/workbench/papers",
         json={
             "id": "p-1",
             "title": "Connectome Graph Transformer",
@@ -130,7 +130,7 @@ async def test_get_library_papers_filtering_and_pagination(client_and_db):
         },
     )
     await client.post(
-        "/api/v1/library/papers",
+        "/api/v1/workbench/papers",
         json={
             "id": "upload-2",
             "title": "Local Lab Notes",
@@ -141,7 +141,7 @@ async def test_get_library_papers_filtering_and_pagination(client_and_db):
         },
     )
     await client.post(
-        "/api/v1/library/papers",
+        "/api/v1/workbench/papers",
         json={
             "id": "p-3",
             "title": "Hebbian Plasticity in Flies",
@@ -153,29 +153,29 @@ async def test_get_library_papers_filtering_and_pagination(client_and_db):
     )
 
     # Filter by origin
-    res_origin = await client.get("/api/v1/library/papers", params={"origin": "uploaded"})
+    res_origin = await client.get("/api/v1/workbench/papers", params={"origin": "uploaded"})
     assert res_origin.status_code == 200
     assert [p["id"] for p in res_origin.json()["papers"]] == ["upload-2"]
 
     # Filter by saved status
-    res_saved = await client.get("/api/v1/library/papers", params={"saved": "true"})
+    res_saved = await client.get("/api/v1/workbench/papers", params={"saved": "true"})
     assert res_saved.status_code == 200
     assert res_saved.json()["total"] == 2
 
     # Filter by workspace_id
-    res_ws = await client.get("/api/v1/library/papers", params={"workspace_id": ws1})
+    res_ws = await client.get("/api/v1/workbench/papers", params={"workspace_id": ws1})
     assert res_ws.status_code == 200
     assert res_ws.json()["total"] == 2
     assert {p["id"] for p in res_ws.json()["papers"]} == {"p-1", "p-3"}
 
     # Search query q (matches title or authors)
-    res_q = await client.get("/api/v1/library/papers", params={"q": "Barbara"})
+    res_q = await client.get("/api/v1/workbench/papers", params={"q": "Barbara"})
     assert res_q.status_code == 200
     assert [p["id"] for p in res_q.json()["papers"]] == ["upload-2"]
 
     # Pagination
-    p1 = await client.get("/api/v1/library/papers", params={"limit": 2, "offset": 0})
-    p2 = await client.get("/api/v1/library/papers", params={"limit": 2, "offset": 2})
+    p1 = await client.get("/api/v1/workbench/papers", params={"limit": 2, "offset": 0})
+    p2 = await client.get("/api/v1/workbench/papers", params={"limit": 2, "offset": 2})
     assert p1.status_code == 200 and p2.status_code == 200
     assert p1.json()["total"] == 3
     assert len(p1.json()["papers"]) == 2
@@ -192,13 +192,13 @@ async def test_patch_delete_and_workspace_membership_endpoints(client_and_db):
         await session.commit()
 
     await client.post(
-        "/api/v1/library/papers",
+        "/api/v1/workbench/papers",
         json={"id": "p-edit", "title": "Initial", "is_saved": False},
     )
 
     # PATCH save + metadata update
     patched = await client.patch(
-        "/api/v1/library/papers/p-edit",
+        "/api/v1/workbench/papers/p-edit",
         json={"title": "Updated Title", "is_saved": True, "year": 2025},
     )
     assert patched.status_code == 200
@@ -208,38 +208,29 @@ async def test_patch_delete_and_workspace_membership_endpoints(client_and_db):
     assert patched.json()["year"] == 2025
 
     # PATCH unsave
-    unsaved = await client.patch("/api/v1/library/papers/p-edit", json={"is_saved": False})
+    unsaved = await client.patch("/api/v1/workbench/papers/p-edit", json={"is_saved": False})
     assert unsaved.status_code == 200
     assert unsaved.json()["is_saved"] is False
     assert unsaved.json()["saved_at"] is None
 
     # PUT workspace membership (idempotent)
-    link1 = await client.put(f"/api/v1/library/papers/p-edit/workspaces/{ws1}")
-    link1_dup = await client.put(f"/api/v1/library/papers/p-edit/workspaces/{ws1}")
-    link2 = await client.put(f"/api/v1/library/papers/p-edit/workspaces/{ws2}")
+    link1 = await client.put(f"/api/v1/workbench/papers/p-edit/workspaces/{ws1}")
+    link1_dup = await client.put(f"/api/v1/workbench/papers/p-edit/workspaces/{ws1}")
+    link2 = await client.put(f"/api/v1/workbench/papers/p-edit/workspaces/{ws2}")
     assert link1.status_code == 200 and link1_dup.status_code == 200 and link2.status_code == 200
 
-    listed = (await client.get("/api/v1/library/papers", params={"workspace_id": ws1})).json()
+    listed = (await client.get("/api/v1/workbench/papers", params={"workspace_id": ws1})).json()
     assert len(listed["papers"]) == 1
     assert set(listed["papers"][0]["workspace_ids"]) == {ws1, ws2}
 
     # DELETE workspace membership keeps global paper
-    unlinked = await client.delete(f"/api/v1/library/papers/p-edit/workspaces/{ws1}")
+    unlinked = await client.delete(f"/api/v1/workbench/papers/p-edit/workspaces/{ws1}")
     assert unlinked.status_code == 200
-    still_in_ws2 = (await client.get("/api/v1/library/papers", params={"workspace_id": ws2})).json()
+    still_in_ws2 = (await client.get("/api/v1/workbench/papers", params={"workspace_id": ws2})).json()
     assert len(still_in_ws2["papers"]) == 1
 
     # Unlinking again -> 404
-    assert (await client.delete(f"/api/v1/library/papers/p-edit/workspaces/{ws1}")).status_code == 404
-
-    # DELETE global paper -> cascades workspace_papers
-    deleted = await client.delete("/api/v1/library/papers/p-edit")
-    assert deleted.status_code == 200
-    assert (await client.delete("/api/v1/library/papers/p-edit")).status_code == 404
-
-    async with factory() as session:
-        links = (await session.execute(select(WorkspacePaperModel))).scalars().all()
-        assert links == []
+    assert (await client.delete(f"/api/v1/workbench/papers/p-edit/workspaces/{ws1}")).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -247,23 +238,22 @@ async def test_library_api_validation_and_error_cases(client_and_db):
     client, _ = client_and_db
 
     # Invalid GET params -> 422
-    assert (await client.get("/api/v1/library/papers", params={"origin": "bogus"})).status_code == 422
-    assert (await client.get("/api/v1/library/papers", params={"limit": 0})).status_code == 422
-    assert (await client.get("/api/v1/library/papers", params={"limit": 201})).status_code == 422
-    assert (await client.get("/api/v1/library/papers", params={"offset": -1})).status_code == 422
+    assert (await client.get("/api/v1/workbench/papers", params={"origin": "bogus"})).status_code == 422
+    assert (await client.get("/api/v1/workbench/papers", params={"limit": 0})).status_code == 422
+    assert (await client.get("/api/v1/workbench/papers", params={"limit": 201})).status_code == 422
+    assert (await client.get("/api/v1/workbench/papers", params={"offset": -1})).status_code == 422
 
     # Invalid POST -> 422 / 404
-    assert (await client.post("/api/v1/library/papers", json={"title": "   "})).status_code == 422
-    assert (await client.post("/api/v1/library/papers", json={"id": "no-title"})).status_code == 422
+    assert (await client.post("/api/v1/workbench/papers", json={"title": "   "})).status_code == 422
+    assert (await client.post("/api/v1/workbench/papers", json={"id": "no-title"})).status_code == 422
     assert (
         await client.post(
-            "/api/v1/library/papers",
+            "/api/v1/workbench/papers",
             json={"title": "Valid", "workspace_id": "missing-ws"},
         )
     ).status_code == 404
 
     # Missing paper / workspace -> 404
-    assert (await client.patch("/api/v1/library/papers/missing", json={"title": "X"})).status_code == 404
-    assert (await client.delete("/api/v1/library/papers/missing")).status_code == 404
-    assert (await client.put("/api/v1/library/papers/missing/workspaces/ws-x")).status_code == 404
-    assert (await client.delete("/api/v1/library/papers/missing/workspaces/ws-x")).status_code == 404
+    assert (await client.patch("/api/v1/workbench/papers/missing", json={"title": "X"})).status_code == 404
+    assert (await client.put("/api/v1/workbench/papers/missing/workspaces/ws-x")).status_code == 404
+    assert (await client.delete("/api/v1/workbench/papers/missing/workspaces/ws-x")).status_code == 404

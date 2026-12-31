@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 import aiosqlite
 
-from src.core.database import get_sqlite_db_path
+from src.core.database import get_sqlite_db_path, open_sqlite
 from src.core.logger import logger
 
 VERDICT_RANK_ORDER: Dict[Optional[str], int] = {
@@ -43,7 +43,7 @@ class NoveltyRunStore:
         if self._initialized:
             return
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS novelty_runs (
@@ -104,7 +104,7 @@ class NoveltyRunStore:
     ) -> None:
         await self.ensure_tables()
         now = utc_iso()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             await db.execute(
                 """
                 INSERT INTO novelty_runs
@@ -129,7 +129,7 @@ class NoveltyRunStore:
         await self.ensure_tables()
         now = utc_iso()
         safe_err = (error_message or "")[:300] if error_message is not None else None
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             await db.execute(
                 """
                 UPDATE novelty_runs
@@ -160,7 +160,7 @@ class NoveltyRunStore:
     ) -> None:
         await self.ensure_tables()
         now = utc_iso()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             for pos, e in enumerate(entries):
                 await db.execute(
                     """
@@ -198,7 +198,7 @@ class NoveltyRunStore:
         await self.ensure_tables()
         now = utc_iso()
         safe_err = (error_message or "")[:300] if error_message is not None else None
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             await db.execute(
                 """
                 UPDATE novelty_ideas
@@ -222,7 +222,7 @@ class NoveltyRunStore:
     async def rerank_run(self, run_id: str) -> List[Dict[str, Any]]:
         """Recompute and persist `position` order for all non-deleted ideas in `run_id`."""
         await self.ensure_tables()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
                 "SELECT id, position, verdict_status FROM novelty_ideas WHERE run_id = ? AND deleted_at IS NULL ORDER BY position ASC",
@@ -259,7 +259,7 @@ class NoveltyRunStore:
 
     async def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
         await self.ensure_tables()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute("SELECT * FROM novelty_runs WHERE id = ?", (run_id,)) as cur:
                 rr = await cur.fetchone()
@@ -305,7 +305,7 @@ class NoveltyRunStore:
         params.extend([int(limit), int(offset)])
 
         out: List[Dict[str, Any]] = []
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(q, params) as cur:
                 runs = await cur.fetchall()
@@ -356,7 +356,7 @@ class NoveltyRunStore:
             params.append(verdict)
         q += " ORDER BY updated_at DESC LIMIT ?"
         params.append(int(limit))
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(q, params) as cur:
                 rows = await cur.fetchall()
@@ -364,7 +364,7 @@ class NoveltyRunStore:
 
     async def get_idea(self, run_id: str, idea_id: str) -> Optional[Dict[str, Any]]:
         await self.ensure_tables()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             db.row_factory = aiosqlite.Row
             async with db.execute(
                 "SELECT * FROM novelty_ideas WHERE run_id = ? AND id = ? AND deleted_at IS NULL",
@@ -375,7 +375,7 @@ class NoveltyRunStore:
 
     async def soft_delete_idea(self, run_id: str, idea_id: str) -> bool:
         await self.ensure_tables()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             cur = await db.execute(
                 "UPDATE novelty_ideas SET deleted_at = ?, updated_at = ? WHERE run_id = ? AND id = ? AND deleted_at IS NULL",
                 (utc_iso(), utc_iso(), run_id, idea_id),
@@ -385,7 +385,7 @@ class NoveltyRunStore:
 
     async def delete_run(self, run_id: str) -> bool:
         await self.ensure_tables()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             await db.execute("DELETE FROM novelty_ideas WHERE run_id = ?", (run_id,))
             cur = await db.execute("DELETE FROM novelty_runs WHERE id = ?", (run_id,))
             await db.commit()
@@ -393,7 +393,7 @@ class NoveltyRunStore:
 
     async def patch_idea_note(self, run_id: str, idea_id: str, user_note: str) -> bool:
         await self.ensure_tables()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             cur = await db.execute(
                 "UPDATE novelty_ideas SET user_note = ?, updated_at = ? WHERE run_id = ? AND id = ? AND deleted_at IS NULL",
                 (user_note[:2000], utc_iso(), run_id, idea_id),
@@ -406,7 +406,7 @@ class NoveltyRunStore:
         try:
             await self.ensure_tables()
             now = utc_iso()
-            async with aiosqlite.connect(self.db_path) as db:
+            async with open_sqlite(self.db_path) as db:
                 cur = await db.execute(
                     """
                     UPDATE novelty_runs

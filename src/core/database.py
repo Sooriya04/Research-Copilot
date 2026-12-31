@@ -40,6 +40,16 @@ def get_sqlite_db_path() -> str:
     return "./data/research_copilot.db"
 
 
+@asynccontextmanager
+async def open_sqlite(db_path: Optional[str] = None):
+    """Open an aiosqlite connection with WAL-friendly timeout and busy_timeout."""
+    import aiosqlite
+    path = db_path or get_sqlite_db_path()
+    async with aiosqlite.connect(path, timeout=30.0) as db:
+        await db.execute("PRAGMA busy_timeout=30000;")
+        yield db
+
+
 def migrate_sqlite_columns(sync_conn):
     """Idempotently add missing columns to existing SQLite tables."""
     try:

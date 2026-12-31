@@ -5,6 +5,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
@@ -118,7 +119,7 @@ async def upload_pdf_endpoint(
             logger.warning("[PaperUpload] Fast metadata extraction note: %s", doc_err)
 
         library_paper_id = f"upload-{file_hash}"
-        served_pdf_url = f"/api/v1/library/papers/{library_paper_id}/file"
+        served_pdf_url = f"/api/v1/paper/{library_paper_id}/file"
         stored_rel_path = str(final_path)
 
         existing = (
@@ -137,7 +138,7 @@ async def upload_pdf_endpoint(
         now = utcnow()
         if existing is not None:
             library_paper_id = existing.id
-            served_pdf_url = f"/api/v1/library/papers/{library_paper_id}/file"
+            served_pdf_url = f"/api/v1/paper/{library_paper_id}/file"
             if not existing.file_hash:
                 existing.file_hash = file_hash
             if not existing.file_path:
@@ -185,7 +186,7 @@ async def upload_pdf_endpoint(
                 ).scalar_one_or_none()
                 if existing is not None:
                     library_paper_id = existing.id
-                    served_pdf_url = f"/api/v1/library/papers/{library_paper_id}/file"
+                    served_pdf_url = f"/api/v1/paper/{library_paper_id}/file"
 
         clean_slug = re.sub(r"[^a-z0-9]+", "-", filename.lower())[:25]
         paper_id = f"upload-{clean_slug}"
@@ -454,4 +455,47 @@ async def get_paper_artifacts_endpoint(identifier: str):
         "hf_datasets": hf_datasets,
         "total_artifacts": len(benchmarks_out) + len(repos_out) + len(hf_models) + len(hf_datasets),
     }
+
+
+@router.get("/{paper_id}/file")
+async def get_paper_file(
+    paper_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve the persisted PDF for an uploaded paper, strictly confined to uploads_dir."""
+    paper = await db.get(LibraryPaperModel, paper_id)
+    if not paper:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Paper '{paper_id}' not found.",
+        )
+
+    uploads_root = Path(settings.uploads_dir).resolve()
+    candidates: List[Path] = []
+    if paper.file_path:
+        candidates.append(Path(paper.file_path))
+    if paper.file_hash and paper.file_hash.isalnum():
+        candidates.append(uploads_root / f"{paper.file_hash}.pdf")
+
+    resolved_target: Optional[Path] = None
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(uploads_root) and resolved.is_file():
+            resolved_target = resolved
+            break
+
+    if resolved_target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"PDF file for paper '{paper_id}' is not available.",
+        )
+
+    return FileResponse(
+        path=str(resolved_target),
+        media_type="application/pdf",
+        filename=f"{paper.id}.pdf",
+    )
 

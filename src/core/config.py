@@ -8,7 +8,7 @@ class Settings(BaseSettings):
     debug: bool = False
     
     # Server configuration
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8000
     
     # SQLite Database configuration

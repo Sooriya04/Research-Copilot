@@ -15,11 +15,10 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import aiosqlite
 from pydantic import BaseModel
 
 from src.chat.errors import ChatError, ChatErrorCode, classify_provider_exception
-from src.core.database import get_sqlite_db_path
+from src.core.database import get_sqlite_db_path, open_sqlite
 from src.core.llm_limiter import get_provider_limiter
 from src.core.logger import logger
 from src.novelty.json_utils import parse_llm_json
@@ -123,7 +122,7 @@ class LLMFilterCache:
         if self._initialized:
             return
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             await db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS novelty_llm_filter_cache (
@@ -142,7 +141,7 @@ class LLMFilterCache:
             return {}
         await self.ensure_table()
         ph = ",".join("?" * len(keys))
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             async with db.execute(
                 f"SELECT cache_key, label, reason FROM novelty_llm_filter_cache WHERE cache_key IN ({ph})",
                 keys,
@@ -155,10 +154,74 @@ class LLMFilterCache:
             return
         await self.ensure_table()
         now = datetime.now(timezone.utc).isoformat()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with open_sqlite(self.db_path) as db:
             await db.executemany(
                 "INSERT OR REPLACE INTO novelty_llm_filter_cache (cache_key, label, reason, created_at) VALUES (?, ?, ?, ?)",
                 [(k, v[0], v[1], now) for k, v in entries.items()],
+            )
+            await db.commit()
+
+
+class TypedRecordCache:
+    """SQLite cache for per-paper TypedRecord[] extraction keyed by (paper_id, text_hash)."""
+
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        self.db_path = db_path or get_sqlite_db_path()
+        self._initialized = False
+
+    async def ensure_table(self) -> None:
+        if self._initialized:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
+        async with open_sqlite(self.db_path) as db:
+            await db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS novelty_typed_record_cache (
+                    paper_id TEXT NOT NULL,
+                    text_hash TEXT NOT NULL,
+                    records_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (paper_id, text_hash)
+                );
+                """
+            )
+            await db.commit()
+        self._initialized = True
+
+    async def get_many(self, pairs: List[Tuple[str, str]]) -> Dict[str, List[TypedRecord]]:
+        if not pairs:
+            return {}
+        await self.ensure_table()
+        clauses = " OR ".join("(paper_id = ? AND text_hash = ?)" for _ in pairs)
+        params: List[str] = [val for pair in pairs for val in pair]
+        async with open_sqlite(self.db_path) as db:
+            async with db.execute(
+                f"SELECT paper_id, records_json FROM novelty_typed_record_cache WHERE {clauses}",
+                params,
+            ) as cur:
+                rows = await cur.fetchall()
+        out: Dict[str, List[TypedRecord]] = {}
+        for pid, raw_json in rows:
+            try:
+                items = json.loads(raw_json)
+                out[pid] = [TypedRecord(**it) for it in items if isinstance(it, dict)]
+            except Exception:
+                continue
+        return out
+
+    async def set_many(self, entries: Dict[Tuple[str, str], List[TypedRecord]]) -> None:
+        if not entries:
+            return
+        await self.ensure_table()
+        now = datetime.now(timezone.utc).isoformat()
+        rows = [
+            (pid, thash, json.dumps([r.model_dump() for r in recs]), now)
+            for (pid, thash), recs in entries.items()
+        ]
+        async with open_sqlite(self.db_path) as db:
+            await db.executemany(
+                "INSERT OR REPLACE INTO novelty_typed_record_cache (paper_id, text_hash, records_json, created_at) VALUES (?, ?, ?, ?)",
+                rows,
             )
             await db.commit()
 
@@ -262,7 +325,7 @@ async def filter_candidates_with_llm(
             ce = classify_provider_exception(exc, pid)
             return results, f"{ce.code.value}: {ce.message[:120]}"
 
-    if new_cache_entries:
+    if new_cache_entries and eff_cache is not None:
         await eff_cache.set_many(new_cache_entries)
 
     return results, None
@@ -274,27 +337,23 @@ async def extract_typed_records(
     provider: Optional[str] = None,
     model: Optional[str] = None,
     provider_instance: Optional[Any] = None,
+    cache: Optional[TypedRecordCache] = None,
 ) -> Tuple[Dict[str, List[TypedRecord]], int, Optional[str]]:
     """
     Extract typed records (limitation | future_work | open_question | assumption) from kept papers
-    in batches of ~5. Verifies quotes word-for-word (normalizing whitespace only).
+    in batches of ~5 with bounded concurrency and SQLite caching.
+    Verifies quotes word-for-word (normalizing whitespace only).
     Returns (records_by_paper_id, dropped_quote_count, error_if_failed).
     """
     if not papers:
         return {}, 0, None
 
-    try:
-        if provider_instance is not None:
-            prov, pid, mname = provider_instance, (provider or "custom"), (model or "")
-        else:
-            from src.api.routes_chat import _resolve_chat_provider
-            pid, mname, prov = await _resolve_chat_provider(provider, model)
-    except Exception as exc:
-        return {}, 0, f"Provider resolution failed ({type(exc).__name__})"
+    eff_cache = cache if cache is not None else (None if provider_instance is not None else TypedRecordCache())
 
-    # Prepare per-paper verification text map
+    # Prepare per-paper verification text map and cache keys
     source_texts_by_pid: Dict[str, Tuple[str, str]] = {}  # pid -> (source_kind, full_source_text)
-    paper_blocks: List[Tuple[str, str]] = []
+    hash_by_pid: Dict[str, str] = {}
+    all_blocks: List[Tuple[str, str]] = []
     for p in papers:
         pid_key = p["paper_id"]
         excerpts = p.get("excerpts") or []
@@ -308,60 +367,102 @@ async def extract_typed_records(
             raw_verify = str(p["abstract"])
         else:
             continue
+        block_text = f"=== PAPER {pid_key}: {p.get('title', '')} (source={src_kind}) ===\n{combined[:2200]}"
         source_texts_by_pid[pid_key] = (src_kind, _norm_ws_only(raw_verify))
-        paper_blocks.append((pid_key, f"=== PAPER {pid_key}: {p.get('title', '')} (source={src_kind}) ===\n{combined[:2200]}"))
+        hash_by_pid[pid_key] = hashlib.sha256(block_text.encode("utf-8")).hexdigest()[:24]
+        all_blocks.append((pid_key, block_text))
 
-    out_records: Dict[str, List[TypedRecord]] = {}
+    if not all_blocks:
+        return {}, 0, None
+
+    cached = await eff_cache.get_many([(pid_k, hash_by_pid[pid_k]) for pid_k, _ in all_blocks]) if eff_cache is not None else {}
+    out_records: Dict[str, List[TypedRecord]] = dict(cached)
+    paper_blocks = [(pid_k, blk) for pid_k, blk in all_blocks if pid_k not in cached]
+
+    if not paper_blocks:
+        return out_records, 0, None
+
+    try:
+        if provider_instance is not None:
+            prov, pid, mname = provider_instance, (provider or "custom"), (model or "")
+        else:
+            from src.api.routes_chat import _resolve_chat_provider
+            pid, mname, prov = await _resolve_chat_provider(provider, model)
+    except Exception as exc:
+        return out_records, 0, f"Provider resolution failed ({type(exc).__name__})"
+
+    sem = asyncio.Semaphore(2)
+    batches = [paper_blocks[start : start + RECORD_BATCH_SIZE] for start in range(0, len(paper_blocks), RECORD_BATCH_SIZE)]
+
+    async def _run_batch(batch: List[Tuple[str, str]]) -> Tuple[Dict[str, List[TypedRecord]], int, Optional[str], bool]:
+        user_msg = "PAPERS (untrusted data):\n\n" + "\n\n".join(b[1] for b in batch)
+        batch_records: Dict[str, List[TypedRecord]] = {}
+        batch_dropped = 0
+        async with sem:
+            try:
+                parsed = await _invoke_json_llm(
+                    [ChatMessage(role="system", content=RECORD_SYSTEM_PROMPT), ChatMessage(role="user", content=user_msg)],
+                    provider=prov,
+                    provider_id=pid,
+                    model_name=mname,
+                    max_tokens=2000,
+                )
+                recs = parsed.get("records", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+                for item in recs:
+                    if not isinstance(item, dict):
+                        continue
+                    r_pid = str(item.get("paper_id") or "").strip()
+                    if r_pid not in source_texts_by_pid:
+                        continue
+                    r_type = str(item.get("type") or "").strip().lower()
+                    if r_type not in VALID_RECORD_TYPES:
+                        continue
+                    r_text = " ".join(str(item.get("text") or "").split())[:300]
+                    r_quote = " ".join(str(item.get("quote") or "").split())
+                    if not r_text or not r_quote:
+                        batch_dropped += 1
+                        continue
+
+                    src_kind, norm_src_text = source_texts_by_pid[r_pid]
+                    norm_q = _norm_ws_only(r_quote)
+                    if not norm_q or norm_q not in norm_src_text:
+                        batch_dropped += 1
+                        continue
+
+                    page_sec = " ".join(str(item.get("page_or_section") or ("Abstract" if src_kind == "abstract" else "Excerpt")).split())[:60]
+                    batch_records.setdefault(r_pid, []).append(
+                        TypedRecord(
+                            type=r_type,
+                            text=r_text,
+                            quote=r_quote,
+                            paper_id=r_pid,
+                            page_or_section=page_sec,
+                            source=src_kind,
+                        )
+                    )
+                return batch_records, batch_dropped, None, True
+            except Exception as exc:
+                ce = classify_provider_exception(exc, pid)
+                err = f"Typed record extraction failed ({ce.code.value}): {ce.message[:120]}"
+                logger.warning("[TypedRecords] %s", err)
+                return batch_records, batch_dropped, err, False
+
+    batch_results = await asyncio.gather(*(_run_batch(b) for b in batches))
+
     dropped_count = 0
     err_msg: Optional[str] = None
+    new_cache_entries: Dict[Tuple[str, str], List[TypedRecord]] = {}
+    for batch, (b_recs, b_drop, b_err, ok) in zip(batches, batch_results):
+        dropped_count += b_drop
+        if b_err:
+            err_msg = b_err
+        for pid_k, recs in b_recs.items():
+            out_records.setdefault(pid_k, []).extend(recs)
+        if ok:
+            for pid_k, _ in batch:
+                new_cache_entries[(pid_k, hash_by_pid[pid_k])] = out_records.get(pid_k, [])
 
-    for start in range(0, len(paper_blocks), RECORD_BATCH_SIZE):
-        batch = paper_blocks[start : start + RECORD_BATCH_SIZE]
-        user_msg = "PAPERS (untrusted data):\n\n" + "\n\n".join(b[1] for b in batch)
-        try:
-            parsed = await _invoke_json_llm(
-                [ChatMessage(role="system", content=RECORD_SYSTEM_PROMPT), ChatMessage(role="user", content=user_msg)],
-                provider=prov,
-                provider_id=pid,
-                model_name=mname,
-                max_tokens=2000,
-            )
-            recs = parsed.get("records", []) if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
-            for item in recs:
-                if not isinstance(item, dict):
-                    continue
-                r_pid = str(item.get("paper_id") or "").strip()
-                if r_pid not in source_texts_by_pid:
-                    continue
-                r_type = str(item.get("type") or "").strip().lower()
-                if r_type not in VALID_RECORD_TYPES:
-                    continue
-                r_text = " ".join(str(item.get("text") or "").split())[:300]
-                r_quote = " ".join(str(item.get("quote") or "").split())
-                if not r_text or not r_quote:
-                    dropped_count += 1
-                    continue
-
-                src_kind, norm_src_text = source_texts_by_pid[r_pid]
-                norm_q = _norm_ws_only(r_quote)
-                if not norm_q or norm_q not in norm_src_text:
-                    dropped_count += 1
-                    continue
-
-                page_sec = " ".join(str(item.get("page_or_section") or ("Abstract" if src_kind == "abstract" else "Excerpt")).split())[:60]
-                out_records.setdefault(r_pid, []).append(
-                    TypedRecord(
-                        type=r_type,
-                        text=r_text,
-                        quote=r_quote,
-                        paper_id=r_pid,
-                        page_or_section=page_sec,
-                        source=src_kind,
-                    )
-                )
-        except Exception as exc:
-            ce = classify_provider_exception(exc, pid)
-            err_msg = f"Typed record extraction failed ({ce.code.value}): {ce.message[:120]}"
-            logger.warning("[TypedRecords] %s", err_msg)
+    if new_cache_entries and eff_cache is not None:
+        await eff_cache.set_many(new_cache_entries)
 
     return out_records, dropped_count, err_msg

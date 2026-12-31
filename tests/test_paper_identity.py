@@ -166,7 +166,7 @@ async def test_upload_slug_heuristic_and_ttl_cache(client_and_db, monkeypatch):
                 abstract="We evaluate sparse attention across 128k context lengths with blockwise kernels.",
                 authors_json=["Alice Smith"],
                 year=2025,
-                pdf_url="/api/v1/library/papers/upload-deadbeef1234/file",
+                pdf_url="/api/v1/paper/upload-deadbeef1234/file",
             )
         )
         await session.commit()
@@ -179,7 +179,7 @@ async def test_upload_slug_heuristic_and_ttl_cache(client_and_db, monkeypatch):
         assert r1 is not None
         assert r1.source == "library"
         assert r1.state == "abstract_only"
-        assert r1.pdf_url == "/api/v1/library/papers/upload-deadbeef1234/file"
+        assert r1.pdf_url == "/api/v1/paper/upload-deadbeef1234/file"
 
         # Within 60s TTL, returns cached object even if cache entry is observed
         clock["t"] = 130.0

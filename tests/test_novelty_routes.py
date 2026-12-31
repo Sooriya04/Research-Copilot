@@ -32,35 +32,35 @@ def test_get_providers_status(client):
 
 
 def test_provider_test_connection_nvidia(client):
-    """Verify /api/v1/novelty/test-connection probes NVIDIA NIM endpoint."""
-    with patch("src.providers.nvidia.NvidiaProvider.test_connection", new_callable=AsyncMock) as mock_test:
+    """Verify /api/v1/settings/test-connection probes NVIDIA NIM endpoint."""
+    with patch("src.api.routes_settings._test_nvidia", new_callable=AsyncMock) as mock_test:
         mock_test.return_value = {
             "success": True,
             "latency_ms": 95.2,
             "message": "Connected & verified NVIDIA NIM model 'meta/llama-3.3-70b-instruct'",
             "model": "meta/llama-3.3-70b-instruct",
         }
-        resp = client.post("/api/v1/novelty/test-connection", json={"provider": "nvidia", "api_key": "nvapi-test12345"})
+        resp = client.post("/api/v1/settings/test-connection", json={"provider_id": "nvidia", "api_key": "nvapi-test12345"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["success"] is True
-        assert data["provider"] == "nvidia"
+        assert data["provider_id"] == "nvidia"
         assert data["latency_ms"] == 95.2
 
 
 def test_provider_test_connection_gemini(client):
-    """Verify /api/v1/novelty/test-connection probes Gemini endpoint."""
+    """Verify /api/v1/settings/test-connection probes Gemini endpoint."""
     with patch("src.providers.gemini.GeminiFlashLiteProvider.test_connection", new_callable=AsyncMock) as mock_test:
         mock_test.return_value = {
             "success": True,
             "latency_ms": 120.5,
             "message": "Connected to Google Gemini successfully",
         }
-        resp = client.post("/api/v1/novelty/test-connection", json={"provider": "gemini"})
+        resp = client.post("/api/v1/settings/test-connection", json={"provider_id": "gemini"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["success"] is True
-        assert data["provider"] == "gemini"
+        assert data["provider_id"] == "gemini"
         assert data["latency_ms"] == 120.5
 
 
@@ -122,21 +122,20 @@ def test_novelty_synthesize_endpoint_with_telemetry(client):
 
 
 def test_save_and_remove_provider_key_sqlite(client):
-    """Verify storing, checking, and deleting provider credentials in SQLite DB."""
+    """Verify storing, checking, and deleting provider credentials in SQLite DB via settings routes."""
     # 1. Save test key into SQLite
     save_resp = client.post(
-        "/api/v1/novelty/save-provider-key",
+        "/api/v1/settings/providers",
         json={
-            "provider": "groq",
+            "provider_id": "groq",
             "api_key": "gsk_test1234567890abcdef",
             "model": "qwen/qwen3.8-27b",
         },
     )
     assert save_resp.status_code == 200
     save_data = save_resp.json()
-    assert save_data["success"] is True
-    assert save_data["stored_in_db"] is True
-    assert "gsk_te...cdef" == save_data["api_key_masked"]
+    assert save_data["ok"] is True
+    assert save_data["provider_id"] == "groq"
 
     # 2. Check providers-status reflects SQLite persistence
     status_resp = client.get("/api/v1/novelty/providers-status")
@@ -144,11 +143,12 @@ def test_save_and_remove_provider_key_sqlite(client):
     st_data = status_resp.json()
     assert st_data["providers"]["groq"]["stored_in_db"] is True
     assert st_data["providers"]["groq"]["key_source"] == "sqlite"
+    assert st_data["providers"]["groq"]["api_key_masked"] == "gsk_te...cdef"
 
     # 3. Clean up by deleting key from SQLite
-    del_resp = client.delete("/api/v1/novelty/remove-provider-key/groq")
+    del_resp = client.delete("/api/v1/settings/providers/groq")
     assert del_resp.status_code == 200
-    assert del_resp.json()["success"] is True
+    assert del_resp.json()["ok"] is True
 
 
 def test_saved_proposals_persistence_and_custom_creation(client):

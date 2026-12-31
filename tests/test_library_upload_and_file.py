@@ -74,7 +74,7 @@ async def test_upload_streams_sha256_deduplicates_and_serves_file(client_and_upl
     lib_id = d1["library_paper_id"]
     assert lib_id == f"upload-{expected_hash}"
     assert d1["paper"]["id"].startswith("upload-ccnn-paper")
-    assert d1["paper"]["pdf_url"] == f"/api/v1/library/papers/{lib_id}/file"
+    assert d1["paper"]["pdf_url"] == f"/api/v1/paper/{lib_id}/file"
     assert "markdown" in d1["paper"]
 
     stored_file = uploads_dir / f"{expected_hash}.pdf"
@@ -101,8 +101,8 @@ async def test_upload_streams_sha256_deduplicates_and_serves_file(client_and_upl
         assert rows[0].file_hash == expected_hash
         assert Path(rows[0].file_path).resolve() == stored_file.resolve()
 
-    # Retrieve persisted file via GET /api/v1/library/papers/{id}/file
-    file_resp = await client.get(f"/api/v1/library/papers/{lib_id}/file")
+    # Retrieve persisted file via GET /api/v1/paper/{id}/file
+    file_resp = await client.get(f"/api/v1/paper/{lib_id}/file")
     assert file_resp.status_code == 200
     assert file_resp.headers["content-type"] == "application/pdf"
     assert file_resp.content == pdf_bytes
@@ -113,10 +113,10 @@ async def test_library_file_missing_and_path_traversal_blocked(client_and_upload
     client, factory, _ = client_and_uploads
 
     # Missing paper -> 404
-    assert (await client.get("/api/v1/library/papers/nonexistent/file")).status_code == 404
+    assert (await client.get("/api/v1/paper/nonexistent/file")).status_code == 404
 
     # URL path traversal -> 404
-    assert (await client.get("/api/v1/library/papers/../../etc/passwd/file")).status_code == 404
+    assert (await client.get("/api/v1/paper/../../etc/passwd/file")).status_code == 404
 
     # Create a secret file outside uploads_dir and point a DB row's file_path at it
     outside_secret = tmp_path / "secret.pdf"
@@ -144,6 +144,6 @@ async def test_library_file_missing_and_path_traversal_blocked(client_and_upload
         await session.commit()
 
     # Outside uploads_dir must be rejected with 404
-    assert (await client.get("/api/v1/library/papers/traversal-test/file")).status_code == 404
+    assert (await client.get("/api/v1/paper/traversal-test/file")).status_code == 404
     # Missing file on disk -> 404
-    assert (await client.get("/api/v1/library/papers/missing-disk-file/file")).status_code == 404
+    assert (await client.get("/api/v1/paper/missing-disk-file/file")).status_code == 404

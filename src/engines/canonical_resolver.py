@@ -47,41 +47,27 @@ class CanonicalPaperResolver:
 
     @staticmethod
     def _lookup_in_sqlite(identifier: str, clean_id: str):
-        """Lookup paper from local SQLite sessions (populated during search) or canonical tables."""
-        import sqlite3, json
-        from src.core.schemas import Paper, Author
+        """Lookup paper from local SQLite canonical_papers or papers tables."""
+        import json
+        import sqlite3
+        from src.core.database import get_sqlite_db_path
+        from src.core.schemas import Author, Paper
+
+        con = None
         try:
-            con = sqlite3.connect("./data/research_copilot.db", timeout=5.0)
+            con = sqlite3.connect(get_sqlite_db_path(), timeout=5.0)
             cur = con.cursor()
-            # 1. Search in sessions table (where literature search stores full top_papers metadata)
-            for r in cur.execute("SELECT state_json FROM sessions WHERE state_json LIKE ?", (f"%{clean_id}%",)).fetchall():
-                try:
-                    s = json.loads(r[0])
-                    for p in s.get("top_papers", []):
-                        pid = str(p.get("id") or "")
-                        if clean_id in pid or pid in identifier or identifier in pid:
-                            con.close()
-                            return Paper(
-                                id=pid,
-                                title=p.get("title") or "Untitled Paper",
-                                abstract=p.get("abstract") or "",
-                                year=p.get("year"),
-                                authors=[Author(name=a if isinstance(a, str) else a.get("name", "Author")) for a in (p.get("authors") or [])],
-                                arxiv_id=p.get("arxiv_id"),
-                                doi=p.get("doi"),
-                                primary_source=p.get("primary_source") or "semanticscholar",
-                                citation_count=p.get("citation_count") or 0,
-                                is_open_access=True,
-                            )
-                except Exception:
-                    pass
-            # 2. Search in canonical_papers
+            like_pat = f"%{clean_id}%"
+
+            # 1. Search in canonical_papers
             row = cur.execute(
-                "SELECT canonical_id, title, abstract, year, arxiv_id, doi, citation_count FROM canonical_papers WHERE canonical_id LIKE ? OR arxiv_id LIKE ?",
-                (f"%{clean_id}%", f"%{clean_id}%")
+                "SELECT canonical_id, title, abstract, year, arxiv_id, doi, citation_count "
+                "FROM canonical_papers "
+                "WHERE canonical_id = ? OR arxiv_id = ? OR doi = ? OR openalex_id = ? "
+                "OR canonical_id LIKE ? OR arxiv_id LIKE ?",
+                (clean_id, clean_id, clean_id, clean_id, like_pat, like_pat),
             ).fetchone()
             if row:
-                con.close()
                 return Paper(
                     id=row[0],
                     title=row[1] or "Untitled Paper",
@@ -92,9 +78,40 @@ class CanonicalPaperResolver:
                     citation_count=row[6] or 0,
                     is_open_access=True,
                 )
-            con.close()
+
+            # 2. Search in papers
+            prow = cur.execute(
+                "SELECT id, title, abstract, authors_json, arxiv_id, doi "
+                "FROM papers "
+                "WHERE id = ? OR arxiv_id = ? OR doi = ? OR id LIKE ? OR arxiv_id LIKE ?",
+                (clean_id, clean_id, clean_id, like_pat, like_pat),
+            ).fetchone()
+            if prow:
+                raw_authors = prow[3]
+                if isinstance(raw_authors, str):
+                    try:
+                        raw_authors = json.loads(raw_authors)
+                    except Exception:
+                        raw_authors = []
+                authors = [
+                    Author(name=a if isinstance(a, str) else a.get("name", "Author"))
+                    for a in (raw_authors or [])
+                    if isinstance(a, (str, dict))
+                ]
+                return Paper(
+                    id=prow[0],
+                    title=prow[1] or "Untitled Paper",
+                    abstract=prow[2] or "",
+                    authors=authors,
+                    arxiv_id=prow[4],
+                    doi=prow[5],
+                    is_open_access=True,
+                )
         except Exception as e:
             logger.debug("[CanonicalResolver] SQLite lookup notice: %s", e)
+        finally:
+            if con is not None:
+                con.close()
         return None
 
     async def resolve(self, identifier: str) -> Optional[CanonicalPaper]:
