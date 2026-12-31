@@ -25,7 +25,7 @@ from src.novelty.sources.schemas import (
 OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 OPENALEX_SELECT = (
     "id,doi,title,display_name,publication_year,publication_date,"
-    "authorships,primary_location,open_access,abstract_inverted_index,cited_by_count,ids"
+    "authorships,primary_location,best_oa_location,locations,open_access,abstract_inverted_index,cited_by_count,ids"
 )
 MAX_AUTHORS = 10
 
@@ -189,10 +189,24 @@ class OpenAlexSource(SearchSource):
                 if len(authors) >= MAX_AUTHORS:
                     break
             prim = item.get("primary_location") if isinstance(item.get("primary_location"), dict) else {}
+            best_oa = item.get("best_oa_location") if isinstance(item.get("best_oa_location"), dict) else {}
             src_obj = prim.get("source") if isinstance(prim.get("source"), dict) else {}
             oa_info = item.get("open_access") if isinstance(item.get("open_access"), dict) else {}
             url = prim.get("landing_page_url") or item.get("id") or None
-            pdf_url = prim.get("pdf_url") or oa_info.get("oa_url") or None
+            oa_urls: List[str] = []
+            for cand_loc in [best_oa, prim] + [
+                loc for loc in (item.get("locations") or []) if isinstance(loc, dict) and (loc.get("is_oa") or loc.get("pdf_url"))
+            ]:
+                for k in ("pdf_url", "landing_page_url"):
+                    u = (cand_loc.get(k) or "").strip()
+                    if u and u.lower().startswith(("http://", "https://")) and (k == "pdf_url" or ".pdf" in u.lower() or "arxiv.org/pdf" in u.lower()):
+                        if u not in oa_urls:
+                            oa_urls.append(u)
+            if oa_info.get("oa_url"):
+                u = str(oa_info["oa_url"]).strip()
+                if u.lower().startswith(("http://", "https://")) and u not in oa_urls:
+                    oa_urls.append(u)
+            pdf_url = best_oa.get("pdf_url") or prim.get("pdf_url") or oa_info.get("oa_url") or (oa_urls[0] if oa_urls else None)
             year_val = item.get("publication_year")
             cite_val = item.get("cited_by_count")
             results.append(
@@ -210,6 +224,7 @@ class OpenAlexSource(SearchSource):
                     openalex_id=oa_id,
                     url=url,
                     pdf_url=pdf_url,
+                    oa_urls=oa_urls,
                     citation_count=int(cite_val) if isinstance(cite_val, int) else None,
                     kind="paper",
                     query=query,

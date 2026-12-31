@@ -13,8 +13,8 @@ from pydantic import BaseModel, Field
 
 from src.papers.identity import normalize_paper_id
 
-SourceName = Literal["semantic_scholar", "openalex", "arxiv", "searqon"]
-VALID_SOURCES: tuple[str, ...] = ("semantic_scholar", "openalex", "arxiv", "searqon")
+SourceName = Literal["semantic_scholar", "openalex", "arxiv", "europe_pmc", "searqon"]
+VALID_SOURCES: tuple[str, ...] = ("semantic_scholar", "openalex", "arxiv", "europe_pmc", "searqon")
 PaperKind = Literal["paper", "web", "code"]
 StatusKind = Literal["ok", "skipped", "disabled", "rate_limited", "circuit_open", "error"]
 
@@ -74,6 +74,7 @@ class SourcePaper(BaseModel):
     openalex_id: Optional[str] = None
     url: Optional[str] = None
     pdf_url: Optional[str] = None
+    oa_urls: List[str] = Field(default_factory=list)
     citation_count: Optional[int] = None
     kind: PaperKind = "paper"
     query: str = ""

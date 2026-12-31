@@ -14,6 +14,7 @@ from src.core.logger import logger
 from src.novelty.sources.arxiv import ArxivSource
 from src.novelty.sources.base import SearchSource, SourceCircuitBreaker
 from src.novelty.sources.cache import NoveltySearchCache, make_search_cache_key
+from src.novelty.sources.europe_pmc import EuropePmcSource
 from src.novelty.sources.merge import merge_papers
 from src.novelty.sources.openalex import OpenAlexSource
 from src.novelty.sources.schemas import (
@@ -59,10 +60,16 @@ def get_sources(names: Optional[Iterable[str]] = None) -> List[SearchSource]:
         "semantic_scholar": SemanticScholarSource(),
         "openalex": OpenAlexSource(),
         "arxiv": ArxivSource(),
+        "europe_pmc": EuropePmcSource(),
         "searqon": SearqonSource(),
     }
     if names is None:
-        out = [available["semantic_scholar"], available["openalex"], available["arxiv"]]
+        out = [
+            available["semantic_scholar"],
+            available["openalex"],
+            available["arxiv"],
+            available["europe_pmc"],
+        ]
         if available["searqon"].enabled:
             out.append(available["searqon"])
         return out
