@@ -32,6 +32,7 @@ from src.novelty.ideation.context import (
     build_ideation_context,
     strip_citations,
 )
+from src.novelty.ideation.excerpts import get_author_excerpts
 from src.novelty.ideation.generator import IDEATION_MAX_TOKENS, IDEATION_TEMPERATURE, run_ideation_call
 from src.novelty.ideation.schemas import IdeationResult, PaperInputStatus
 from src.novelty.ideation.verify import verify_ideas
@@ -261,6 +262,21 @@ async def generate_ideas(
                 busy_poll_s=busy_poll_s,
             )
             p_in.year = getattr(resolved, "year", None) if resolved else None
+
+        excerpts = await get_author_excerpts(canonical_id, db=db)
+        for ex in excerpts:
+            fk = f"author_{ex['kind']}"
+            raw_txt = ex["text"]
+            p_in.cells[fk] = AnalysisCell(
+                paper_id=canonical_id,
+                paper_title=title,
+                paper_index=idx,
+                field=fk,
+                summary=f"[p.{ex['page']}] {raw_txt}",
+                detail="",
+                evidence_level="full_text",
+                verify_text=strip_citations(raw_txt),
+            )
 
         if not p_in.cells:
             extra_warnings.append(f"Paper P{idx} ({title}) excluded: analysis {p_st.analysis_state}.")

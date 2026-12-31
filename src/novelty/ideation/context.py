@@ -14,6 +14,11 @@ from src.analysis.constants import FIELD_KEYS
 from src.chat.budget import count_tokens, get_context_window
 
 MAX_IDEATION_PAPERS = 8
+AUTHOR_EXCERPT_FIELDS: Tuple[str, ...] = (
+    "author_limitations",
+    "author_future_work",
+    "author_conclusion",
+)
 _CIT_TAG_RE = re.compile(r"\[p\.\d+(?:\s*·\s*[^\]]+)?\]")
 _NOT_STATED_RE = re.compile(r"^\s*not\s+stated\s+in\s+the\s+paper\.?\s*$", re.IGNORECASE)
 
@@ -89,6 +94,13 @@ def _render_level(papers: List[PaperAnalysisInput], level: int) -> str:
                 lines.append(f"[{fk}] summary: {cell.summary} | detail: {short_d}")
             else:
                 lines.append(f"[{fk}] summary: {cell.summary}")
+        # Preserve verbatim author excerpts at Levels 1-3 so summarized fields shrink first
+        for ak in AUTHOR_EXCERPT_FIELDS:
+            acell = p.cells.get(ak)
+            if acell is None:
+                continue
+            text_val = acell.summary if level <= 3 else _truncate_words(acell.summary, 120)
+            lines.append(f"[{ak}] {text_val}")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -111,10 +123,10 @@ def build_ideation_context(
         for fk, cell in p.cells.items():
             cells_by_ref[(p.paper_index, fk)] = cell
 
-    chosen_level = 3
+    chosen_level = 4
     chosen_text = ""
     chosen_tokens = 0
-    for lvl in (1, 2, 3):
+    for lvl in (1, 2, 3, 4):
         rendered = _render_level(papers, lvl)
         toks = count_tokens(rendered)
         chosen_level = lvl
@@ -126,7 +138,7 @@ def build_ideation_context(
     warnings: List[str] = []
     if chosen_level == 2:
         warnings.append("Analysis context compressed to level 2 (details truncated to 60 words) to fit window.")
-    elif chosen_level == 3:
+    elif chosen_level in (3, 4):
         warnings.append("Analysis context compressed to level 3 (summaries only) to fit window.")
 
     return IdeationContext(
