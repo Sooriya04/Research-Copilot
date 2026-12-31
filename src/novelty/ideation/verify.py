@@ -34,8 +34,9 @@ from src.novelty.ideation.schemas import (
 )
 
 _PAPER_LABEL_RE = re.compile(r"^P?(\d+)$", re.IGNORECASE)
-_VALID_FIELDS = frozenset(FIELD_KEYS)
-_AUTHOR_STATED_FIELDS = frozenset({"limitations", "novelty", "results"})
+_AUTHOR_EXCERPT_FIELDS = frozenset({"author_limitations", "author_future_work", "author_conclusion"})
+_VALID_FIELDS = frozenset(FIELD_KEYS) | _AUTHOR_EXCERPT_FIELDS
+_AUTHOR_STATED_FIELDS = frozenset({"limitations", "novelty", "results"}) | _AUTHOR_EXCERPT_FIELDS
 _NOVELTY_CLAIM_RE = re.compile(r"\b(?:novel|novelty|first to|unexplored|never been)\b", re.IGNORECASE)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 

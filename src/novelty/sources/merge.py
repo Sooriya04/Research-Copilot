@@ -95,11 +95,16 @@ def _merge_into(target: SourcePaper, incoming: SourcePaper) -> None:
     target.arxiv_id = target.arxiv_id or incoming.arxiv_id
     target.openalex_id = target.openalex_id or incoming.openalex_id
 
-    # URLs (prefer pdf_url if available)
+    # URLs (prefer pdf_url if available, union oa_urls)
     if not target.pdf_url and incoming.pdf_url:
         target.pdf_url = incoming.pdf_url
     if not target.url and incoming.url:
         target.url = incoming.url
+    oa_merged = list(target.oa_urls or [])
+    for u in ([incoming.pdf_url] if incoming.pdf_url else []) + list(incoming.oa_urls or []):
+        if u and u not in oa_merged:
+            oa_merged.append(u)
+    target.oa_urls = oa_merged
 
     # Venue, year, published_date, authors
     if not target.venue and incoming.venue:
