@@ -10,7 +10,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.analysis.constants import FIELD_KEYS
 from src.analysis.service import (
@@ -237,6 +237,7 @@ async def generate_ideas(
     extra_warnings: List[str] = []
     eff_retriever = retriever or _DEFAULT_RETRIEVER
 
+    staged: List[Tuple[int, str, str, str, Optional[int], PaperAnalysisInput, PaperInputStatus, List[str]]] = []
     for idx, req_id in enumerate(paper_ids, start=1):
         resolved = await resolve_paper(db, req_id, workspace_id=workspace_id)
         canonical_id = resolved.canonical_id if resolved else req_id
@@ -244,8 +245,45 @@ async def generate_ideas(
         abstract_text = (resolved.abstract if resolved else "") or ""
 
         p_in, p_st, missing_or_stale = await _read_paper_rows(db, canonical_id, title, idx)
-        p_in.year = getattr(resolved, "year", None) if resolved else None
-        if ensure_analysis and missing_or_stale:
+        year_val = getattr(resolved, "year", None) if resolved else None
+        p_in.year = year_val
+        staged.append((idx, canonical_id, title, abstract_text, year_val, p_in, p_st, missing_or_stale))
+
+    need_ensure = [s for s in staged if ensure_analysis and s[7]]
+    ensured_by_idx: Dict[int, Tuple[PaperAnalysisInput, PaperInputStatus]] = {}
+    if len(need_ensure) > 1 and hasattr(db, "get_bind"):
+        bind = db.get_bind()
+        if bind is not None:
+            session_factory = async_sessionmaker(bind=bind, class_=AsyncSession, expire_on_commit=False, autoflush=False)
+
+            async def _ensure_isolated(s):
+                idx, canonical_id, title, abstract_text, year_val, _pin, _pst, missing_or_stale = s
+                async with session_factory() as task_db:
+                    ep_in, ep_st, _ran = await _ensure_single_paper_analysis(
+                        task_db,
+                        canonical_id=canonical_id,
+                        title=title,
+                        abstract_text=abstract_text,
+                        idx=idx,
+                        missing_or_stale=missing_or_stale,
+                        provider_id=pid,
+                        model_name=mname,
+                        provider=prov,
+                        workspace_id=workspace_id,
+                        retriever=eff_retriever,
+                        busy_timeout_s=busy_timeout_s,
+                        busy_poll_s=busy_poll_s,
+                    )
+                    ep_in.year = year_val
+                    return idx, ep_in, ep_st
+
+            for idx, ep_in, ep_st in await asyncio.gather(*(_ensure_isolated(s) for s in need_ensure)):
+                ensured_by_idx[idx] = (ep_in, ep_st)
+
+    for idx, canonical_id, title, abstract_text, year_val, p_in, p_st, missing_or_stale in staged:
+        if idx in ensured_by_idx:
+            p_in, p_st = ensured_by_idx[idx]
+        elif ensure_analysis and missing_or_stale:
             p_in, p_st, _ran = await _ensure_single_paper_analysis(
                 db,
                 canonical_id=canonical_id,
@@ -261,7 +299,7 @@ async def generate_ideas(
                 busy_timeout_s=busy_timeout_s,
                 busy_poll_s=busy_poll_s,
             )
-            p_in.year = getattr(resolved, "year", None) if resolved else None
+            p_in.year = year_val
 
         excerpts = await get_author_excerpts(canonical_id, db=db)
         for ex in excerpts:
