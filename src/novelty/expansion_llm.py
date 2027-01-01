@@ -73,6 +73,18 @@ def _norm_ws_only(text: Optional[str]) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
 
 
+def _clip_at_sentence(text: str, limit: int = 2200) -> str:
+    """Clip text to <= limit chars on a sentence boundary when possible."""
+    if len(text) <= limit:
+        return text
+    chunk = text[:limit]
+    best = max(chunk.rfind(". "), chunk.rfind("! "), chunk.rfind("? "), chunk.rfind("\n"))
+    if best >= limit // 2:
+        return chunk[: best + 1].rstrip()
+    ws = chunk.rfind(" ")
+    return chunk[:ws].rstrip() if ws >= limit // 2 else chunk
+
+
 async def _invoke_json_llm(
     messages: List[ChatMessage],
     *,
@@ -367,9 +379,10 @@ async def extract_typed_records(
             raw_verify = str(p["abstract"])
         else:
             continue
-        block_text = f"=== PAPER {pid_key}: {p.get('title', '')} (source={src_kind}) ===\n{combined[:2200]}"
-        source_texts_by_pid[pid_key] = (src_kind, _norm_ws_only(raw_verify))
-        hash_by_pid[pid_key] = hashlib.sha256(block_text.encode("utf-8")).hexdigest()[:24]
+        norm_src = _norm_ws_only(raw_verify)
+        block_text = f"=== PAPER {pid_key}: {p.get('title', '')} (source={src_kind}) ===\n{_clip_at_sentence(combined, 2200)}"
+        source_texts_by_pid[pid_key] = (src_kind, norm_src)
+        hash_by_pid[pid_key] = hashlib.sha256(f"{pid_key}|{src_kind}|{norm_src}".encode("utf-8")).hexdigest()[:24]
         all_blocks.append((pid_key, block_text))
 
     if not all_blocks:
