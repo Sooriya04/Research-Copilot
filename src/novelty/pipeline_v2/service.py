@@ -149,6 +149,18 @@ async def run_novelty(
     has_ideas = False
 
     try:
+        eff_provider = provider
+        eff_model = model
+        eff_provider_instance = provider_instance
+        if eff_provider_instance is None:
+            from src.api.routes_chat import _resolve_chat_provider
+            eff_provider, eff_model, eff_provider_instance = await _resolve_chat_provider(provider, model)
+
+        eff_judge_provider = judge_provider or eff_provider
+        eff_judge_model = judge_model or eff_model
+        same_judge_target = (eff_judge_provider == eff_provider) and (eff_judge_model == eff_model)
+        eff_judge_instance = judge_provider_instance or (eff_provider_instance if same_judge_target else None)
+
         async def _ideation_cb(stage: str, payload: Dict[str, Any]) -> None:
             await _safe_emit(on_event, stage, payload)
 
@@ -159,9 +171,9 @@ async def run_novelty(
             count=count,
             focus=focus,
             strategies=strategies,
-            provider=provider,
-            model=model,
-            provider_instance=provider_instance,
+            provider=eff_provider,
+            model=eff_model,
+            provider_instance=eff_provider_instance,
             ensure_analysis=ensure_analysis,
             force=force,
             workspace_id=workspace_id,
@@ -233,9 +245,9 @@ async def run_novelty(
                 await asyncio.wait_for(
                     check_ideas(
                         idea_inputs,
-                        provider=(judge_provider or provider),
-                        model=(judge_model or model),
-                        provider_instance=(judge_provider_instance or provider_instance),
+                        provider=eff_judge_provider,
+                        model=eff_judge_model,
+                        provider_instance=eff_judge_instance,
                         sources=eff_sources,
                         recent_months=recent_months,
                         force=force,
