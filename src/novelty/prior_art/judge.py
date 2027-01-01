@@ -66,12 +66,15 @@ def verify_quote_in_candidate(quote: Optional[str], candidate: Candidate) -> boo
     return nq in ns
 
 
+MAX_JUDGE_ABSTRACT_CHARS = 900
+
+
 def _format_candidate_block(c: Candidate) -> str:
     if c.judged_on == "abstract":
-        body = (c.abstract or "").strip()
+        body = (c.abstract or "").strip()[:MAX_JUDGE_ABSTRACT_CHARS]
         label = "ABSTRACT"
     elif c.judged_on == "snippet":
-        body = (c.abstract or "").strip()
+        body = (c.abstract or "").strip()[:MAX_JUDGE_ABSTRACT_CHARS]
         label = "WEB SNIPPET"
     else:
         body = "(no abstract available; judge on title only)"
