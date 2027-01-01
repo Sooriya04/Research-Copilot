@@ -109,7 +109,7 @@ async def test_write_queries_dedupe_limit_and_llm_fallback():
             }), Usage(prompt_tokens=10, completion_tokens=20)
 
     q_map, meta = await write_queries([idea], provider=_OkProv(), provider_id="groq", model_name="m")
-    assert len(q_map["x1"]) == 6
+    assert len(q_map["x1"]) == 3
     assert meta["used_fallback"] is False
 
     class _FailProv:

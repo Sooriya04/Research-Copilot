@@ -79,29 +79,34 @@ async def _run_search_for_idea(
     trace: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Any], List[CoverageSource], int, int, float]:
     t0 = time.perf_counter()
-    recent_qs = _pick_recent_queries(queries)
-    main_res, recent_res = await asyncio.gather(
-        search_prior_art(
-            queries,
-            source_names=sources,
-            limit_per_source=10,
-            exclude_ids=exclude_ids,
-            cache=source_cache,
-        ),
-        search_prior_art(
+    main_res = await search_prior_art(
+        queries,
+        source_names=sources,
+        limit_per_source=10,
+        exclude_ids=exclude_ids,
+        cache=source_cache,
+    )
+    main_recent_cnt = sum(1 for p in main_res.results if is_paper_recent(p, recent_months=recent_months))
+    if main_recent_cnt < 3:
+        recent_qs = _pick_recent_queries(queries)
+        recent_res = await search_prior_art(
             recent_qs,
             source_names=sources,
             limit_per_source=10,
             recent_months=recent_months,
             exclude_ids=exclude_ids,
             cache=source_cache,
-        ),
-    )
+        )
+        all_results = main_res.results + recent_res.results
+        all_statuses = main_res.statuses + recent_res.statuses
+    else:
+        all_results = main_res.results
+        all_statuses = main_res.statuses
 
-    merged_raw = merge_papers(main_res.results + recent_res.results, exclude_ids=exclude_ids)
+    merged_raw = merge_papers(all_results, exclude_ids=exclude_ids)
     # Combine statuses by source name
     by_src: Dict[str, CoverageSource] = {}
-    for st in main_res.statuses + recent_res.statuses:
+    for st in all_statuses:
         cur = by_src.get(st.name)
         if cur is None:
             by_src[st.name] = CoverageSource(name=st.name, status=st.status, count=st.count)
