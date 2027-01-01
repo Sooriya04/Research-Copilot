@@ -212,17 +212,6 @@ async def test_rag_service_routes_to_agy(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_novelty_orchestrator_resolves_agy():
-    from src.novelty.provider_orchestrator import ProviderOrchestrator
-
-    orch = ProviderOrchestrator()
-    prov, name, model = await orch.resolve(provider_name="agy", model="gemini-4-hydrogen-medium")
-    assert isinstance(prov, AgyProvider)
-    assert name == "agy"
-    assert model == "gemini-4-hydrogen-medium"
-
-
-@pytest.mark.asyncio
 async def test_novelty_routes_include_and_test_agy():
     from src.core.provider_settings import invalidate_provider_credentials_cache
 

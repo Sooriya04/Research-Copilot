@@ -1,8 +1,7 @@
-"""Prior-art verification package (new check pipeline + legacy PriorArtVerifier re-export)."""
+"""Prior-art verification package."""
 
 from src.novelty.prior_art.cache import PriorArtCheckCache, make_prior_art_cache_key
 from src.novelty.prior_art.judge import judge_candidates, parse_judge_output, verify_quote_in_candidate
-from src.novelty.prior_art.legacy import PriorArtVerifier
 from src.novelty.prior_art.prefilter import prefilter_candidates
 from src.novelty.prior_art.queries import fallback_queries, write_queries
 from src.novelty.prior_art.schemas import (
@@ -27,7 +26,6 @@ __all__ = [
     "Judgement",
     "PROMPT_VERSION",
     "PriorArtCheckCache",
-    "PriorArtVerifier",
     "Verdict",
     "check_idea",
     "check_idea_with_timings",
