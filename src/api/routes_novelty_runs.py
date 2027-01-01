@@ -36,7 +36,7 @@ router = APIRouter(prefix="/api/v1/novelty", tags=["Novelty Runs v2"])
 class NoveltyRunRequest(BaseModel):
     paper_ids: List[str] = Field(..., min_length=1, max_length=MAX_IDEATION_PAPERS)
     workspace_id: Optional[str] = None
-    count: int = Field(default=8, ge=3, le=12)
+    count: int = Field(default=5, ge=3, le=12)
     focus: Optional[str] = Field(default=None, max_length=300)
     strategies: Optional[List[str]] = None
     provider: Optional[str] = None

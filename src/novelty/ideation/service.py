@@ -203,7 +203,7 @@ async def generate_ideas(
     paper_ids: List[str],
     *,
     db: AsyncSession,
-    count: int = 8,
+    count: int = 5,
     focus: Optional[str] = None,
     strategies: Optional[List[str]] = None,
     provider: Optional[str] = None,

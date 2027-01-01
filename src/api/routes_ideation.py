@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/v1/novelty/ideas", tags=["Novelty Ideation"])
 
 class IdeationRequest(BaseModel):
     paper_ids: List[str] = Field(..., min_length=1, max_length=MAX_IDEATION_PAPERS)
-    count: int = Field(default=8, ge=3, le=12)
+    count: int = Field(default=5, ge=3, le=12)
     focus: Optional[str] = Field(default=None, max_length=300)
     strategies: Optional[List[str]] = None
     provider: Optional[str] = None

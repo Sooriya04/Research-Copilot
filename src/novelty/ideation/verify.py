@@ -118,7 +118,7 @@ def verify_ideas(
     raw_ideas: List[Dict[str, Any]],
     cells_by_ref: Dict[Tuple[int, str], AnalysisCell],
     *,
-    count: int = 8,
+    count: int = 5,
     allowed_strategies: Optional[List[str]] = None,
 ) -> Tuple[List[IdeaCard], List[DroppedIdea], List[str]]:
     """Verify, rank, dedupe, and strategy-cap raw ideas against actual analysis cells."""
